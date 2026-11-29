@@ -178,7 +178,7 @@ Three tabs, one folder of photos:
   wrinkles, eyes, teeth, backdrop, dodge & burn, stray hair removal (beta) and more, as
   sliders on the edited photo.
 
-Photos never leave your computer.
+Photos never leave your home network.
 
 ## Roadmap
 
