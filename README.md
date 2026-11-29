@@ -25,6 +25,7 @@ Part of a family of apps by Chris Cork Photography: RapidOne brings
 
 **[⬇ Download the latest version](https://github.com/crispin81/RapidOne/releases/latest)**
 
+- **2026-11-29 (v1.3.1, all desktop platforms):** New **RapidOne Streaming**: click the QR button beside RAW / Creative, scan it with a tablet's camera (or type the address and 6-digit code on a laptop), and Edit and Creative open in its web browser while your computer does all the processing, with pinch to zoom and swipe between photos. Both devices just need to be on the same home network; on Linux, if ufw or firewalld is on, the pop-up shows the one command that lets the tablet connect. **Bokeh** gets a Keep sharp / Blur / Erase brush, Protect subject and Refine edges, cleaner subject edges and smoother zooming. RAWs start at Sharpen 40 (existing edits unchanged), skin is a touch warmer, and zoom from 200% shows whole pixels. Every brush shares the same keys (`[` / `]` size, Shift for feather, Space to pan). Retouch: no faint square round a retouched face, the Presets menu stays on screen, and presets import and export. Also: import/export learned styles, the Depth Scope loads ahead, and Windows no longer tests every graphics device at launch.
 - **2026-11-24 (v1.3.0, all desktop platforms):** A new **Creative** panel in Edit works out the 3D shape of the scene from the photo: see it as a point cloud in the Depth Scope, add lens-aware **Bokeh**, depth and ground **Fog**, and **Relight** with studio lights (softbox, umbrella, beauty dish, strip box and more) or the sun and moon placed in a 3D view. **Remove: GPU (Smarter)** rebuilds what was behind an object on your graphics card (a one-time download: 4.4 GB on Windows and Linux, 7.9 GB on a Mac). Numbered pins undo one removal at a time. **Retouch: Hair remove (beta)** takes out stray hairs. Kodak DCR RAWs open, and TIFF export is tagged sRGB at 300 ppi with the camera's details. Fixes: straightening turning some straight photos, and filtering the filmstrip sending Edit back home.
 - **2026-11-13 (v1.2.2, all desktop platforms):** People Mask: one button finds the people in every photo in a folder, and their Exposure and Contrast sit in the main panel (Shift+P). Clipped highlights such as stage lights and specular highlights are rebuilt from the colour round them instead of turning into hard white patches. Fixes: Apply Style freezing on big folders, photos turning black at very high Kelvin with a tint, styles overshooting on photos unlike any they learned from, Cull on folders of 2000+ photos, a crash on closing with NVIDIA on Linux, and straightening that over-rotated portraits. Previews keep coming while a style trains, and the Style and People mask buttons fill as they work. ⚠️ **Linux AppImage needs glibc 2.39 or newer.** That's Ubuntu 24.04+, Linux Mint 22+, Fedora 40+, Debian 13+, or an up-to-date Arch or Manjaro. To check yours, open a terminal and run `ldd --version`. On older systems the AppImage won't start, and you'll see an error mentioning `GLIBC_2.38`, `GLIBC_2.39` or `GLIBCXX_3.4.32`.
 - **2026-11-01 (v1.2.1, all desktop platforms):** Windows, Mac and Linux move to 1.2.1 together. Fixes a hang in sharp previews, AI Noise running again on every render when zoomed in, white patches in bright skies, and a stretch on crop and on coming back to Edit. Sharper drags when zoomed in, Retouch keeps its zoom while preparing, and both Windows installers include DirectML.dll.
@@ -164,6 +165,8 @@ Three tabs, one folder of photos:
     Clone, Photoshop-style.
   - Creative: the scene's 3D shape from the photo itself, for Bokeh (lens blur), Fog and
     Relight (studio lights, sun and moon placed in a 3D view).
+  - Streaming: edit on a tablet or an old laptop in its web browser, over your home
+    network, while your computer does the processing. Scan a QR code, nothing to install.
   - AI Denoise, also "Denoise all" for every photo above a chosen ISO.
   - Lightroom compatible: reads Lightroom and Aftershoot XMP edits, including crops and
     gradients, and uses Adobe's camera profiles if you add your own.
@@ -190,7 +193,6 @@ Photos never leave your computer.
 - Astro mode, with stacking and stretching
 - Timelapse rendering with keyframes
 - Tethered shooting: shoot straight into RapidOne from your camera
-- RapidOne for Android tablets, with live stream editing
 - RapidOne on Meta VR glasses
 
 ## AI models

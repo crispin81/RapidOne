@@ -132,7 +132,7 @@ pub fn render_part(
     rect: [f32; 4],
     out_w: u32,
     out_h: u32,
-) -> Result<image::RgbImage, String> {
+) -> Result<(image::RgbImage, Option<u64>), String> {
     let (w, h) = (full.image.width, full.image.height);
     let (sw, sh) = shown_size(&settings.crop, w, h);
     let (dx0, dy0) = (rect[0].clamp(0.0, 1.0) * sw, rect[1].clamp(0.0, 1.0) * sh);
@@ -180,6 +180,74 @@ pub fn render_part(
     if ax1 <= ax0 + k || ay1 <= ay0 + k {
         return Err("outside the photo".into());
     }
+    let rest = sc * k as f32;
+    let (part, mut s, ps, ps_y) = prepare_area(full, preview, measured, settings, (ax0, ay0, ax1, ay1), k, rest);
+    // Relight, Mist or Bokeh on: the whole photo's full-size change, cropped (any zoom or pan), when
+    // it's been made for these settings; else run on this part, and the key goes back to have it made.
+    let mut wanted = None;
+    if s.creative.relight.enabled || s.creative.mist.enabled || s.creative.bokeh.enabled {
+        let key = crate::commands::full_creative_key(full, &s, &settings.removals);
+        s.creative_full = crate::commands::full_creative_for(key);
+        if s.creative_full.is_none() {
+            wanted = Some(key);
+        }
+    }
+    let img = crate::commands::render_image(&part, &s).to_rgb8();
+
+    // The view, sampled from the rendered area as crop::apply samples.
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let out = image::RgbImage::from_fn(out_w, out_h, |ox, oy| {
+        let x = dx0 + (ox as f32 + 0.5) / sc;
+        let y = dy0 + (oy as f32 + 0.5) / sc_y;
+        match map(x, y) {
+            Some((px, py)) => {
+                let (rx, ry) = ((px - ax0 as f32) * ps, (py - ay0 as f32) * ps_y);
+                if rx < 0.0 || ry < 0.0 || rx > iw || ry > ih {
+                    image::Rgb([255, 255, 255])
+                } else {
+                    sample(&img, rx, ry)
+                }
+            }
+            None => image::Rgb([255, 255, 255]),
+        }
+    });
+    Ok((out, wanted))
+}
+
+/// Makes the whole photo's full-size Creative change for `settings` in the background
+/// (`commands::make_full_creative`), and calls `done` when it's ready for zoomed-in views.
+pub fn make_full_creative_later(full: Arc<Scene>, preview: Arc<Scene>, measured: Arc<Measured>, settings: RenderSettings, key: u64, done: impl FnOnce() + Send + 'static) {
+    if !crate::commands::claim_full_creative(key) {
+        return;
+    }
+    // On the background pool (low priority, as the photos made ahead): the views on screen first.
+    crate::commands::background_pool().spawn(move || {
+        let (w, h) = (full.image.width, full.image.height);
+        let (part, s, _, _) = prepare_area(&full, &preview, measured, &settings, (0, 0, w, h), 1, 1.0);
+        // As the parts' key (the same preparation, just the whole photo).
+        if crate::commands::full_creative_key(&full, &s, &settings.removals) != key {
+            crate::commands::release_full_creative(key);
+            return;
+        }
+        if crate::commands::make_full_creative(&part, &s, key) {
+            done();
+        }
+    });
+}
+
+/// The part of the photo `area` (full-size pixels, x0 y0 x1 y1) at 1/k size, then `rest` of the way
+/// further down, with the lens corrections, defringe and the patches done, as a scene of its own,
+/// and its settings placed in the whole photo; with its scale each way (part pixels per photo pixel).
+pub fn prepare_area(
+    full: &Scene,
+    preview: &Scene,
+    measured: Arc<Measured>,
+    settings: &RenderSettings,
+    (ax0, ay0, ax1, ay1): (usize, usize, usize, usize),
+    k: usize,
+    rest: f32,
+) -> (Scene, RenderSettings, f32, f32) {
+    let (w, h) = (full.image.width, full.image.height);
     // The area, at 1/k size (block averages).
     let (rw, rh) = ((ax1 - ax0) / k, (ay1 - ay0) / k);
     let mut px = vec![[0.0f32; 3]; rw * rh];
@@ -268,7 +336,7 @@ pub fn render_part(
     }
     // In-between sizes (e.g. 80%, 64% while a slider moves): the rest of the
     // way down from 1/k by area averaging. `ps`: part pixels per photo pixel.
-    let rest = sc * k as f32;
+    // `rest`: the rest of the way down from 1/k (1: none).
     if rest < 0.95 {
         part_image = part_image.downscaled(((rw.max(rh) as f32) * rest).round().max(1.0) as usize);
     }
@@ -309,7 +377,7 @@ pub fn render_part(
         let mask = preview.subject_mask.get_or_init(|| crate::mask::subject(&preview.image).map(Arc::new));
         s.tools.vignette_map = mask.as_ref().and_then(|m| crate::subject::from_mask(m, preview.image.width, preview.image.height)).map(Arc::new);
     }
-    if s.subject_mask.is_none() && (s.gradients.iter().any(crate::gradient::needs_subject) || (s.creative.bokeh.enabled && s.creative.bokeh.focus_auto) || (s.creative.mist.enabled && s.creative.mist.protect_subject > 0.0)) {
+    if s.subject_mask.is_none() && (s.gradients.iter().any(crate::gradient::needs_subject) || (s.creative.bokeh.enabled && (s.creative.bokeh.focus_auto || s.creative.bokeh.protect_subject > 0.0)) || (s.creative.mist.enabled && s.creative.mist.protect_subject > 0.0)) {
         s.subject_mask = preview.subject_refined();
     }
     if s.depth_map.is_none() && (s.gradients.iter().any(crate::gradient::needs_depth) || s.creative.bokeh.enabled || s.creative.mist.enabled || s.creative.relight.enabled) {
@@ -320,26 +388,7 @@ pub fn render_part(
     if s.creative.mist.enabled && s.mist_ambient.is_none() {
         s.mist_ambient = s.depth_map.as_deref().map(|d| crate::mist::ambient(&preview.image, d));
     }
-    let img = crate::commands::render_image(&part, &s).to_rgb8();
-
-    // The view, sampled from the rendered area as crop::apply samples.
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let out = image::RgbImage::from_fn(out_w, out_h, |ox, oy| {
-        let x = dx0 + (ox as f32 + 0.5) / sc;
-        let y = dy0 + (oy as f32 + 0.5) / sc_y;
-        match map(x, y) {
-            Some((px, py)) => {
-                let (rx, ry) = ((px - ax0 as f32) * ps, (py - ay0 as f32) * ps_y);
-                if rx < 0.0 || ry < 0.0 || rx > iw || ry > ih {
-                    image::Rgb([255, 255, 255])
-                } else {
-                    sample(&img, rx, ry)
-                }
-            }
-            None => image::Rgb([255, 255, 255]),
-        }
-    });
-    Ok(out)
+    (part, s, ps, ps_y)
 }
 
 /// Bilinear sample at (x, y) in pixels (pixel centres at +0.5).
@@ -449,5 +498,187 @@ mod staged_tests {
         assert!(covered_sources(&far).is_empty());
         // A patch first in the list never needs it.
         assert!(covered_sources(&spots[1..]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod full_creative_tests {
+    use super::*;
+
+    /// The full-size change is one slot for the whole app: these tests take turns with it.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn scene(w: usize, h: usize) -> Scene {
+        // A fine checkerboard on the right (far, blurred), plain on the left (near, in focus).
+        let px: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < w / 2 { [0.18, 0.12, 0.08] } else if (x / 3 + y / 3) % 2 == 0 { [0.6; 3] } else { [0.05; 3] }
+            })
+            .collect();
+        Scene {
+            image: SceneImage { width: w, height: h, px, source_long: w.max(h) },
+            camera: String::new(),
+            make: String::new(),
+            wb: None,
+            exposure_offset: 0.0,
+            display_referred: false,
+            lens: None,
+            decode_ms: 0,
+            develop_ms: 0,
+            subject_mask: Default::default(),
+            subject_refined: Default::default(),
+            depth_map: Default::default(),
+            scene3d: Default::default(),
+            scene_refined: Default::default(),
+            denoised: Default::default(),
+            colour_cleaned: Default::default(),
+        }
+    }
+
+    /// Tiny bright specks (glints on glass) far behind focus, with Defringe on (Chris, 29 Nov): a
+    /// zoomed part cropped from the full-size Bokeh showed each speck as a pressed-in ring that the
+    /// export (and a part's own Bokeh) didn't have. `relief`: the blurred half's fine detail.
+    #[test]
+    fn specks_in_the_blur_leave_no_rings_on_a_part_from_the_full_size_bokeh() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (1800usize, 1200usize);
+        let specks = |mut s: Scene| {
+            for (i, p) in s.image.px.iter_mut().enumerate() {
+                let (x, y) = (i % w, i / w);
+                *p = if x < w / 2 { [0.18, 0.12, 0.08] } else { [0.08, 0.07, 0.06] };
+                if x >= w / 2 + 20 && x % 23 == 0 && y % 19 == 0 {
+                    *p = [6.0, 3.0, 8.0];
+                }
+            }
+            s
+        };
+        let lensed = |mut s: Scene| {
+            s.make = "Nikon".into();
+            s.camera = "Nikon Z 6".into();
+            s.lens = Some(crate::lensprofile::LensShot { make: "Nikon".into(), lens: "NIKKOR Z 24-70mm f/4 S".into(), focal: 24.0, fnumber: 4.0, ..Default::default() });
+            s
+        };
+        let full = lensed(specks(scene(w, h)));
+        let preview = lensed(specks(scene(w, h)));
+        let grid = crate::gradient::Grid { w, h, data: (0..w * h).map(|i| if i % w < w / 2 { 0.9 } else { 0.1 }).collect() };
+        let depth = crate::scene::Refined {
+            control: Arc::new(grid.clone()),
+            sky: None,
+            edges: Some(Arc::new(crate::edges::EdgeMaps::flat(&grid))),
+            anchors: Some((1.0, 100.0)),
+            focal_px: Some(300.0),
+            ground: None,
+            normals: None,
+        };
+        let _ = preview.scene_refined.set(Some(Arc::new(depth)));
+        let mut settings = RenderSettings::default();
+        settings.defringe_purple = 60.0;
+        settings.creative.bokeh = crate::creative::Bokeh {
+            enabled: true,
+            mode: crate::creative::BokehMode::Manual,
+            amount: 60.0,
+            focus_auto: false,
+            focus_u: 0.25,
+            focus_v: 0.5,
+            protect_subject: 0.0,
+            ..Default::default()
+        };
+        let relief = |im: &image::RgbImage| -> f64 {
+            let (iw, ih) = (im.width() as i32, im.height() as i32);
+            let mut worst = 0.0f64;
+            for y in 1..ih - 1 {
+                for x in (iw * 6 / 10)..iw - 1 {
+                    let v = |xx: i32, yy: i32| im.get_pixel(xx as u32, yy as u32)[1] as f64;
+                    let lap = (4.0 * v(x, y) - v(x - 1, y) - v(x + 1, y) - v(x, y - 1) - v(x, y + 1)).abs();
+                    worst = worst.max(lap);
+                }
+            }
+            worst
+        };
+        let base = settings.clone();
+        for (name, settings) in [
+            ("defringe", base.clone()),
+            ("lens", RenderSettings { lens_correct: 100.0, ..base.clone() }),
+            ("noise", { let mut s = base.clone(); s.tools.noise = 50.0; s }),
+        ] {
+        eprintln!("== {name}: lens {}", crate::commands::lens_correction(&full, &settings).is_some());
+        let m = Arc::new(Measured::default());
+        for (rect, ow, oh) in [([0.6f32, 0.4, 0.7, 0.5], 180u32, 120u32), ([0.6, 0.4, 0.7, 0.5], 77, 51), ([0.62, 0.41, 0.66, 0.45], 144, 96), ([0.0, 0.0, 1.0, 1.0], 900, 600)] {
+            let (a, wanted) = render_part(&full, &preview, m.clone(), &settings, rect, ow, oh).unwrap();
+            if let Some(key) = wanted {
+                if crate::commands::claim_full_creative(key) {
+                    let (part, s, _, _) = prepare_area(&full, &preview, m.clone(), &settings, (0, 0, w, h), 1, 1.0);
+                    assert!(crate::commands::make_full_creative(&part, &s, key));
+                }
+            }
+            let (b, again) = render_part(&full, &preview, m.clone(), &settings, rect, ow, oh).unwrap();
+            assert!(again.is_none(), "the full-size change is used");
+            let diff: f64 = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| (*x as f64 - *y as f64).abs()).sum::<f64>() / a.as_raw().len() as f64;
+            let worst = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+            // The export's look: the area at full size (where the part is the full-size picture
+            // itself), shrunk to the part's size.
+            let (fw, fh) = (((rect[2] - rect[0]) * w as f32).round() as u32, ((rect[3] - rect[1]) * h as f32).round() as u32);
+            let (t, _) = render_part(&full, &preview, m.clone(), &settings, rect, fw, fh).unwrap();
+            let t = image::imageops::resize(&t, b.width(), b.height(), image::imageops::FilterType::Triangle);
+            let cmp = |x: &image::RgbImage| {
+                let d: Vec<i32> = x.as_raw().iter().zip(t.as_raw()).map(|(p, q)| (*p as i32 - *q as i32).abs()).collect();
+                (d.iter().sum::<i32>() as f64 / d.len() as f64, *d.iter().max().unwrap())
+            };
+            eprintln!("{rect:?} {}x{}: own vs export {:?}, full-size crop vs export {:?}; own vs crop mean {diff:.2} worst {worst}; relief {:.0}/{:.0}", b.width(), b.height(), cmp(&a), cmp(&b), relief(&a), relief(&b));
+            // Before the fix: worst 99 to 244 (rings) where the part was a half size or less.
+            assert!(cmp(&b).1 <= 20, "{name} {rect:?}: the part from the full-size Bokeh isn't the export's look: {:?}", cmp(&b));
+        }
+        }
+    }
+
+    /// Zoomed in with Bokeh on (Chris, 29 Nov): once the whole photo's full-size change is made, a
+    /// part is cropped from it instead of running Bokeh on itself, and looks the same.
+    #[test]
+    fn a_zoomed_part_from_the_full_size_bokeh_matches_one_run_on_the_part() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (480usize, 320usize);
+        let full = scene(w, h);
+        let preview = scene(w, h);
+        let grid = crate::gradient::Grid { w, h, data: (0..w * h).map(|i| if i % w < w / 2 { 0.9 } else { 0.1 }).collect() };
+        let depth = crate::scene::Refined {
+            control: Arc::new(grid.clone()),
+            sky: None,
+            edges: Some(Arc::new(crate::edges::EdgeMaps::flat(&grid))),
+            anchors: Some((1.0, 100.0)),
+            focal_px: Some(300.0),
+            ground: None,
+            normals: None,
+        };
+        let _ = preview.scene_refined.set(Some(Arc::new(depth)));
+        let mut settings = RenderSettings::default();
+        settings.creative.bokeh = crate::creative::Bokeh {
+            enabled: true,
+            mode: crate::creative::BokehMode::Manual,
+            amount: 60.0,
+            focus_auto: false,
+            focus_u: 0.25,
+            focus_v: 0.5,
+            protect_subject: 0.0,
+            ..Default::default()
+        };
+        let m = Arc::new(Measured::default());
+        for (rect, ow, oh) in [([0.3f32, 0.2, 0.8, 0.7], 240u32, 160u32), ([0.4, 0.3, 0.6, 0.5], 96, 64)] {
+            let (a, wanted) = render_part(&full, &preview, m.clone(), &settings, rect, ow, oh).unwrap();
+            if let Some(key) = wanted {
+                assert!(crate::commands::claim_full_creative(key));
+                let (part, s, _, _) = prepare_area(&full, &preview, m.clone(), &settings, (0, 0, w, h), 1, 1.0);
+                assert_eq!(crate::commands::full_creative_key(&full, &s, &settings.removals), key, "the whole photo's key is the part's");
+                let t = std::time::Instant::now();
+                assert!(crate::commands::make_full_creative(&part, &s, key));
+                eprintln!("full-size change {w} x {h}: {:?}", t.elapsed());
+            }
+            let (b, again) = render_part(&full, &preview, m.clone(), &settings, rect, ow, oh).unwrap();
+            assert!(again.is_none(), "the full-size change is used");
+            let diff: f64 = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| (*x as f64 - *y as f64).abs()).sum::<f64>() / a.as_raw().len() as f64;
+            let worst = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+            eprintln!("{rect:?}: mean diff {diff:.2} (of 255), worst {worst}");
+            assert!(diff < 3.0, "the cropped change looks like the part's own: {diff}");
+        }
     }
 }

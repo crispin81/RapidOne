@@ -444,6 +444,11 @@ export function cancelGpuRemoverDownload(): Promise<void> {
 }
 
 /** The Remove bar's CPU | GPU switch ("lite" = CPU, "medium" = GPU; "large" is no longer offered). */
+/** Unloads GPU (Smarter) Remove (on switching to Retouch); the next removal loads it again. */
+export function freeRemoveGpu(): Promise<void> {
+  return invoke("free_remove_gpu");
+}
+
 export function setRemovalMode(mode: RemovalMode): Promise<void> {
   return invoke("set_removal_mode", { mode });
 }
@@ -581,8 +586,9 @@ export function writeSidecar(path: string, contents: string): Promise<void> {
 
 /** Finds the photo's subject mask in the background (for the subject-aware vignette). */
 /** A mask (any kind, combined or not) as a red overlay over the whole frame (PNG data URL); null without what it needs. */
-export function maskOverlay(path: string, mask: import("./gradients").Gradient): Promise<string | null> {
-  return invoke("mask_overlay", { path, mask });
+export function maskOverlay(path: string, mask: import("./gradients").Gradient, long?: number): Promise<string | null> {
+  // `long`: the overlay's long side in pixels, as big as the photo is on screen (1024..4096).
+  return invoke("mask_overlay", { path, mask, long: long ? Math.round(long) : null });
 }
 
 /** The photo's subject mask as a PNG (base64), to freeze into a combined mask when it's copied. */
@@ -859,6 +865,16 @@ export function autoStyleList(): Promise<AutoStyle[]> {
   return invoke("auto_style_list");
 }
 
+/** Copies a style's file into a folder (a backup, or to take it to another computer); the copy's path. */
+export function autoStyleExport(style: string, folder: string): Promise<string> {
+  return invoke("auto_style_export", { style, folder });
+}
+
+/** Imports style files: the styles brought in (a name already taken gets " (imported)"), and the files that weren't styles. */
+export function autoStyleImport(files: string[]): Promise<[AutoStyle[], string[]]> {
+  return invoke("auto_style_import", { files });
+}
+
 /** A style's look (every setting its edits share): from an .xmp as preset settings, or a RapidOne edit
  *  (.rpd form, from a style trained mostly on RapidOne edits); both null without one. */
 export function autoStyleLook(style: string): Promise<{ lightroom: LightroomSettings | null; rapidone: SidecarEdit | null }> {
@@ -985,4 +1001,40 @@ export function readLightroomEdit(path: string): Promise<LightroomSettings | nul
 /** The parametric (region) curve as the engine applies it, sampled evenly over 0..1, for drawing. */
 export function parametricCurvePoints(amounts: [number, number, number, number], splits: [number, number, number]): Promise<number[]> {
   return invoke("parametric_curve_points", { amounts, splits });
+}
+
+/** RapidOne Streaming (remote.rs): what the QR pop-up shows. */
+export interface TabletLinkInfo {
+  running: boolean;
+  /** `http://192.168.1.20:7341`, to type. */
+  address: string;
+  /** The address with the session key, for the QR code. */
+  link: string;
+  /** Six digits. */
+  code: string;
+  qrSvg: string;
+  /** A browser is connected (it asked for something in the last 30 s). */
+  connected: boolean;
+  /** The connected device's address. */
+  device: string;
+  adapter: string;
+  /** Linux with a firewall on: the command that lets the home network in (empty otherwise). */
+  firewall?: string;
+}
+
+export function tabletStart(): Promise<TabletLinkInfo> {
+  return invoke("remote_start");
+}
+
+export function tabletStop(): Promise<void> {
+  return invoke("remote_stop");
+}
+
+export function tabletStatus(): Promise<TabletLinkInfo> {
+  return invoke("remote_status");
+}
+
+/** The folder and photo open in Edit and the photo's engine settings, for RapidOne Streaming. */
+export function tabletSetPhoto(folder: string | null, path: string | null, settings: unknown): Promise<void> {
+  return invoke("remote_set_photo", { folder, path, settings });
 }

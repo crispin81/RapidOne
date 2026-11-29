@@ -138,6 +138,8 @@ interface Props {
   /** A full-frame picture over the photo, aligned to its uncropped frame (Creative's Depth
    *  picture). Hidden while zoomed in. */
   pictureOverlay?: { src: string } | null;
+  /** A swipe left (1) or right (-1) on a touch screen, not zoomed in: the next or previous photo. */
+  onSwipe?: (delta: 1 | -1) => void;
 }
 
 /**
@@ -310,6 +312,7 @@ export default function Viewer({
   pickOverlay,
   lightOverlay,
   pictureOverlay,
+  onSwipe,
 }: Props) {
   const [comparing, setComparing] = useState(false);
   // A new photo starts on After; \ switches Before / After (Edit only, not while typing).
@@ -653,6 +656,28 @@ export default function Viewer({
   };
   const panByRef = useRef(panBy);
   panByRef.current = panBy;
+  /** A touch pinch, worked out from where it began (zoom, finger spread and midpoint), not from the
+   *  zoom state, which only catches up on the next render: two fingers' moves often come before it. */
+  const pinchTo = (start: { z: number; cx: number; cy: number; dist: number; mx: number; my: number }, dist: number, mx: number, my: number) => {
+    const g = zoomGeo.current;
+    const next = Math.min(Math.max(start.dist > 0 ? (start.z * dist) / start.dist : start.z, 1), g.zMax);
+    if (next <= 1.001) {
+      setZoom(null);
+      return;
+    }
+    // The point of the picture under the fingers' midpoint at the start stays under their midpoint now.
+    const was = g.place(start.z, start.cx, start.cy);
+    const fx = Math.min(Math.max((start.mx - was.left) / was.w, 0), 1);
+    const fy = Math.min(Math.max((start.my - was.top) / was.h, 0), 1);
+    const w = fitW * next;
+    const h = fitH * next;
+    const p = g.place(next, (areaW / 2 - (mx - fx * w)) / w, (areaH / 2 - (my - fy * h)) / h);
+    setZoom({ z: next, cx: p.cx, cy: p.cy });
+  };
+  const pinchToRef = useRef(pinchTo);
+  pinchToRef.current = pinchTo;
+  // A touch pinch under way (iPad Safari also sends its gesture events for it: those are left to this).
+  const touchPinching = useRef(false);
   const stillRef = useRef(Boolean(still));
   stillRef.current = Boolean(still);
   // Mouse wheel: zoom by steps at the pointer. Touchpad pinch (wheel with Ctrl,
@@ -710,7 +735,7 @@ export default function Viewer({
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
-      if (!pinch || !zoomGeo.current.zoomable) return;
+      if (!pinch || !zoomGeo.current.zoomable || touchPinching.current) return;
       const g = e as Gesture;
       const r = el.getBoundingClientRect();
       zoomAtRef.current(pinch.z * g.scale, g.clientX - r.left, g.clientY - r.top);
@@ -729,6 +754,89 @@ export default function Viewer({
       el.removeEventListener("gesturestart", onGestureStart);
       el.removeEventListener("gesturechange", onGestureChange);
       el.removeEventListener("gestureend", onGestureEnd);
+    };
+  }, [photo !== null, home]);
+  // Touch screens (a tablet, RapidOne Streaming; Chris, 27 Nov): two fingers pinch to zoom (and
+  // move together to pan); one finger swipes left / right to the next / previous photo when not
+  // zoomed in, and pans when zoomed (the zoom layer's own drag). Only on the picture itself: the
+  // crop's and the tools' handles, and the sliders, keep their own touches. Pen and mouse unchanged.
+  const swipeRef = useRef(onSwipe);
+  swipeRef.current = onSwipe;
+  const toolsRef = useRef(cropping || removing);
+  toolsRef.current = cropping || removing;
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const touches = new Map<number, { x: number; y: number }>();
+    let pinch: { z: number; cx: number; cy: number; dist: number; mx: number; my: number } | null = null;
+    let swipe: { id: number; x: number; y: number; t: number } | null = null;
+    const onPicture = (t: EventTarget | null) => {
+      const n = t as HTMLElement | null;
+      return !!n && (n === el || n.tagName === "IMG" || n.classList.contains("viewer__zoomlayer") || n.classList.contains("viewer__frame") || n.classList.contains("viewer__stage") || n.classList.contains("viewer__corridor") || n.classList.contains("bokehbrush-layer"));
+    };
+    const spread = () => {
+      const [a, b] = [...touches.values()];
+      const r = el.getBoundingClientRect();
+      return { dist: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top };
+    };
+    const down = (e: PointerEvent) => {
+      if (e.pointerType !== "touch") return;
+      if (touches.size === 0 && !onPicture(e.target)) return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 1) {
+        swipe = !zoomGeo.current.zoom && !toolsRef.current ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() } : null;
+      } else if (touches.size === 2 && zoomGeo.current.zoomable && !stillRef.current) {
+        // A second finger: a pinch, not a swipe or the zoom layer's one-finger pan.
+        swipe = null;
+        drag.current = null;
+        const z0 = zoomGeo.current.zoom ?? { z: 1, cx: 0.5, cy: 0.5 };
+        pinch = { z: z0.z, cx: z0.cx, cy: z0.cy, ...spread() };
+        touchPinching.current = true;
+        e.stopPropagation();
+      }
+    };
+    const move = (e: PointerEvent) => {
+      const t = touches.get(e.pointerId);
+      if (!t) return;
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (!pinch || touches.size < 2) return;
+      e.stopPropagation();
+      e.preventDefault();
+      // Zoom by the spread since the pinch began, the picture following the midpoint (so both
+      // fingers moving together pan it).
+      const now = spread();
+      pinchToRef.current(pinch, now.dist, now.mx, now.my);
+    };
+    const up = (e: PointerEvent) => {
+      if (!touches.has(e.pointerId)) return;
+      touches.delete(e.pointerId);
+      if (pinch) {
+        e.stopPropagation();
+        if (touches.size < 2) {
+          pinch = null;
+          touchPinching.current = false;
+        }
+        swipe = null;
+        return;
+      }
+      if (swipe && swipe.id === e.pointerId && e.type === "pointerup") {
+        const dx = e.clientX - swipe.x;
+        const dy = e.clientY - swipe.y;
+        const quick = performance.now() - swipe.t < 700;
+        if (quick && Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) swipeRef.current?.(dx < 0 ? 1 : -1);
+      }
+      swipe = null;
+    };
+    el.addEventListener("pointerdown", down, true);
+    el.addEventListener("pointermove", move, true);
+    el.addEventListener("pointerup", up, true);
+    el.addEventListener("pointercancel", up, true);
+    return () => {
+      el.removeEventListener("pointerdown", down, true);
+      el.removeEventListener("pointermove", move, true);
+      el.removeEventListener("pointerup", up, true);
+      el.removeEventListener("pointercancel", up, true);
     };
   }, [photo !== null, home]);
   // Ctrl+0 Fit, Ctrl+1 100%, Ctrl+= / Ctrl+- in and out (at the middle).
@@ -1019,6 +1127,11 @@ export default function Viewer({
     maxHeight: "none",
   };
   const zoomPercent = Math.round(((zoom?.z ?? 1) / z100) * 100);
+  // From 200% (each photo pixel two or more screen pixels), the sharp detail is drawn as whole pixels, not
+  // smoothed by the web view: smoothing a 100% render up 3x made a zoomed photo look far softer than it is
+  // (P1368594 at 305%, 29 Nov: same pixels as the export, blurred on screen). Below 200% stays smooth, as
+  // uneven pixel doubling would show jagged edges there.
+  const detailRendering: React.CSSProperties["imageRendering"] = zoomPercent >= 200 ? "pixelated" : undefined;
   // The zoom controls' actions, fixed for the Viewer's life (they read the zoom through refs), so the
   // controls redraw only when the zoom does, not on every step of a pan.
   const pickRef = useRef((pct: number) => zoomAt((z100 * pct) / 100, areaW / 2, areaH / 2));
@@ -1244,6 +1357,7 @@ export default function Viewer({
                     draggable={false}
                     aria-hidden="true"
                     style={{
+                      imageRendering: detailRendering,
                       left: placed.left + underDetail.current.rect[0] * placed.w,
                       top: placed.top + underDetail.current.rect[1] * placed.h,
                       width: (underDetail.current.rect[2] - underDetail.current.rect[0]) * placed.w,
@@ -1260,6 +1374,7 @@ export default function Viewer({
                     draggable={false}
                     style={{
                     filter: Math.abs(detailExposure) > 1e-6 ? "url(#rapidone-detail-tables)" : undefined,
+                      imageRendering: detailRendering,
                       left: placed.left + detailShown.rect[0] * placed.w,
                       top: placed.top + detailShown.rect[1] * placed.h,
                       width: (detailShown.rect[2] - detailShown.rect[0]) * placed.w,

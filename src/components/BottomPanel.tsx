@@ -102,6 +102,8 @@ interface Props {
   onMode: (mode: PanelMode) => void;
   /** The Creative tab's panels, made by App (kept mounted so switching never flickers). */
   creativePanels: ReactNode;
+  /** The QR button for editing on a tablet, under RAW / Creative. */
+  tabletLink?: ReactNode;
   /** The white balance picker is waiting for a click on the photo; the W/B heading's button starts or stops it. */
   wbPicking?: boolean;
   onPickWhiteBalance?: () => void;
@@ -156,6 +158,7 @@ export default function BottomPanel({
   mode,
   onMode,
   creativePanels,
+  tabletLink,
   mask,
   library = false,
   showSubject = false,
@@ -235,6 +238,7 @@ export default function BottomPanel({
       )}
     <div className={`panel${(mode === "creative" ? creativeFocus : lit) ? " panel--focus" : ""}`}>
       {/* RAW | Creative, a narrow column right beside the first panel (reading bottom to top). */}
+      <div className="panel-switch-col">
       <div className="modeswitch panel-switch" role="tablist" aria-label="RAW or Creative panels">
         <span className="modeswitch__slider" style={{ transform: `translateY(${mode === "creative" ? 100 : 0}%)` }} aria-hidden="true" />
         {PANEL_MODES.map((m) => (
@@ -254,6 +258,8 @@ export default function BottomPanel({
             <span>{m.label}</span>
           </button>
         ))}
+      </div>
+      {tabletLink}
       </div>
       <div className="panel__set" hidden={mode === "creative"}>
       {PANEL_ORDER.map((name) => {

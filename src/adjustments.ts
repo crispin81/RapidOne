@@ -297,8 +297,18 @@ export const ALL_SLIDERS: SliderDef[] = SLIDER_GROUPS.flatMap((g) => g.sliders);
 export const DEFAULTS: Record<string, number> = Object.fromEntries(ALL_SLIDERS.map((d) => [d.id, d.neutral]));
 
 /** A photo's starting values: Colour noise reduction is on for a RAW, off for what's already been developed (Lightroom's defaults). */
+/** Sharpen on a RAW that has no Sharpen of its own (Chris, 29 Nov 2026: as Lightroom starts a raw at 40;
+ *  a JPEG or TIFF, already sharpened by the camera, stays at 0). An edit saved before then keeps 0
+ *  (`SIDECAR_DEFAULTS` in sidecar.ts). */
+export const RAW_SHARPEN = 40;
+
+/** Whether a photo is a finished picture (JPEG, TIFF, PNG, WebP) rather than a RAW. */
+export function isRendered(path: string | null | undefined): boolean {
+  return /\.(jpe?g|tiff?|png|webp)$/i.test(path ?? "");
+}
+
 export function defaultsFor(path: string | null | undefined): Record<string, number> {
-  return /\.(jpe?g|tiff?|png|webp)$/i.test(path ?? "") ? { ...DEFAULTS, colourNoise: 0 } : DEFAULTS;
+  return isRendered(path) ? { ...DEFAULTS, colourNoise: 0 } : { ...DEFAULTS, sharpen: RAW_SHARPEN };
 }
 
 export type Adjustments = Record<string, number>;

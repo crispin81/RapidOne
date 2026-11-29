@@ -3,6 +3,7 @@ import { Brush, Eraser, Loader2, RefreshCw, SquareDashed, X } from "lucide-react
 import { cancelGpuRemoverDownload, getGpuRemoverDownload, startGpuRemoverDownload, subscribeGpuRemoverDownload, type Outline, type RemovalMode, type RemovalModes } from "../api";
 import { BarGrip, useFloatingBar } from "../floatingBar";
 import { IS_MAC } from "../macKeys";
+import { BRUSH_PX_MAX, BRUSH_PX_MIN, stepSize, useSpacePan } from "../brushKeys";
 import HSlider from "./HSlider";
 
 type Area = [number, number, number, number];
@@ -258,7 +259,7 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
       if (e.target === input.current || (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT" || tgt.isContentEditable))) return;
       if ((e.key === "[" || e.key === "]") && tool === "brush") {
         e.preventDefault();
-        setBrushPx((s) => Math.min(300, Math.max(4, Math.round(s * (e.key === "]" ? 1.25 : 0.8)))));
+        setBrushPx((s) => stepSize(s, e.key === "]", BRUSH_PX_MIN, BRUSH_PX_MAX, Math.round));
         return;
       }
       // B (or Ctrl+B): box or brush. Erase takes B first while it's open, so it doesn't reach the
@@ -295,13 +296,15 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
     p ? { left: p.left + a[0] * p.width, top: p.top + a[1] * p.height, width: (a[2] - a[0]) * p.width, height: (a[3] - a[1]) * p.height } : undefined;
   const shown = box && !matches ? at(box) : undefined;
   const working = busy || finding;
+  // Space held: the brush steps aside so a drag pans the zoomed photo (CLAUDE.md, "Brushes").
+  const spaceHeld = useSpacePan(tool === "brush", () => painting.current);
 
   return (
     <div
       ref={layer}
       className="remove-layer"
       // The brush shows its own ring instead of the crosshair.
-      style={tool === "brush" ? { cursor: "none" } : undefined}
+      style={tool === "brush" ? (spaceHeld ? { cursor: "grab", pointerEvents: "none" } : { cursor: "none" }) : undefined}
       onPointerDown={(e) => {
         if (working || e.button !== 0) return;
         const f = toFraction(e.clientX, e.clientY);
@@ -414,7 +417,7 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
             </button>
           );
         })}
-      {tool === "brush" && cursor && !working && (
+      {tool === "brush" && cursor && !working && !spaceHeld && (
         // As the mask brush's (Layers): a thin cyan ring the brush's size.
         <svg className="remove-brush-cursor gradient-cursor" width="100%" height="100%">
           <circle cx={cursor.x} cy={cursor.y} r={brushPx / 2} />
@@ -427,7 +430,7 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
           style={{ left: p.left, top: p.top, width: p.width, height: p.height }}
         />
       )}
-      <div ref={bar.ref} style={bar.style} className="cropbar removebar" onPointerDown={(e) => e.stopPropagation()}>
+      <div ref={bar.ref} style={{ ...bar.style, pointerEvents: "auto" }} className="cropbar removebar" onPointerDown={(e) => e.stopPropagation()}>
         <BarGrip bar={bar} />
         <span className="cropbar__what">
           <Eraser size={13} /> Remove
@@ -523,7 +526,7 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
         {tool === "brush" && (
           <label className="patchbar__feather" title="Brush size, in screen pixels (the scroll wheel and [ ] change it too)">
             Size
-            <HSlider min={4} max={300} step={1} value={brushPx} reset={24} width={110} aria-label="Brush size" onChange={(v) => setBrushPx(Math.round(v))} />
+            <HSlider min={BRUSH_PX_MIN} max={BRUSH_PX_MAX} step={1} value={brushPx} reset={24} width={110} aria-label="Brush size" onChange={(v) => setBrushPx(Math.round(v))} />
             <span className="patchbar__value">{brushPx}</span>
           </label>
         )}

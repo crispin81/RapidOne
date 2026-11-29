@@ -5,10 +5,11 @@
 //! (the app's settings key) has changed.
 //!
 //! sRGB, as the viewer shows it, untagged (TIFF readers take that as sRGB).
-//! Deflate with a horizontal predictor (lossless; only ~12% smaller on 16-bit
-//! photos, whose noise barely compresses): RapidRetouch reads TIFFs with
-//! tifffile, which decodes both with Python's own zlib and numpy (no extra
-//! codec package needed).
+//! Uncompressed: Deflate made the file only ~19% smaller on 16-bit photos
+//! (their noise barely compresses) and cost ~3.3 s a photo at 45 MP (writing
+//! 1.85 s here, RapidRetouch's tifffile reading 1.45 s), against ~0.25 s
+//! uncompressed (measured 27 Nov on a 4-core 2.1 GHz Xeon). Hand-offs already
+//! cached compressed still read as they are.
 //!
 //! A JPEG original goes as a JPEG instead (quality 100, full-resolution colour), and comes back from
 //! Retouch as a JPEG (`App.tsx` `handBackPath`): TIFFs are too large for some users, and a JPEG
@@ -18,7 +19,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use tiff::encoder::{colortype::RGB16, Compression, DeflateLevel, Predictor, TiffEncoder};
+use tiff::encoder::{colortype::RGB16, TiffEncoder};
 
 /// Clears the hand-off TIFFs (and their keys) of the shoots in `folders` - each
 /// folder, and its `rated` / `unrated` views if it's an organised shoot. They're
@@ -104,10 +105,8 @@ pub fn render(photo: &Path, settings: &crate::pipeline::RenderSettings, key: &st
     let tmp = tif.with_extension("tif.tmp");
     {
         let out = BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
-        let mut encoder = TiffEncoder::new(out)
-            .map_err(|e| e.to_string())?
-            .with_compression(Compression::Deflate(DeflateLevel::Fast))
-            .with_predictor(Predictor::Horizontal);
+        // Uncompressed (see the top of this file).
+        let mut encoder = TiffEncoder::new(out).map_err(|e| e.to_string())?;
         encoder
             .write_image::<RGB16>(img.width(), img.height(), img.as_raw())
             .map_err(|e| e.to_string())?;

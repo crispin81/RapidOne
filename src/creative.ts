@@ -1,4 +1,5 @@
 import type { BokehLens } from "./api";
+import type { Stroke } from "./gradients";
 
 /**
  * The Creative tab's edit data, stored in the photo's `.rpd` beside the sliders, curves and masks.
@@ -33,6 +34,18 @@ export interface Bokeh {
   catsEye: number;
   boost: number;
   fringe: number;
+  /** Mask refinement: strokes painted where the depth map got it wrong. Keep sharp puts what they
+   *  cover in the focus plane, Blur sends it to the background; erase strokes take paint away.
+   *  Fractions of the upright, uncropped photo, as the masks' brush. */
+  keepStrokes: Stroke[];
+  blurStrokes: Stroke[];
+  /** 0–100: how much the subject (its matte) is kept sharp whatever its depth says. */
+  protectSubject: number;
+  /** 0–100: the edge between sharp and blurred (and the strokes) snapped to the photo's own edges. */
+  edgeRefine: number;
+  /** -100–100: how far back Blur strokes send what they cover. 0: the background around the brush;
+   *  100 the far end; -100 just past the sharp zone. */
+  blurDepth: number;
 }
 
 export interface Creative {
@@ -159,6 +172,11 @@ export const DEFAULT_BOKEH: Bokeh = {
   catsEye: 0,
   boost: 0,
   fringe: 0,
+  keepStrokes: [],
+  blurStrokes: [],
+  protectSubject: 100, // the subject kept sharp from the start (Chris, 29 Nov)
+  edgeRefine: 0,
+  blurDepth: 0,
 };
 
 export const DEFAULT_MIST: Mist = {
@@ -206,7 +224,12 @@ export const DEFAULT_RELIGHT: Relight = { enabled: false, ambient: 0, relief: 0,
 
 export const DEFAULT_CREATIVE: Creative = { bokeh: DEFAULT_BOKEH, mist: DEFAULT_MIST, relight: DEFAULT_RELIGHT };
 
-const sameBokeh = (a: Partial<Bokeh> | undefined, b: Bokeh) => (Object.keys(b) as (keyof Bokeh)[]).every((k) => (a?.[k] ?? b[k]) === b[k]);
+// Stroke lists compare by being empty (a new [] each time is still "no strokes").
+const sameBokeh = (a: Partial<Bokeh> | undefined, b: Bokeh) =>
+  (Object.keys(b) as (keyof Bokeh)[]).every((k) => {
+    const v = a?.[k] ?? b[k];
+    return Array.isArray(v) ? v.length === (b[k] as Stroke[]).length : v === b[k];
+  });
 const sameMist = (a: Partial<Mist> | undefined, b: Mist) => (Object.keys(b) as (keyof Mist)[]).every((k) => (a?.[k] ?? b[k]) === b[k]);
 const sameLight = (a: Partial<Light> | undefined, b: Light = DEFAULT_LIGHT) => (Object.keys(b) as (keyof Light)[]).every((k) => (a?.[k] ?? b[k]) === b[k]);
 /** Whether Relight changes anything: it has a light on, or the ambient is moved. */
@@ -234,7 +257,9 @@ function bokehActive(b: Bokeh): boolean {
  *  One left switched off when there were switches stays invisible: its strength goes back to none.
  *  Simulate and Mist's Protect have gone: the first becomes Lens based, the second 0. */
 export function normalizeCreative(c: Partial<Creative> | undefined | null): Creative {
-  const saved = { ...DEFAULT_BOKEH, ...(c?.bokeh ?? {}) };
+  const raw = { ...DEFAULT_BOKEH, ...(c?.bokeh ?? {}) };
+  // Older files have no stroke lists; a damaged one is taken as none.
+  const saved = { ...raw, keepStrokes: Array.isArray(raw.keepStrokes) ? raw.keepStrokes : [], blurStrokes: Array.isArray(raw.blurStrokes) ? raw.blurStrokes : [] };
   const bokeh: Bokeh = saved.mode === "simulate" ? { ...saved, mode: "open", focal: 0, enabled: saved.enabled && saved.aperture > 0 } : saved;
   const mist = { ...DEFAULT_MIST, ...(c?.mist ?? {}), protectSubject: 0 };
   const savedRelight = c?.relight;
@@ -343,7 +368,7 @@ export const BOKEH_SHAPES: { id: BokehShape; label: string; title: string }[] = 
 /** What each letter adjusts while held in the selected Creative panel: a slider's first letter. */
 const CREATIVE_LETTERS: Record<string, Record<string, string>> = {
   // A slider's letter is its name's first (Glow in Mist: L, as G is Ground; Sides: I).
-  Bokeh: { B: "aperture", S: "focusRange", I: "blades", E: "bladeRounding", V: "catsEye", G: "boost" },
+  Bokeh: { B: "aperture", S: "focusRange", I: "blades", E: "bladeRounding", V: "catsEye", G: "boost", P: "protectSubject", R: "edgeRefine" },
   Mist: { A: "density", F: "far", N: "start", W: "temperature", G: "height", L: "glow", P: "texture" },
   Relight: { I: "intensity", K: "kelvin", T: "tint", O: "softness", Z: "size", P: "intensity", J: "aim", D: "throw", X: "u", Y: "v", A: "ambient", R: "relief", C: "cone", S: "cone", F: "feather", M: "azimuth", V: "elevation" },
 };

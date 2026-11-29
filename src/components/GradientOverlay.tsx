@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { Contrast, Cuboid, Eye, EyeOff, Minus, Mountain, Paintbrush, Pipette, Plus, Trash2, UserRound, X } from "lucide-react";
 import { LinearGradientIcon, RadialGradientIcon } from "./GradientIcons";
+import { BRUSH_PX_MAX, BRUSH_PX_MIN, BRUSH_SIZE_PX, stepSize, useBracketKeys, useSpacePan } from "../brushKeys";
 import HSlider from "./HSlider";
 import { BarGrip, useFloatingBar } from "../floatingBar";
 import DepthQualityPick from "./DepthQualityPick";
 import { listen } from "@tauri-apps/api/event";
-import { BRUSH_FEATHER, BRUSH_SIZE, DEPTH_FADE, DEPTH_FAR, DEPTH_NEAR, hasSubject, newGradient, SUBJECT_FEATHER, type Gradient, type GradientKind, type MaskPart, type Stroke } from "../gradients";
+import { BRUSH_FEATHER, DEPTH_FADE, DEPTH_FAR, DEPTH_NEAR, hasSubject, newGradient, SUBJECT_FEATHER, type Gradient, type GradientKind, type MaskPart, type Stroke } from "../gradients";
 import type { DepthAt, SceneInfo } from "../api";
 
 /** The Depth Scope, in its own chunk: it's only fetched the first time the 3D button is used. */
@@ -20,7 +21,7 @@ interface Props {
   /** `key` names the change for undo (a drag or a slider counts once). */
   onChange: (gradients: Gradient[], key: string | null) => void;
   /** A mask (any kind, combined or not) as a red overlay over the photo, for the picked mask. */
-  maskOverlay?: (mask: Gradient) => Promise<string | null>;
+  maskOverlay?: (mask: Gradient, long?: number) => Promise<string | null>;
   /** The photo's depth as a picture (warm near, cool far), for a depth mask; null without one. */
   depthOverlay?: (mask: Gradient) => Promise<string | null>;
   /** The photo's depth at a fraction of the photo (0..1, 1 = nearest, and the metres it stands
@@ -228,6 +229,10 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
     return { left: r.left - l.left, top: r.top - l.top, width: r.width, height: r.height, ox: r.left, oy: r.top };
   };
   const p = rect();
+  const brushFrac = () => {
+    const r = rect();
+    return r && r.width > 0 ? brushSize / 2 / r.width : 0.01;
+  };
   const toFraction = (e: { clientX: number; clientY: number }): Pt | null => {
     const r = rect();
     return r ? { x: (e.clientX - r.ox) / r.width, y: (e.clientY - r.oy) / r.height } : null;
@@ -271,7 +276,9 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
   };
 
   // The brush: its size (radius, a fraction of the photo's width), feather, and Erase (or Alt held).
-  const [brushSize, setBrushSize] = useState(BRUSH_SIZE);
+  // Screen pixels across, as every brush (CLAUDE.md "Brushes"); strokes store it as the radius over
+  // the photo's width, from the size on screen when painted.
+  const [brushSize, setBrushSize] = useState(BRUSH_SIZE_PX);
   const [brushFeather, setBrushFeather] = useState(BRUSH_FEATHER);
   const [brushErase, setBrushErase] = useState(false);
   const [cursor, setCursor] = useState<Pt | null>(null);
@@ -304,6 +311,12 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
     });
     return () => void off.then((f) => f());
   }, [path]);
+  // The overlay's size: the photo's long side on screen in device pixels, in 512 px steps (so a
+  // zoom asks for a sharper one, but not on every wheel tick), 1024..4096.
+  const shownRect = image?.getBoundingClientRect();
+  const overlayLong = shownRect
+    ? Math.min(4096, Math.max(1024, Math.ceil((Math.max(shownRect.width, shownRect.height) * (window.devicePixelRatio || 1)) / 512) * 512))
+    : 1024;
   useEffect(() => {
     if (!shapeKey || !showMask || !maskOverlay || !selRef.current) {
       setOverlay(null);
@@ -312,7 +325,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
     let stale = false;
     const t = window.setTimeout(() => {
       if (!selRef.current) return;
-      maskOverlay(selRef.current)
+      maskOverlay(selRef.current, overlayLong)
         .then((src) => {
           if (!stale) setOverlay(src);
         })
@@ -324,7 +337,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       stale = true;
       window.clearTimeout(t);
     };
-  }, [shapeKey, showMask, maskOverlay, detailVersion]);
+  }, [shapeKey, showMask, maskOverlay, detailVersion, overlayLong]);
 
   // A depth mask: Show depth shows the photo's depth as a picture instead (warm near, cool far) with
   // the band yellow, so its ends can be set against the photo's own shapes; Pick sets the band by
@@ -461,6 +474,20 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
   const [selPart, setSelPart] = useState<number | null>(null);
   // Painting: a new brush layer, the picked brush layer, or a brush + / − shape.
   const brushing = tool === "brush" || (tool === null && !partMode && sel?.kind === "brush") || partMode?.kind === "brush";
+  // Feather on the picked brush mask: its strokes take it too, live (the brush rule, brushKeys.ts).
+  const setFeatherLive = (v: number) => {
+    setBrushFeather(v);
+    if (tool === null && !partMode && sel?.kind === "brush" && sel.strokes?.length) {
+      update(picked, { ...sel, strokes: sel.strokes.map((st) => (st.erase ? st : { ...st, feather: v })) }, `gradient:${picked}:brushFeather`);
+    }
+  };
+  // The keys every brush shares: [ ] size, Shift+[ ] feather, Space held pans.
+  useBracketKeys(
+    brushing,
+    (larger) => setBrushSize((v) => stepSize(v, larger, BRUSH_PX_MIN, BRUSH_PX_MAX, Math.round)),
+    (softer) => setFeatherLive(Math.min(100, Math.max(0, brushFeather + (softer ? 10 : -10)))),
+  );
+  const spaceHeld = useSpacePan(true, () => drag.current !== null);
   const removePart = (k: number) => {
     if (!sel) return;
     setSelPart(null);
@@ -571,7 +598,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       const f = toFraction(e);
       if (!f) return;
       if (partMode.kind === "brush") {
-        const stroke: Stroke = { points: [[f.x, f.y]], size: brushSize, feather: brushFeather, erase: erasing };
+        const stroke: Stroke = { points: [[f.x, f.y]], size: brushFrac(), feather: brushFeather, erase: erasing };
         const parts = [...(sel.parts ?? [])];
         const at = brushPart.current;
         if (at !== null && parts[at]?.shape.kind === "brush") {
@@ -595,7 +622,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
     if (!f) return;
     if (tool === "brush" || (tool === null && sel?.kind === "brush")) {
       // Brush picked for a new layer: the stroke starts it. Else a stroke on the picked brush layer.
-      const stroke: Stroke = { points: [[f.x, f.y]], size: brushSize, feather: brushFeather, erase: erasing };
+      const stroke: Stroke = { points: [[f.x, f.y]], size: brushFrac(), feather: brushFeather, erase: erasing };
       const onBrush = tool === null && sel?.kind === "brush";
       if (onBrush) {
         update(picked, { ...sel, strokes: [...(sel.strokes ?? []), stroke] }, null);
@@ -904,6 +931,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
   return (
     <div
       className={`remove-layer gradient-layer${brushing ? " gradient-layer--brush" : ""}`}
+      style={spaceHeld ? { cursor: "grab", pointerEvents: "none" } : undefined}
       ref={layer}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -1012,10 +1040,10 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
             }
             return null;
           })}
-          {brushing && cursor && (
+          {brushing && cursor && !spaceHeld && (
             <g className={`gradient-cursor${erasing ? " gradient-cursor--erase" : ""}`}>
-              <circle cx={cursor.x * p.width} cy={cursor.y * p.height} r={brushSize * p.width} />
-              <circle cx={cursor.x * p.width} cy={cursor.y * p.height} r={brushSize * p.width * (1 - brushFeather / 100)} className="gradient-cursor__inner" />
+              <circle cx={cursor.x * p.width} cy={cursor.y * p.height} r={brushSize / 2} />
+              <circle cx={cursor.x * p.width} cy={cursor.y * p.height} r={(brushSize / 2) * (1 - brushFeather / 100)} className="gradient-cursor__inner" />
             </g>
           )}
           {/* A point hovered in the Depth Scope, marked where it is on the photo. */}
@@ -1030,7 +1058,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       )}
       {/* The layers: each mask, its own shape and the shapes added (+) or taken away (−). */}
       {(
-        <div ref={layersBox.ref} style={layersBox.style} className="masklayers" onPointerDown={(e) => e.stopPropagation()}>
+        <div ref={layersBox.ref} style={spaceHeld ? { ...layersBox.style, pointerEvents: "auto" } : layersBox.style} className="masklayers" onPointerDown={(e) => e.stopPropagation()}>
           <div className="masklayers__title">
             <span className="masklayers__name">
               <BarGrip bar={layersBox} />
@@ -1216,18 +1244,18 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       )}
       {/* The bar: only with something in it (brush settings, a new layer's hint, the picked layer's). */}
       {(brushing || tool || sel) && (
-      <div ref={maskBar.ref} style={maskBar.style} className="cropbar removebar gradientbar" onPointerDown={(e) => e.stopPropagation()}>
+      <div ref={maskBar.ref} style={spaceHeld ? { ...maskBar.style, pointerEvents: "auto" } : maskBar.style} className="cropbar removebar gradientbar" onPointerDown={(e) => e.stopPropagation()}>
         <BarGrip bar={maskBar} />
         {brushing && (
           <>
-            <label className="gradientbar__slider" title="Brush size">
+            <label className="gradientbar__slider" title="Brush size ( [ smaller, ] larger )">
               <span>Size</span>
-              <HSlider min={0.003} max={0.2} step={0.001} value={brushSize} reset={BRUSH_SIZE} onChange={setBrushSize} aria-label="Brush size" />
-              <span className="gradientbar__value">{Math.round(brushSize * 1000) / 10}</span>
+              <HSlider min={BRUSH_PX_MIN} max={BRUSH_PX_MAX} step={1} value={brushSize} reset={BRUSH_SIZE_PX} onChange={(v) => setBrushSize(Math.round(v))} aria-label="Brush size" />
+              <span className="gradientbar__value">{brushSize}</span>
             </label>
-            <label className="gradientbar__slider" title="Brush feather: how soft its edge is">
+            <label className="gradientbar__slider" title="Brush feather: how soft its edge is, also on the strokes painted ( Shift+[ harder, Shift+] softer )">
               <span>Feather</span>
-              <HSlider min={0} max={100} step={1} value={brushFeather} reset={BRUSH_FEATHER} onChange={setBrushFeather} aria-label="Brush feather" />
+              <HSlider min={0} max={100} step={1} value={brushFeather} reset={BRUSH_FEATHER} onChange={setFeatherLive} aria-label="Brush feather" />
               <span className="gradientbar__value">{brushFeather}</span>
             </label>
             <label className="check" title="Erase from the brush mask (or hold Alt while painting)">

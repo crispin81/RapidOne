@@ -592,14 +592,52 @@ fn max_fill(img: &crate::pipeline::SceneImage, crop: [f32; 4], ev: f32, outline:
     let (mw, mh) = crate::gpumax::work_size(cw, ch);
     let small = picture(img, crop, mw, mh, ev.exp2());
     let hole = hole_in(mw, mh, outline, crop, area_px, w, h);
-    let protect = outline.map(|m| outline_where(mw, mh, m, crop, w, h, |v| v == crate::lite::PROTECT)).filter(|p| p.iter().any(|&b| b));
+    let protect = outline.map(|m| protect_in(mw, mh, m, crop, w, h)).filter(|p| p.iter().any(|&b| b));
     let grow = ((mw.max(mh) as f32) * 0.02).ceil() as usize + 2;
     let mut grown = dilate(&hole, mw as usize, mh as usize, grow);
+    // What Klein is shown grey: the grown hole, kept a few pixels off a protected person. Grey right up
+    // to the person came back as a grey band beside her, 20-30 px wide, in Klein's own output (28 Nov,
+    // P1347640: the bride's hair). The gap is shown as the photo; the patch still covers it (`grown`),
+    // so Klein's repaint of it is used. RAPIDONE_GPUMAX_GAP: another gap, percent of the long edge (testing).
+    let mut grey = grown.clone();
     if let Some(p) = &protect {
         grown.iter_mut().zip(p).for_each(|(g, &p)| *g &= !p);
+        let pct = std::env::var("RAPIDONE_GPUMAX_GAP").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(GAP_PCT);
+        let gap = ((mw.max(mh) as f32) * pct / 100.0).ceil() as usize;
+        let near = if gap > 0 { dilate(p, mw as usize, mh as usize, gap) } else { p.clone() };
+        grey.iter_mut().zip(&near).for_each(|(g, &n)| *g &= !n);
     }
-    let out = crate::gpumax::fill(&small, &grown, seed)?;
+    let out = crate::gpumax::fill(&small, &grey, seed)?;
     Ok(crate::gpumax::composite_changed(&small, &out, &grown, protect.as_deref()))
+}
+
+/// GPU (Smarter): how far the grey stays off a protected person, percent of the long edge (12 px at 1248).
+const GAP_PCT: f32 = 1.0;
+
+/// The protected people (`lite::PROTECT` in the outline file) in the model's mw x mh picture of `crop`,
+/// read bilinearly so their edge is smooth when the crop is enlarged (`outline_where` reads the nearest
+/// pixel: a staircase as big as the enlargement, 4-5 px at P1347640's crop).
+fn protect_in(mw: u32, mh: u32, mask: &image::GrayImage, crop: [f32; 4], w: f32, h: f32) -> Vec<bool> {
+    let (mw, mh) = (mw as usize, mh as usize);
+    let (kx, ky) = (mask.width() as f32 / w, mask.height() as f32 / h);
+    let (iw, ih) = (mask.width() as i64, mask.height() as i64);
+    let at = |x: i64, y: i64| -> f32 {
+        let (x, y) = (x.clamp(0, iw - 1) as u32, y.clamp(0, ih - 1) as u32);
+        if mask.get_pixel(x, y).0[0] == crate::lite::PROTECT { 1.0 } else { 0.0 }
+    };
+    (0..mw * mh)
+        .map(|i| {
+            let (x, y) = ((i % mw) as f32 + 0.5, (i / mw) as f32 + 0.5);
+            let fx = (crop[0] + x / mw as f32 * (crop[2] - crop[0])) * kx - 0.5;
+            let fy = (crop[1] + y / mh as f32 * (crop[3] - crop[1])) * ky - 0.5;
+            let (x0, y0) = (fx.floor(), fy.floor());
+            let (tx, ty) = (fx - x0, fy - y0);
+            let (x0, y0) = (x0 as i64, y0 as i64);
+            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+            let bottom = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+            top * (1.0 - ty) + bottom * ty >= 0.5
+        })
+        .collect()
 }
 
 /// The part of the scene in `crop` (pixels) as an ordinary picture (the scene

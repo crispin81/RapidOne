@@ -193,12 +193,19 @@ export default function VSlider({ def, value, neutral, active, showName, onChang
             style={def.trackGradient ? { background: def.trackGradient } : undefined}
           >
             {/* The parts of the track it can't reach (Noise below 0), shown blocked, a bar at each stop. */}
-            {def.lowest != null && toFraction(def, def.lowest) > 0 && (
-              <div className="vslider__blocked vslider__blocked--low" style={{ height: `${toFraction(def, def.lowest) * 100}%` }} />
-            )}
-            {def.highest != null && toFraction(def, def.highest) < 1 && (
-              <div className="vslider__blocked vslider__blocked--high" style={{ height: `${(1 - toFraction(def, def.highest)) * 100}%` }} />
-            )}
+            {[def.lowest != null ? ([def.min, def.lowest] as const) : null, def.highest != null ? ([def.highest, def.max] as const) : null].map((range, k) => {
+              if (!range) return null;
+              // Where the unreachable values sit on the track: the bottom or the top end (a reversed
+              // track, Bokeh's Blur, has its high values at the bottom).
+              const [a, b] = [toFraction(def, range[0]), toFraction(def, range[1])];
+              const [lo, hi] = [Math.min(a, b), Math.max(a, b)];
+              if (hi - lo <= 0) return null;
+              return lo <= 0 ? (
+                <div key={k} className="vslider__blocked vslider__blocked--low" style={{ height: `${hi * 100}%` }} />
+              ) : (
+                <div key={k} className="vslider__blocked vslider__blocked--high" style={{ height: `${(1 - lo) * 100}%` }} />
+              );
+            })}
             {/* Colour-scale tracks (Temperature, Tint) show the scale instead of a gold fill, as in RapidRetouch. */}
             {!def.trackGradient && (
               // Raised above its neutral: neon orange; lowered: cyan.

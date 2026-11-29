@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { sceneInfo, type SceneInfo } from "../api";
-import { scopeCloud } from "../scope/cache";
+import { type SceneInfo } from "../api";
+import { scopeCloud, scopeInfo } from "../scope/cache";
 import type { ScopeCloud } from "../scope/cloud";
 import { ScopeRenderer, viewFovY } from "../scope/renderer";
 import {
@@ -22,7 +22,7 @@ import {
 } from "../scope/math";
 import { isCelestial, kelvinSwatch, LIGHT_TYPES, moonAmbient, skyAmbient, sunAmbient, sunKelvin, typeOf, withLightType, type Light } from "../creative";
 import LightIcon from "./LightIcon";
-import { Plus, ZoomIn, ZoomOut } from "lucide-react";
+import { Loader2, Plus, ZoomIn, ZoomOut } from "lucide-react";
 import { buildRig, centroid, faceNormal, frameOf, shade } from "../scope/rig";
 
 /**
@@ -410,7 +410,7 @@ export default function RelightScope({ path, lights, selected, onSelect, onMove,
     // A clean slate: nothing of the last photo's lights stays drawn while this one's scene loads.
     setMarks(EMPTY_GIZMO);
     if (!path) return;
-    sceneInfo(path)
+    scopeInfo(path)
       .then((i) => {
         if (!alive) return;
         if (!i) return setProblem("No scene geometry for this photo yet");
@@ -1163,6 +1163,11 @@ export default function RelightScope({ path, lights, selected, onSelect, onMove,
         </div>
       )}
       {problem && <span className="relight-scope__note">{problem}</span>}
+      {!problem && (!cloud || !info) && (
+        <div className="scope-loading" role="status">
+          <Loader2 size={13} className="spin" /> Loading…
+        </div>
+      )}
     </div>
   );
 

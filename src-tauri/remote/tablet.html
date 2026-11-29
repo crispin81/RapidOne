@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RapidOne Streaming</title>
+<style>
+  /* Stage 1 (the speed test): the photo open in Edit and its Exposure. Nothing here is saved. */
+  :root { color-scheme: dark; --accent: #3ee6ff; --hover: rgb(255, 122, 26); }
+  html, body { margin: 0; height: 100%; background: #080808; color: #e8e8e8; font-family: "Exo 2", system-ui, sans-serif; overflow: hidden; touch-action: manipulation; }
+  body { display: flex; flex-direction: column; }
+  #view { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px; }
+  #photo { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  #bar { flex: 0 0 auto; padding: 12px 20px calc(14px + env(safe-area-inset-bottom)); background: rgba(8, 8, 8, 0.9); border-top: 1px solid rgba(62, 230, 255, 0.35); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; }
+  label { font-size: 1rem; }
+  #val { min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; height: 44px; accent-color: var(--accent); }
+  #stats { grid-column: 1 / -1; font-size: 0.85rem; color: #8a8a8a; font-variant-numeric: tabular-nums; }
+  #note { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #aaa; }
+  /* Landscape on a short screen: the slider beside the photo, not under it. */
+  @media (orientation: landscape) and (max-height: 600px) {
+    body { flex-direction: row; }
+    #bar { width: 260px; grid-template-columns: 1fr auto; border-top: 0; border-left: 1px solid rgba(62, 230, 255, 0.35); align-content: center; }
+    #bar input { grid-column: 1 / -1; }
+  }
+</style>
+</head>
+<body>
+<div id="view"><img id="photo" alt=""></div>
+<div id="bar">
+  <label for="exp">Exposure</label>
+  <input id="exp" type="range" min="-5" max="5" step="0.01" value="0">
+  <span id="val">0.00</span>
+  <div id="stats">Connecting…</div>
+</div>
+<div id="note"></div>
+<script>
+  const photo = document.getElementById("photo");
+  const exp = document.getElementById("exp");
+  const val = document.getElementById("val");
+  const stats = document.getElementById("stats");
+  const note = document.getElementById("note");
+  let path = null, settings = null;
+  let busy = false, wanted = null;
+  const times = [];
+
+  async function rpc(command, args) {
+    const r = await fetch("/rpc/" + command, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args ?? {}) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  }
+
+  function shownLong() {
+    const v = document.getElementById("view");
+    return Math.round(Math.max(v.clientWidth, v.clientHeight) * (window.devicePixelRatio || 1));
+  }
+
+  async function pump() {
+    if (busy || !wanted) return;
+    const job = wanted; wanted = null; busy = true;
+    const started = performance.now();
+    try {
+      const p = await rpc("render_preview", { path, settings: { ...settings, exposure: job.exposure }, interactive: job.interactive, shownLong: shownLong() });
+      photo.src = p.imageBase64;
+      const ms = performance.now() - started;
+      if (job.interactive) { times.push(ms); if (times.length > 20) times.shift(); }
+      const avg = times.length ? times.reduce((a, b) => a + b, 0) / times.length : ms;
+      const kb = Math.round((p.imageBase64.length * 3) / 4 / 1024);
+      stats.textContent = `${p.width}×${p.height}, ${kb} KB, ${Math.round(ms)} ms (render ${p.serverMs} ms, Wi-Fi ${Math.max(0, Math.round(ms - p.serverMs))} ms). While dragging: ${(1000 / avg).toFixed(1)} frames/s`;
+    } catch (e) {
+      stats.textContent = "Error: " + e.message;
+    } finally {
+      busy = false;
+      pump();
+    }
+  }
+
+  function ask(interactive) {
+    const e = parseFloat(exp.value);
+    val.textContent = (e > 0 ? "+" : "") + e.toFixed(2);
+    wanted = { exposure: e, interactive };
+    pump();
+  }
+  exp.addEventListener("input", () => ask(true));
+  exp.addEventListener("change", () => ask(false));
+  exp.addEventListener("dblclick", () => { exp.value = settings?.exposure ?? 0; ask(false); });
+
+  async function load() {
+    try {
+      const c = await rpc("current");
+      if (!c.path) { note.style.display = "flex"; note.textContent = "Open a photo in Edit on the computer, then tap to try again."; return; }
+      note.style.display = "none";
+      path = c.path; settings = c.settings || {};
+      exp.value = settings.exposure ?? 0;
+      ask(false);
+    } catch (e) {
+      note.style.display = "flex"; note.textContent = "Can't reach the computer: " + e.message;
+    }
+  }
+  note.addEventListener("click", load);
+  window.addEventListener("resize", () => { if (path) ask(false); });
+  load();
+</script>
+</body>
+</html>

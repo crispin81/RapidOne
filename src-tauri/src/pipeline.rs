@@ -386,6 +386,10 @@ pub struct RenderSettings {
     /// part and the export match the preview. Filled in by the renderer, not the UI.
     #[serde(skip)]
     pub mist_ambient: Option<f32>,
+    /// The whole photo's Creative change (Relight, Mist, Bokeh) at full size, for a part (zoomed in)
+    /// to take instead of running them on itself (`commands::FullCreative`). Filled in by `zoom`.
+    #[serde(skip)]
+    pub creative_full: Option<std::sync::Arc<crate::commands::FullCreative>>,
 }
 
 fn purple_lo() -> f32 {
@@ -1019,7 +1023,7 @@ pub struct Tuning {
     pub display_curve: [f32; 4],
     /// After it, a curve on the shown blue channel only, through (0,0), (x,y),
     /// (1,1) (zero = off). Chris's, 2026-10-14: (0.241, 0.263), cooling the warm
-    /// indoor shadows and mid-tones.
+    /// indoor shadows and mid-tones; halved 2026-11-29 to (0.241, 0.252).
     pub display_blue_curve: [f32; 2],
     /// Added to the Mixer's Yellow Saturation on every render (as if the slider
     /// were moved this much on top of the edit). Chris, 2026-10-14: +10; halved to +5, 2026-11-01.
@@ -1372,7 +1376,8 @@ impl Tuning {
             shadows_highlights_link: 0.6,
             // Chris's S at half strength (2026-11-01): each point halfway back to the straight line.
             display_curve: [0.248, 0.234, 0.739, 0.752],
-            display_blue_curve: [0.241, 0.263],
+            // Halved 2026-11-29 (was 0.263): it added blue to skin and hair, so they read less golden.
+            display_blue_curve: [0.241, 0.252],
             // Halved 2026-11-01 (was +10).
             yellow_sat_extra: 5.0,
             ..Tuning::default()

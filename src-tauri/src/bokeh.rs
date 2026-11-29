@@ -155,6 +155,8 @@ pub fn sharp_zone(bokeh: &Bokeh, facts: &LensFacts, s_m: f32) -> Option<(f32, f3
 
 /// **Manual**: no lens maths. The CoC grows with how far a point is from the focus plane in inverse
 /// distance, normalised by the scene's own largest difference, up to `max_radius` at Amount 100.
+/// Signed as the lens's: `inv_diff` is `1/s − 1/z`, negative in front of the focus (it was the
+/// other way round until 28 Nov, so Simple put everything in front behind the subject).
 pub fn manual_radius(inv_diff: f32, inv_max: f32, amount: f32, max_radius: f32) -> f32 {
     if inv_max <= 1e-9 {
         return 0.0;
@@ -275,6 +277,29 @@ pub fn kernel(shape: BokehShape, radius: f32, blades: u32, rounding: f32, fringe
         t.2 /= sum;
     }
     Kernel { taps, radius: r }
+}
+
+/// Colour where `weight` says it is known, carried into the pixels around it where it isn't: a
+/// normalised convolution at growing radii, the first radius that reaches enough known pixels
+/// winning (so nearby colour is preferred). Pixels nothing reaches keep `fallback`.
+fn fill_known(colour: &[[f32; 3]], weight: &[f32], w: usize, h: usize, radii: &[usize], fallback: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    // From the widest radius in to the nearest, each blending over the last by how much known
+    // colour it reaches: no hard switch from one radius to the next (those drew square steps).
+    let mut out = fallback.to_vec();
+    for (n, &r) in radii.iter().enumerate().rev() {
+        let bw = box_blur(weight, w, h, r);
+        let chans: Vec<Vec<f32>> = (0..3).map(|ch| box_blur(&colour.iter().zip(weight).map(|(c, k)| c[ch] * k).collect::<Vec<f32>>(), w, h, r)).collect();
+        let last = n + 1 == radii.len();
+        for i in 0..w * h {
+            if bw[i] <= 1e-4 {
+                continue;
+            }
+            let q = if last { 1.0 } else { (bw[i] / 0.15).min(1.0) };
+            let c = [chans[0][i] / bw[i], chans[1][i] / bw[i], chans[2][i] / bw[i]];
+            out[i] = std::array::from_fn(|ch| out[i][ch] + (c[ch] - out[i][ch]) * q);
+        }
+    }
+    out
 }
 
 /// A square box blur of one channel, radius `r`, edges clamped: the local mean the Boost gate and
@@ -462,6 +487,96 @@ fn cats_eye(c: &[[f32; 3]], a: &[f32], w: usize, h: usize, amount: f32, radius: 
     (oc, oa)
 }
 
+/// The mask refinement at the photo's own resolution (`w` x `h`, the part a `frame` places in the
+/// whole photo): per pixel, how much is kept sharp (`keep`) and how much is sent to the background
+/// (`blur`), 0..1 each. The painted strokes, the subject kept sharp, and Edge (a guided filter by
+/// the photo's lightness, so a rough stroke round hair follows the strands). None when nothing is
+/// set, so an unrefined Bokeh is exactly as before.
+pub struct Refine {
+    pub w: usize,
+    pub h: usize,
+    pub keep: Vec<f32>,
+    pub blur: Vec<f32>,
+    /// Edge's guided-filter radius (photo pixels) and its guide, for the sharp slab's own edge.
+    pub edge: Option<(usize, Vec<f32>)>,
+}
+
+impl Refine {
+    pub fn new(image: &SceneImage, bokeh: &Bokeh, subject: Option<&Grid>, frame: Option<&Frame>) -> Option<Refine> {
+        if !bokeh.refined() {
+            return None;
+        }
+        use rayon::prelude::*;
+        let (w, h) = (image.width, image.height);
+        let full_w = frame.map_or(w as f32, |f| f.full_w.max(1.0));
+        let full_h = frame.map_or(h as f32, |f| f.full_h.max(1.0));
+        let aspect = full_w / full_h;
+        let paint = |strokes: &[crate::gradient::Stroke]| (!strokes.is_empty()).then(|| Grid::painted(strokes, aspect));
+        let keep_grid = paint(&bokeh.keep_strokes);
+        let blur_grid = paint(&bokeh.blur_strokes);
+        let protect = (bokeh.protect_subject / 100.0).clamp(0.0, 1.0);
+        let subject = subject.filter(|m| protect > 0.0 && m.w >= 2 && m.h >= 2);
+        // Protect with no subject found (on by default since 29 Nov) and nothing else set: no
+        // refinement at all, so the render is exactly the unrefined one.
+        if keep_grid.is_none() && blur_grid.is_none() && subject.is_none() && bokeh.edge_refine <= 0.0 {
+            return None;
+        }
+        let frac = |i: usize| frame.map_or((((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32), |f| f.frac(i, w));
+        let mut keep: Vec<f32> = (0..w * h)
+            .into_par_iter()
+            .map(|i| {
+                let (u, v) = frac(i);
+                let painted = keep_grid.as_ref().map_or(0.0, |g| g.at(u, v));
+                let kept = subject.map_or(0.0, |m| protect * m.at(u, v));
+                painted.max(kept).clamp(0.0, 1.0)
+            })
+            .collect();
+        let mut blur: Vec<f32> = match &blur_grid {
+            Some(g) => (0..w * h).into_par_iter().map(|i| {
+                let (u, v) = frac(i);
+                g.at(u, v).clamp(0.0, 1.0)
+            }).collect(),
+            None => vec![0.0; w * h],
+        };
+        let edge_share = (bokeh.edge_refine / 100.0).clamp(0.0, 1.0);
+        let edge = (edge_share > 0.0).then(|| {
+            // Up to 0.8% of the photo's long side (about 50 px on a 24 MP photo), at least 2 px.
+            let r = ((edge_share * 0.008 * full_w.max(full_h)).round() as usize).max(2);
+            // The guide: lightness on a perceptual scale, so a dark-haired head on a bright sky and
+            // dark hair on a dark coat both have an edge to follow.
+            let guide: Vec<f32> = image
+                .px
+                .par_iter()
+                .map(|c| (0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2]).max(0.0).powf(1.0 / 2.4).min(1.5))
+                .collect();
+            (r, guide)
+        });
+        if let Some((r, guide)) = &edge {
+            // The strokes follow the photo's edges (only where there is paint, so the rest is untouched).
+            if keep_grid.is_some() || subject.is_some() {
+                keep = crate::tools::guided_filter(guide, &keep, w, h, *r, 2e-3).into_iter().map(|v| v.clamp(0.0, 1.0)).collect();
+            }
+            if blur_grid.is_some() {
+                blur = crate::tools::guided_filter(guide, &blur, w, h, *r, 2e-3).into_iter().map(|v| v.clamp(0.0, 1.0)).collect();
+            }
+        }
+        Some(Refine { w, h, keep, blur, edge })
+    }
+
+    /// (keep, blur) at a fraction of the part (0..1 across this image, not the whole photo).
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        let (fx, fy) = (x * self.w as f32, y * self.h as f32);
+        (sample_scalar(&self.keep, self.w, self.h, fx, fy), sample_scalar(&self.blur, self.w, self.h, fx, fy))
+    }
+}
+
+/// A control depth moved by the refinement: kept sharp pulls it to the focus, Blur pushes it to
+/// `away` (the far end, or the near one when the focus is on the background).
+pub fn refined_control(c: f32, focus: f32, away: f32, keep: f32, blur: f32) -> f32 {
+    let c = c + (focus - c) * keep;
+    c + (away - c) * blur
+}
+
 /// Where the focus is: the control depth (0..1, 1 nearest). The subject's matte's median when
 /// `focus_auto` and a matte is there, else the picked point.
 pub fn focus_control(depth: &Refined, subject: Option<&Grid>, bokeh: &Bokeh) -> f32 {
@@ -518,6 +633,10 @@ pub fn apply(
     // The focus, and the metric rescale the brief asks for: when EXIF knows the focus distance,
     // the scene's own metres are scaled so the focus point sits at that distance.
     let focus = focus_control(depth, subject, bokeh);
+    // Mask refinement (painted Keep sharp / Blur, the subject kept, Edge): None when unset.
+    let refine = Refine::new(image, bokeh, subject, frame);
+    // Where Blur sends a pixel: the far end, or the nearest when the focus is far back.
+    let away = if focus > 0.5 { 0.0 } else { 1.0 };
     let focus_z = if metric { crate::scene::metres_of(focus, d_near, d_far) } else { 1.0 };
     let scale = facts.exif_focus_m.filter(|d| *d > 0.0).map(|d| d / focus_z.max(1e-3)).unwrap_or(1.0);
     let s_m = focus_z * scale;
@@ -633,6 +752,139 @@ pub fn apply(
         }
     }
 
+    // The sharp slab's coverage, at the **photo's own** resolution and straight from the depth map:
+    // taken from the shrunken working copy and stretched back up, it stepped at each of its pixels
+    // (a quarter-size copy turned every 4 x 4 block of the outline into a stair, which read as a
+    // jagged edge round a face as Bokeh grew). The band is in metres, so it goes to control depth
+    // first; the two surfaces at a depth edge share it by the edge alpha, as the blur layers do.
+    let (far_c, near_c, c_soft) = if metric {
+        // The band is in the scene's metres scaled to EXIF's focus distance (`scale`), the depth
+        // map's control in its own: back by the scale first, as `bokeh_zone` does (without it the
+        // slab sat off the focus whenever the photo had a focus distance).
+        let near_c = crate::scene::control_of(band_lo / scale, d_near, d_far);
+        let far_c = if band_hi.is_finite() { crate::scene::control_of(band_hi / scale, d_near, d_far) } else { 0.0 };
+        let soft = (crate::scene::control_of((band_lo + band_soft) / scale, d_near, d_far) - near_c).abs().max(0.004);
+        (far_c.min(near_c), near_c.max(far_c), soft)
+    } else {
+        (band_lo, band_hi, band_soft)
+    };
+    let smooth = |lo: f32, hi: f32, x: f32| {
+        let t = ((x - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let cover = |c: f32| smooth(far_c - c_soft, far_c, c) * (1.0 - smooth(near_c, near_c + c_soft, c));
+    // Where a Blur stroke sends a pixel: the background around the brush (the depth map's farthest
+    // within about 1.5% of the photo, or nearest when the focus is far back), so painted Blur takes
+    // the blur of what's really behind there, not the far end's (Chris, 29 Nov: a stroke by a
+    // sleeve against a bar just behind him came out a much blurrier patch). Where that background
+    // is itself in the sharp zone, the far end as before.
+    let blur_to = refine.as_ref().filter(|r| r.blur.iter().any(|&b| b > 0.0)).map(|_| {
+        let (src, gw, gh) = match depth.edges.as_ref() {
+            Some(e) => (if away < 0.5 { e.far.clone() } else { e.near.clone() }, e.w, e.h),
+            None => (depth.control.data.clone(), depth.control.w, depth.control.h),
+        };
+        let r = ((0.015 * gw.max(gh) as f32).round() as usize).max(3);
+        let data = if away < 0.5 {
+            crate::tools::min_filter(&src, gw, gh, r)
+        } else {
+            let neg: Vec<f32> = src.iter().map(|v| -v).collect();
+            crate::tools::min_filter(&neg, gw, gh, r).into_iter().map(|v| -v).collect()
+        };
+        Grid { w: gw, h: gh, data }
+    });
+    #[cfg(test)]
+    let blur_to = if tests::OLD_BLUR.with(|o| o.get()) { None } else { blur_to };
+    let away_at = |fx: f32, fy: f32| -> f32 {
+        match &blur_to {
+            Some(g) => {
+                let t = g.at(fx, fy);
+                let t = if cover(t) > 0.0 { away } else { t };
+                // Depth on the brush: toward the far end, or back toward the sharp zone's edge.
+                let d = (bokeh.blur_depth / 100.0).clamp(-1.0, 1.0);
+                if d >= 0.0 {
+                    t + (away - t) * d
+                } else {
+                    let edge = if away < 0.5 { far_c - c_soft } else { near_c + c_soft };
+                    t + (edge - t) * -d
+                }
+            }
+            None => away,
+        }
+    };
+    use rayon::prelude::*;
+    let focus_full: Vec<f32> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (fx, fy) = frame.map_or((((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32), |f| f.frac(i, w));
+            let (n, fr, a) = depth.edges.as_ref().map_or((depth.control.at(fx, fy), depth.control.at(fx, fy), 1.0), |e| e.at(fx, fy));
+            let (n, fr) = match &refine {
+                Some(rf) => {
+                    let to = away_at(fx, fy);
+                    (refined_control(n, focus, to, rf.keep[i], rf.blur[i]), refined_control(fr, focus, to, rf.keep[i], rf.blur[i]))
+                }
+                None => (n, fr),
+            };
+            let a = a.clamp(0.0, 1.0);
+            (a * cover(n) + (1.0 - a) * cover(fr)).clamp(0.0, 1.0)
+        })
+        .collect();
+    // Edge: the sharp slab's own outline snapped to the photo's edges too (a hair against the sky
+    // stays sharp where it really is, not where the depth map's softer edge put it).
+    // Always at least three of the depth map's cells: the map is coarser than the photo (2048 px on
+    // the long side, so 3 photo pixels a cell on a 6000 px photo), and a slab cut from it straight
+    // stepped at every cell, a staircase round a face (28 Nov). Snapped to the photo's own edges,
+    // the outline follows the face's.
+    let cell = {
+        let (gw, gh) = depth.edges.as_ref().map_or((depth.control.w, depth.control.h), |e| (e.w, e.h));
+        (full_w / gw.max(1) as f32).max(full_h / gh.max(1) as f32)
+    };
+    let snap_r = ((3.0 * cell).ceil() as usize).max(2);
+    let focus_full: Vec<f32> = match refine.as_ref().and_then(|r| r.edge.as_ref()) {
+        Some((r, guide)) => crate::tools::guided_filter(guide, &focus_full, w, h, (*r).max(snap_r), 2e-3).into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+        None => {
+            let guide: Vec<f32> = image.px.par_iter().map(|c| (0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2]).max(0.0).powf(1.0 / 2.4).min(1.5)).collect();
+            // Then a gentle contrast, so the snapped edge reaches all of the subject (the filter
+            // leaves a stair's corner part way, a few pixels inside the face) without hardening
+            // a real soft edge's middle.
+            crate::tools::guided_filter(&guide, &focus_full, w, h, snap_r, 1e-3).into_iter().map(|v| {
+                let t = ((v - 0.1) / 0.8).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            }).collect()
+        }
+    };
+    // The slab on the working copy (each working pixel's share of it, averaged), so the blur
+    // layers hold exactly the light the full-size slab doesn't: a face pixel the coarse depth map
+    // called background no longer blooms into the background's blur round the face (28 Nov).
+    let focus_work: Vec<f32> = {
+        let (sx, sy) = (w as f32 / ww as f32, h as f32 / wh as f32);
+        (0..ww * wh)
+            .into_par_iter()
+            .map(|i| {
+                let (x, y) = (i % ww, i / ww);
+                let (x0, x1) = ((x as f32 * sx) as usize, (((x + 1) as f32 * sx).ceil() as usize).min(w).max(1));
+                let (y0, y1) = ((y as f32 * sy) as usize, (((y + 1) as f32 * sy).ceil() as usize).min(h).max(1));
+                let (x0, y0) = (x0.min(x1 - 1), y0.min(y1 - 1));
+                let mut sum = 0.0f32;
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        sum += focus_full[yy * w + xx];
+                    }
+                }
+                sum / ((x1 - x0) * (y1 - y0)) as f32
+            })
+            .collect()
+    };
+    // The nearby far surface (the depth map's farthest within a few cells), for the share of a
+    // pixel outside the slab that the depth map put in focus: its own depth is the coarse map's
+    // mistake, the background just beside it is the better guess.
+    let far_near_by = {
+        let (src, gw, gh) = match depth.edges.as_ref() {
+            Some(e) => (e.far.clone(), e.w, e.h),
+            None => (depth.control.data.clone(), depth.control.w, depth.control.h),
+        };
+        Grid { w: gw, h: gh, data: crate::tools::min_filter(&src, gw, gh, 3) }
+    };
+
     // Layers, front to back: 7 nearer buckets (nearest first), the focus slab, 7 farther buckets.
     // Index 0 is unused so the arithmetic stays plain.
     let layers = 2 * SIDE_BUCKETS + 2;
@@ -668,6 +920,14 @@ pub fn apply(
         }
     }
 
+    // The colour behind the slab's soft edge: a pixel part subject, part background gives its
+    // background share the background's own colour (the pixels just outside the slab), not its
+    // mixed one, or the subject's light blooms into the background's blur (cause 2 of the edge
+    // report, 28 Nov).
+    let behind_colour = {
+        let wgt: Vec<f32> = focus_work.iter().map(|f| (1.0 - f).clamp(0.0, 1.0).powi(4)).collect();
+        fill_known(&colour, &wgt, ww, wh, &[1, 2, 4], &colour)
+    };
     let mut assign = |i: usize, layer: usize, wt: f32, c: [f32; 3]| {
         if wt <= 0.0 {
             return;
@@ -691,12 +951,20 @@ pub fn apply(
                 (((f.x0 + px + 0.5) / f.full_w), ((f.y0 + py + 0.5) / f.full_h))
             });
             let (n, fr, alpha) = depth.edges.as_ref().map_or((depth.control.at(fx, fy), depth.control.at(fx, fy), 1.0), |e| e.at(fx, fy));
+            let (n, fr) = match &refine {
+                Some(rf) => {
+                    let (kp, bl) = rf.at((x as f32 + 0.5) / ww as f32, (y as f32 + 0.5) / wh as f32);
+                    let to = away_at(fx, fy);
+                    (refined_control(n, focus, to, kp, bl), refined_control(fr, focus, to, kp, bl))
+                }
+                None => (n, fr),
+            };
             let mut rn = radius_of(manual_z(n));
             let mut rf = radius_of(manual_z(fr));
             if bokeh.mode == BokehMode::Manual || !metric {
                 let max_r = MAX_RADIUS_SHARE * long_px * (bokeh.amount / 100.0).clamp(0.0, 1.0);
-                rn = manual_radius(1.0 / manual_z(n) - 1.0 / s_m, inv_max, 100.0, max_r);
-                rf = manual_radius(1.0 / manual_z(fr) - 1.0 / s_m, inv_max, 100.0, max_r);
+                rn = manual_radius(1.0 / s_m - 1.0 / manual_z(n), inv_max, 100.0, max_r);
+                rf = manual_radius(1.0 / s_m - 1.0 / manual_z(fr), inv_max, 100.0, max_r);
             }
             // Inside the focus band the CoC eases to zero, never steps (the brief's smooth ramp).
             let ease = |r: f32, value: f32| -> f32 {
@@ -718,11 +986,43 @@ pub fn apply(
             rn = ease(rn, ease_value(n, zn)).clamp(-max_radius, max_radius) * k;
             rf = ease(rf, ease_value(fr, zf)).clamp(-max_radius, max_radius) * k;
             let c = colour[i];
+            // The full-size slab's share goes to the focus layer as it is; the rest by depth, in
+            // the background's own colour where the pixel is part subject.
+            let fs = focus_work[i].clamp(0.0, 1.0);
+            assign(i, FOCUS_LAYER, fs, c);
+            let c = if fs > 0.02 { behind_colour[i] } else { c };
+            // A share the slab doesn't hold but the depth map calls in focus: the background
+            // beside it, as the slab's own edge (snapped to the photo) says it isn't the subject.
+            let beside = || {
+                let cb = far_near_by.at(fx, fy);
+                let cb = match &refine {
+                    Some(rf) => {
+                        let (kp, bl) = rf.at((x as f32 + 0.5) / ww as f32, (y as f32 + 0.5) / wh as f32);
+                        refined_control(cb, focus, away_at(fx, fy), kp, bl)
+                    }
+                    None => cb,
+                };
+                let mut r = radius_of(manual_z(cb));
+                if bokeh.mode == BokehMode::Manual || !metric {
+                    let max_r = MAX_RADIUS_SHARE * long_px * (bokeh.amount / 100.0).clamp(0.0, 1.0);
+                    r = manual_radius(1.0 / s_m - 1.0 / manual_z(cb), inv_max, 100.0, max_r);
+                }
+                ease(r, ease_value(cb, manual_z(cb))).clamp(-max_radius, max_radius) * k
+            };
             // The two surfaces: the nearer one's share is alpha.
             for (r, wt) in [(rf, 1.0 - alpha.clamp(0.0, 1.0)), (rn, alpha.clamp(0.0, 1.0))] {
+                let wt = wt * (1.0 - fs);
                 if wt <= 1e-4 {
                     continue;
                 }
+                let r = if r.abs() <= r0 { beside() } else { r };
+                // Never the working copy's focus layer: that layer is the full-size slab's alone.
+                // A share outside the slab whose blur is under r0 went there unblurred at the
+                // working copy's size (a quarter or less), so where the slab ended inside a face
+                // the face showed as blocky, coarse pixels with a stepped edge, and at Protect's
+                // low values the band of such pixels grew (29 Nov, P1369511). It takes the
+                // lightest blur on its own side instead.
+                let r = if r.abs() <= r0 { if r < 0.0 { -r0 * 1.0001 } else { r0 * 1.0001 } } else { r };
                 let (base, next, f) = bucket(r, r0);
                 if f <= 1e-4 {
                     assign(i, base, wt, c);
@@ -740,6 +1040,22 @@ pub fn apply(
     // "scatter as gather" the brief asks for, with no dark or bright ring round a sharp edge.
     let mut out_c = vec![[0.0f32; 3]; ww * wh];
     let mut out_a = vec![0.0f32; ww * wh];
+    // The same composite without the focus slab: what lies behind the subject, for the pixels just
+    // outside the full-resolution slab. Taken from the shrunken copy with the slab in it, the
+    // subject's own light spread a working pixel or two past its outline (a bright rim round a
+    // face on a dark background, 28 Nov).
+    let mut back_c = vec![[0.0f32; 3]; ww * wh];
+    let mut back_a = vec![0.0f32; ww * wh];
+    // In depth order, as a lens sees it (28 Nov, the groom over the bride): the layers in front of
+    // the focus are kept apart (premultiplied) and go **over** the full-size sharp slab at the end,
+    // so a near, blurred shoulder veils the sharp subject behind it instead of being cut off by
+    // it. `rest` is the focus slab and everything behind it.
+    let mut front_c = vec![[0.0f32; 3]; ww * wh];
+    let mut front_a = vec![0.0f32; ww * wh];
+    let mut rest_c = vec![[0.0f32; 3]; ww * wh];
+    let mut rest_a = vec![0.0f32; ww * wh];
+    // The slab's coverage on the working copy, to find where it spills past the full-size slab.
+    let slab_work = la[FOCUS_LAYER].clone();
     for layer in 0..layers {
         let (c, a) = (std::mem::take(&mut lc[layer]), &la[layer]);
         let premul: Vec<[f32; 3]> = c.iter().zip(a.iter()).map(|(c, w)| c.map(|v| v * w)).collect();
@@ -799,58 +1115,146 @@ pub fn apply(
             }
             out_a[i] += a;
         }
+        // Front to back "over" into one of the partial composites.
+        let over = |acc_c: &mut [[f32; 3]], acc_a: &mut [f32]| {
+            for i in 0..ww * wh {
+                let keep = (1.0 - acc_a[i]).max(0.0);
+                let a = ba[i].clamp(0.0, 1.0) * keep;
+                if a <= 0.0 {
+                    continue;
+                }
+                for ch in 0..3 {
+                    acc_c[i][ch] += bc[i][ch] * keep;
+                }
+                acc_a[i] += a;
+            }
+        };
+        if layer < FOCUS_LAYER {
+            // Added, not stacked: one near surface coming towards the camera (a desk front) is
+            // split across several near layers, and "over" between those parts left it partly
+            // see-through, the hidden fill from far away showing as a box (28 Nov). Each pixel's
+            // shares sum to one, so their blurs add back to full cover inside the surface.
+            for i in 0..ww * wh {
+                for ch in 0..3 {
+                    front_c[i][ch] += bc[i][ch];
+                }
+                front_a[i] += ba[i].max(0.0);
+            }
+        } else {
+            over(&mut rest_c, &mut rest_a);
+            if layer > FOCUS_LAYER {
+                over(&mut back_c, &mut back_a);
+            }
+        }
     }
+    for i in 0..ww * wh {
+        let a = back_a[i].max(1e-6);
+        back_c[i] = back_c[i].map(|v| v / a);
+    }
+    for i in 0..ww * wh {
+        if front_a[i] > 1.0 {
+            let a = front_a[i];
+            front_c[i] = front_c[i].map(|v| v / a);
+            front_a[i] = 1.0;
+        }
+    }
+    // What lies hidden behind a near object: the slab and the background carried in under its
+    // edge from round about, so through a near object's soft blurred edge the subject shows,
+    // as through a real lens, instead of the near object's own colour.
+    let rest_filled = {
+        let known: Vec<[f32; 3]> = (0..ww * wh).map(|i| rest_c[i].map(|v| v / rest_a[i].max(1e-6))).collect();
+        let wgt: Vec<f32> = rest_a.iter().map(|a| ((a - 0.05) / 0.45).clamp(0.0, 1.0)).collect();
+        let radii: Vec<usize> = [2usize, 4, 8, 16, 32].into_iter().filter(|r| *r < ww.max(wh)).collect();
+        if front_a.iter().any(|a| *a > 1e-3) { fill_known(&known, &wgt, ww, wh, &radii, &known) } else { known }
+    };
     for i in 0..ww * wh {
         let a = out_a[i].max(1e-6);
         out_c[i] = out_c[i].map(|v| v / a);
     }
 
-    // The sharp slab's coverage, at the **photo's own** resolution and straight from the depth map:
-    // taken from the shrunken working copy and stretched back up, it stepped at each of its pixels
-    // (a quarter-size copy turned every 4 x 4 block of the outline into a stair, which read as a
-    // jagged edge round a face as Bokeh grew). The band is in metres, so it goes to control depth
-    // first; the two surfaces at a depth edge share it by the edge alpha, as the blur layers do.
-    let (far_c, near_c, c_soft) = if metric {
-        let near_c = crate::scene::control_of(band_lo, d_near, d_far);
-        let far_c = if band_hi.is_finite() { crate::scene::control_of(band_hi, d_near, d_far) } else { 0.0 };
-        let soft = (crate::scene::control_of(band_lo + band_soft, d_near, d_far) - near_c).abs().max(0.004);
-        (far_c.min(near_c), near_c.max(far_c), soft)
-    } else {
-        (band_lo, band_hi, band_soft)
-    };
-    let smooth = |lo: f32, hi: f32, x: f32| {
-        let t = ((x - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    let cover = |c: f32| smooth(far_c - c_soft, far_c, c) * (1.0 - smooth(near_c, near_c + c_soft, c));
-    use rayon::prelude::*;
-    let focus_full: Vec<f32> = (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let (fx, fy) = frame.map_or((((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32), |f| f.frac(i, w));
-            let (n, fr, a) = depth.edges.as_ref().map_or((depth.control.at(fx, fy), depth.control.at(fx, fy), 1.0), |e| e.at(fx, fy));
-            let a = a.clamp(0.0, 1.0);
-            (a * cover(n) + (1.0 - a) * cover(fr)).clamp(0.0, 1.0)
-        })
-        .collect();
     // Back up to the photo's size; the focus slab comes from the original at full resolution, so
     // in-focus detail is untouched.
     let px: Vec<[f32; 3]> = (0..w * h)
         .into_par_iter()
         .map(|i| {
             let (fx, fy) = (((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32);
-            let b = sample_colour(&out_c, ww, wh, fx * ww as f32, fy * wh as f32);
+            let (sx, sy) = (fx * ww as f32, fy * wh as f32);
+            // The focus slab and what is behind it; where a near object hides it, carried in from
+            // round about.
+            let rest_cover = sample_scalar(&rest_a, ww, wh, sx, sy);
+            let filled = sample_colour(&rest_filled, ww, wh, sx, sy);
+            let b: [f32; 3] = if rest_cover > 1e-3 {
+                let own = sample_colour(&rest_c, ww, wh, sx, sy).map(|v| v / rest_cover);
+                let t = (rest_cover / 0.5).clamp(0.0, 1.0);
+                std::array::from_fn(|ch| filled[ch] + (own[ch] - filled[ch]) * t)
+            } else {
+                filled
+            };
             let f = focus_full[i];
-            // The blurred result where the focus slab doesn't reach; the original inside it.
+            // Where the shrunken copy's slab reaches past the full-size one, what is behind the
+            // subject instead of its spilled light (when there is something behind to show).
+            let spill = (sample_scalar(&slab_work, ww, wh, fx * ww as f32, fy * wh as f32) - f).clamp(0.0, 1.0);
+            let behind = sample_scalar(&back_a, ww, wh, fx * ww as f32, fy * wh as f32);
+            let take = (spill * 4.0).min(1.0) * ((behind - 0.02) / 0.13).clamp(0.0, 1.0);
+            let b = if take > 0.0 {
+                let bb = sample_colour(&back_c, ww, wh, fx * ww as f32, fy * wh as f32);
+                std::array::from_fn(|ch| b[ch] + (bb[ch] - b[ch]) * take)
+            } else {
+                b
+            };
+            // The blurred result where the focus slab doesn't reach; the original inside it; then
+            // the near layers' blur over both.
             let orig = image.px[i];
-            std::array::from_fn(|ch| b[ch] + (orig[ch] - b[ch]) * f)
+            let mid: [f32; 3] = std::array::from_fn(|ch| b[ch] + (orig[ch] - b[ch]) * f);
+            let front = sample_colour(&front_c, ww, wh, sx, sy);
+            let front_cover = sample_scalar(&front_a, ww, wh, sx, sy).clamp(0.0, 1.0);
+            std::array::from_fn(|ch| front[ch] + mid[ch] * (1.0 - front_cover))
         })
         .collect();
+    // Diagnostic (29 Nov, BOKEH_TRACE=1): each term of the final mix across the sharp slab's edge
+    // inside the subject, for finding where a dark line comes from. Off: nothing.
+    if std::env::var("BOKEH_TRACE").is_ok() {
+        let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        let matte_at = |i: usize| {
+            let (u, v) = frame.map_or((((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32), |f| f.frac(i, w));
+            subject.map_or(0.0, |m| m.at(u, v))
+        };
+        eprintln!("[trace] focus {focus:.4} near_c {near_c:.4} far_c {far_c:.4} soft {c_soft:.4} work {ww}x{wh} k {k:.4} r0 {r0:.3} snap_r {snap_r}");
+        for y in (0..h).step_by((h / 24).max(1)) {
+            // The first place along the row, inside the subject, where the slab falls through 0.5.
+            let row = y * w;
+            let Some(x) = (13..w - 13).find(|&x| matte_at(row + x) > 0.9 && matte_at(row + x + 1) > 0.9 && ((focus_full[row + x] - 0.5) * (focus_full[row + x + 1] - 0.5)) < 0.0) else { continue };
+            eprintln!("[trace] row {y} edge at x {x} (slab {:.2} -> {:.2})", focus_full[row + x], focus_full[row + x + 1]);
+            for xx in x - 12..=x + 12 {
+                let i = row + xx;
+                let (fx, fy) = ((xx as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let (sx, sy) = (fx * ww as f32, fy * wh as f32);
+                let rest_cover = sample_scalar(&rest_a, ww, wh, sx, sy);
+                let own = sample_colour(&rest_c, ww, wh, sx, sy).map(|v| v / rest_cover.max(1e-6));
+                let filled = sample_colour(&rest_filled, ww, wh, sx, sy);
+                let f = focus_full[i];
+                let spill = (sample_scalar(&slab_work, ww, wh, sx, sy) - f).clamp(0.0, 1.0);
+                let behind = sample_scalar(&back_a, ww, wh, sx, sy);
+                let take = (spill * 4.0).min(1.0) * ((behind - 0.02) / 0.13).clamp(0.0, 1.0);
+                let bb = sample_colour(&back_c, ww, wh, sx, sy);
+                let front_cover = sample_scalar(&front_a, ww, wh, sx, sy).clamp(0.0, 1.0);
+                let front = sample_colour(&front_c, ww, wh, sx, sy);
+                eprintln!(
+                    "[trace]  x {xx} matte {:.2} slab {f:.2} orig {:.3} out {:.3} | rest_cover {rest_cover:.2} own {:.3} filled {:.3} | spill {spill:.2} behind {behind:.2} take {take:.2} back {:.3} | front_cover {front_cover:.2} front {:.3}",
+                    matte_at(i), luma(image.px[i]), luma(px[i]), luma(own), luma(filled), luma(bb), luma(front)
+                );
+            }
+        }
+    }
     Some(SceneImage { width: w, height: h, px, source_long: image.source_long })
 }
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// Diagnostics only: Blur strokes sent to the far end, as before 29 Nov.
+        pub static OLD_BLUR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     use super::*;
     use crate::edges::EdgeMaps;
     use std::sync::Arc;
@@ -1046,11 +1450,469 @@ mod tests {
         assert!((spread(800, 1200) / wide - 1.0).abs() < 0.2, "{wide} {}", spread(800, 1200));
     }
 
+    /// A fine checkerboard (detail a blur wipes out): the left half near (in focus), the right far.
+    fn textured_two_planes(w: usize, h: usize) -> (SceneImage, Refined) {
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| if ((i % w) / 2 + (i / w) / 2) % 2 == 0 { [0.9; 3] } else { [0.1; 3] }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w.max(h) };
+        let data: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 { 0.9 } else { 0.1 }).collect();
+        let grid = Grid { w, h, data };
+        let depth = Refined {
+            control: Arc::new(grid.clone()),
+            sky: None,
+            edges: Some(Arc::new(EdgeMaps::flat(&grid))),
+            anchors: Some((1.0, 100.0)),
+            focal_px: Some(120.0),
+            ground: None,
+            normals: None,
+        };
+        (image, depth)
+    }
+
+    /// How much fine detail is left in a box (mean step between neighbours; 0.4 is the sharp board,
+    /// whose 2 px squares change at every other step).
+    fn detail(img: &SceneImage, x0: usize, x1: usize, y0: usize, y1: usize) -> f32 {
+        let w = img.width;
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                sum += (img.px[y * w + x][1] - img.px[y * w + x + 1][1]).abs() + (img.px[y * w + x][1] - img.px[(y + 1) * w + x][1]).abs();
+                n += 2.0;
+            }
+        }
+        sum / n
+    }
+
+    fn stroke_over(x0: f32, x1: f32, y: f32, size: f32) -> crate::gradient::Stroke {
+        crate::gradient::Stroke { points: vec![[x0, y], [x1, y]], size, feather: 0.0, erase: false }
+    }
+
+    #[test]
+    fn keep_sharp_strokes_keep_the_background_sharp_and_blur_strokes_blur_the_focus() {
+        let (w, h) = (200usize, 120usize);
+        let (image, depth) = textured_two_planes(w, h);
+        let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.25, focus_v: 0.5, ..Default::default() };
+        let plain = apply(&image, &depth, &base, None, None, None, 0.0).unwrap();
+        // As found: the near half sharp, the far half blurred.
+        assert!(detail(&plain, 20, 70, 40, 80) > 0.3, "focus side not sharp");
+        assert!(detail(&plain, 130, 180, 40, 80) < 0.12, "background not blurred");
+        // Keep sharp painted over a band of the background; Blur over a band of the focus side.
+        let refined = Bokeh {
+            keep_strokes: vec![stroke_over(0.62, 0.92, 0.5, 0.12)],
+            blur_strokes: vec![stroke_over(0.08, 0.38, 0.5, 0.12)],
+            ..base.clone()
+        };
+        let out = apply(&image, &depth, &refined, None, None, None, 0.0).unwrap();
+        assert!(detail(&out, 135, 175, 52, 68) > 0.3, "Keep sharp didn't: {}", detail(&out, 135, 175, 52, 68));
+        assert!(detail(&out, 25, 65, 52, 68) < 0.12, "Blur didn't: {}", detail(&out, 25, 65, 52, 68));
+        // Away from the strokes nothing changed.
+        assert!((detail(&out, 20, 70, 5, 20) - detail(&plain, 20, 70, 5, 20)).abs() < 0.05);
+        assert!((detail(&out, 130, 180, 100, 115) - detail(&plain, 130, 180, 100, 115)).abs() < 0.05);
+        // An erase stroke over the Keep sharp paint gives the background its blur back.
+        let mut erased = refined.clone();
+        erased.keep_strokes.push(crate::gradient::Stroke { erase: true, size: 0.2, ..stroke_over(0.6, 0.95, 0.5, 0.2) });
+        let out = apply(&image, &depth, &erased, None, None, None, 0.0).unwrap();
+        assert!(detail(&out, 135, 175, 52, 68) < 0.12, "erase didn't take the paint away");
+    }
+
+    /// Diagnostic (29 Nov, P-suit at a bar): a Blur stroke over a dark sleeve's edge against a
+    /// mid-distance background. Prints how far the dark smears into the background on a row under
+    /// the stroke and on a row away from it.
+    #[test]
+    #[ignore]
+    fn blur_stroke_over_an_edge_diag() {
+        let (w, h) = (300usize, 160usize);
+        // Dark sleeve on the left; a fine checkerboard background (detail a blur wipes out).
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| if i % w < 150 { [0.02; 3] } else if ((i % w) / 2 + (i / w) / 2) % 2 == 0 { [0.9; 3] } else { [0.4; 3] }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        // Sleeve near (0.9), background mid (0.6), a far strip at the top (0.02) so the range is deep.
+        let data: Vec<f32> = (0..w * h).map(|i| if i / w < 12 { 0.02 } else if i % w < 150 { 0.9 } else { 0.6 }).collect();
+        let grid = Grid { w, h, data };
+        let depth = Refined { control: Arc::new(grid.clone()), sky: None, edges: Some(Arc::new(EdgeMaps::flat(&grid))), anchors: Some((1.0, 100.0)), focal_px: Some(300.0), ground: None, normals: None };
+        let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 25.0, focus_auto: false, focus_u: 0.25, focus_v: 0.6, protect_subject: 0.0, ..Default::default() };
+        let painted = Bokeh { blur_strokes: vec![stroke_over(0.45, 0.75, 0.5, 0.1)], ..base.clone() };
+        let edged = Bokeh { edge_refine: 50.0, ..painted.clone() };
+        for (name, b, old) in [("plain", &base, false), ("stroke old", &painted, true), ("stroke new", &painted, false), ("new+edge", &edged, false)] {
+            OLD_BLUR.with(|o| o.set(old));
+            let out = apply(&image, &depth, b, None, None, None, 0.0).unwrap();
+            OLD_BLUR.with(|o| o.set(false));
+            let line: Vec<String> = (130..230).step_by(6).map(|x| format!("{:.2}", out.px[80 * w + x][1])).collect();
+            eprintln!("{name:11} row 80: {}", line.join(" "));
+            eprintln!("{name:11} bg detail under stroke {:.3}, off stroke {:.3}", detail(&out, 200, 220, 72, 88), detail(&out, 200, 220, 130, 146));
+        }
+    }
+
+    #[test]
+    fn protect_keeps_the_subject_sharp_wherever_its_depth_is() {
+        let (w, h) = (200usize, 120usize);
+        let (image, depth) = textured_two_planes(w, h);
+        // The "subject" sits on the far half (the depth map put it in the background).
+        let subject = Grid { w, h, data: (0..w * h).map(|i| if (130..180).contains(&(i % w)) && (30..90).contains(&(i / w)) { 1.0 } else { 0.0 }).collect() };
+        let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.25, focus_v: 0.5, protect_subject: 0.0, ..Default::default() };
+        let plain = apply(&image, &depth, &base, None, Some(&subject), None, 0.0).unwrap();
+        assert!(detail(&plain, 140, 170, 45, 75) < 0.12);
+        let kept = apply(&image, &depth, &Bokeh { protect_subject: 100.0, ..base.clone() }, None, Some(&subject), None, 0.0).unwrap();
+        assert!(detail(&kept, 140, 170, 45, 75) > 0.3, "subject not kept sharp: {}", detail(&kept, 140, 170, 45, 75));
+        // Edge on its own changes nothing where the depth map's edge is already the photo's.
+        let edged = apply(&image, &depth, &Bokeh { edge_refine: 60.0, ..base.clone() }, None, None, None, 0.0).unwrap();
+        assert!(detail(&edged, 20, 70, 40, 80) > 0.3);
+        assert!(detail(&edged, 130, 180, 40, 80) < 0.12);
+    }
+
+    /// A bright round "face" in focus on a dark, far background, at a size where the blur works on
+    /// a shrunken copy (as every real photo does), with its depth map at a third of the photo's
+    /// resolution (as the 2048 px control map is on a 6000 px photo).
+    fn face_on_dark(w: usize, h: usize) -> (SceneImage, Refined, Grid) {
+        let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.3);
+        let inside = |x: f32, y: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < rad;
+        // The photo: anti-aliased at its own resolution.
+        let px: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad;
+                let a = (0.5 - d).clamp(0.0, 1.0);
+                let v = 0.03 + (1.2 - 0.03) * a;
+                [v, v, v]
+            })
+            .collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w.max(h) };
+        // The depth map: a hard step at a third of the resolution.
+        let (dw, dh) = (w / 3, h / 3);
+        let data: Vec<f32> = (0..dw * dh)
+            .map(|i| if inside(((i % dw) as f32 + 0.5) * 3.0, ((i / dw) as f32 + 0.5) * 3.0) { 0.9 } else { 0.1 })
+            .collect();
+        let grid = Grid { w: dw, h: dh, data };
+        let depth = Refined {
+            control: Arc::new(grid.clone()),
+            sky: None,
+            edges: Some(Arc::new(EdgeMaps::flat(&grid))),
+            anchors: Some((1.0, 100.0)),
+            focal_px: Some(120.0),
+            ground: None,
+            normals: None,
+        };
+        (image, depth, grid)
+    }
+
+    #[test]
+    fn no_bright_rim_round_a_bright_subject_on_a_dark_background() {
+        let (w, h) = (1500usize, 1000usize);
+        let (image, depth, _) = face_on_dark(w, h);
+        let bokeh = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.5, focus_v: 0.5, ..Default::default() };
+        let out = apply(&image, &depth, &bokeh, None, None, None, 0.0).unwrap();
+        let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        // Just outside the face (4 to 12 px past its edge, all round): the background's own dark,
+        // not the face's light spilled over it.
+        let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.3);
+        let mut worst = 0.0f32;
+        for k in 0..360 {
+            let t = (k as f32).to_radians();
+            for d in [4.0f32, 6.0, 8.0, 12.0] {
+                let (x, y) = ((cx + (rad + d) * t.cos()) as usize, (cy + (rad + d) * t.sin()) as usize);
+                worst = worst.max(luma(out.px[y * w + x]));
+            }
+        }
+        assert!(worst < 0.1, "a bright rim round the face: {worst} (background 0.03, face 1.2)");
+    }
+
+    #[test]
+    fn the_sharp_outline_is_smooth_not_a_staircase_of_the_depth_map() {
+        let (w, h) = (1500usize, 1000usize);
+        let (image, depth, _) = face_on_dark(w, h);
+        let bokeh = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.5, focus_v: 0.5, ..Default::default() };
+        let out = apply(&image, &depth, &bokeh, None, None, None, 0.0).unwrap();
+        let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        // Along the face's edge the result should match the photo's own anti-aliased edge: the
+        // worst error 3 px inside it (a depth cell), all round, stays small.
+        let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.3);
+        let mut worst = 0.0f32;
+        for k in 0..720 {
+            let t = (k as f32 * 0.5).to_radians();
+            let (x, y) = ((cx + (rad - 3.0) * t.cos()) as usize, (cy + (rad - 3.0) * t.sin()) as usize);
+            worst = worst.max((luma(out.px[y * w + x]) - luma(image.px[y * w + x])).abs());
+        }
+        assert!(worst < 0.12, "the face's own edge eaten into: {worst}");
+    }
+
+    /// Writes a crop of the face test's edge to `BOKEH_EDGE_PNG` (for looking at, not a check).
+    #[test]
+    #[ignore]
+    fn write_face_edge_crop() {
+        let Ok(path) = std::env::var("BOKEH_EDGE_PNG") else { return };
+        let (w, h) = (1500usize, 1000usize);
+        let (image, depth, _) = face_on_dark(w, h);
+        let bokeh = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.5, focus_v: 0.5, ..Default::default() };
+        let out = apply(&image, &depth, &bokeh, None, None, None, 0.0).unwrap();
+        let (x0, y0, cw, ch) = (420usize, 280usize, 200usize, 140usize);
+        let mut img = image::RgbImage::new((cw * 3) as u32, (ch * 3) as u32);
+        for y in 0..ch * 3 {
+            for x in 0..cw * 3 {
+                let p = out.px[(y0 + y / 3) * w + x0 + x / 3];
+                let v = |c: f32| ((c / 1.2).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+                img.put_pixel(x as u32, y as u32, image::Rgb([v(p[0]), v(p[1]), v(p[2])]));
+            }
+        }
+        img.save(path).unwrap();
+    }
+
+    /// A dark, near, out-of-focus arm across the right of a bright in-focus subject on a mid-grey
+    /// far background: the arm's blur spreads softly over the subject, as a real lens's does (it
+    /// was cut off in one pixel by the sharp slab pasted on top, the groom over the bride, 28 Nov).
+    #[test]
+    fn a_near_blurred_object_veils_the_sharp_subject_behind_it() {
+        let (w, h) = (1500usize, 1000usize);
+        let arm = |x: usize| x >= 900;
+        let subj = |x: usize, y: usize| (400..1200).contains(&x) && (200..800).contains(&y);
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if arm(x) { [0.02; 3] } else if subj(x, y) { [1.0; 3] } else { [0.2; 3] } }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        let (dw, dh) = (w / 3, h / 3);
+        let data: Vec<f32> = (0..dw * dh).map(|i| { let (x, y) = ((i % dw) * 3, (i / dw) * 3); if arm(x) { 0.98 } else if subj(x, y) { 0.7 } else { 0.1 } }).collect();
+        let grid = Grid { w: dw, h: dh, data };
+        let depth = Refined { control: Arc::new(grid.clone()), sky: None, edges: Some(Arc::new(EdgeMaps::flat(&grid))), anchors: Some((1.0, 100.0)), focal_px: Some(120.0), ground: None, normals: None };
+        // Simple, and Real lens opened to f/1.4 (the arm at about 1 m, the subject about 4 m).
+        for bokeh in [
+            Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.4, focus_v: 0.5, ..Default::default() },
+            Bokeh { enabled: true, mode: BokehMode::Open, aperture: 1.4, focus_auto: false, focus_u: 0.4, focus_v: 0.5, ..Default::default() },
+        ] {
+            let out = apply(&image, &depth, &bokeh, None, None, None, 0.0).unwrap();
+            let at = |x: usize| out.px[500 * w + x][1];
+            // Away from the arm the subject is its own sharp self.
+            assert!((at(700) - 1.0).abs() < 0.02, "subject changed: {}", at(700));
+            // Approaching the arm the subject is veiled more and more: a soft fade, not a one-pixel cut.
+            assert!(at(896) < 0.85, "the arm's blur doesn't reach over the subject: {}", at(896));
+            assert!(at(888) > at(896) && at(880) > at(888), "not a fade: {} {} {}", at(880), at(888), at(896));
+            // And through the arm's own soft edge the subject shows.
+            assert!(at(904) > 0.03 && at(904) < 0.6, "the arm's edge isn't soft on its own side: {}", at(904));
+        }
+    }
+
+    #[test]
+    fn a_near_surface_spread_over_several_depths_keeps_its_own_colour() {
+        // A desk front filling the bottom of the frame, coming towards the camera (its depth runs
+        // through several near layers), under a bright subject in focus (28 Nov, the box on the
+        // wedding photo's desk). Inside the desk nothing is hidden behind it: it must stay its own
+        // colour, not take the subject's light carried in from far away.
+        let (w, h) = (1500usize, 1000usize);
+        let desk_top = 500usize;
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| if i / w >= desk_top { [0.3, 0.2, 0.1] } else { [0.9; 3] }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        let (dw, dh) = (w / 3, h / 3);
+        let data: Vec<f32> = (0..dw * dh)
+            .map(|i| {
+                let y = (i / dw) * 3;
+                if y >= desk_top { 0.75 + 0.25 * (y - desk_top) as f32 / (h - desk_top) as f32 } else { 0.6 }
+            })
+            .collect();
+        let grid = Grid { w: dw, h: dh, data };
+        let depth = Refined { control: Arc::new(grid.clone()), sky: None, edges: Some(Arc::new(EdgeMaps::flat(&grid))), anchors: Some((1.0, 100.0)), focal_px: Some(120.0), ground: None, normals: None };
+        for bokeh in [
+            Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: false, focus_u: 0.5, focus_v: 0.3, ..Default::default() },
+            Bokeh { enabled: true, mode: BokehMode::Open, aperture: 1.4, focus_auto: false, focus_u: 0.5, focus_v: 0.3, ..Default::default() },
+        ] {
+            let out = apply(&image, &depth, &bokeh, None, None, None, 0.0).unwrap();
+            let mut worst = 0.0f32;
+            for y in (700..h).step_by(7) {
+                for x in (0..w).step_by(7) {
+                    let p = out.px[y * w + x];
+                    worst = worst.max((p[0] - 0.3).abs()).max((p[1] - 0.2).abs()).max((p[2] - 0.1).abs());
+                }
+            }
+            assert!(worst < 0.03, "{:?}: the desk takes colour from elsewhere: {}", bokeh.mode, worst);
+        }
+    }
+
+    #[test]
+    fn nothing_refined_is_no_refinement() {
+        let b = Bokeh { protect_subject: 0.0, ..Bokeh::default() };
+        assert!(!b.refined());
+        let (image, _) = textured_two_planes(40, 30);
+        assert!(Refine::new(&image, &b, None, None).is_none());
+        // Protect is on by default (29 Nov), but with no subject found it refines nothing.
+        assert!(Refine::new(&image, &Bokeh::default(), None, None).is_none());
+    }
+
     #[test]
     fn bokeh_off_returns_nothing() {
         let image = SceneImage { width: 8, height: 8, px: vec![[0.5; 3]; 64], source_long: 8 };
         let bokeh = Bokeh::default();
         assert!(!bokeh.enabled);
         assert!(apply(&image, &flat_depth(8, 8, 0.5), &bokeh, None, None, None, 0.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod edge_diag {
+    //! Diagnostic only (29 Nov): how Protect and Refine change a subject's outline against a busy
+    //! far background. Prints numbers and writes crops to BOKEH_DIAG_DIR. Not a check.
+    use super::*;
+    use crate::edges::EdgeMaps;
+    use std::sync::Arc;
+
+    fn refined_of(grid: Grid) -> Refined {
+        Refined {
+            control: Arc::new(grid.clone()),
+            sky: None,
+            edges: Some(Arc::new(EdgeMaps::flat(&grid))),
+            anchors: Some((1.0, 100.0)),
+            focal_px: Some(120.0),
+            ground: None,
+            normals: None,
+        }
+    }
+
+    /// A bright disc subject (in focus) on a busy far background (a fine checker), with a
+    /// depth map at a third of the resolution whose outline is `grow` photo px too big
+    /// (a coarse map's halo), and a matte that is soft over `soft` px.
+    fn scene(w: usize, h: usize, grow: f32, soft: f32) -> (SceneImage, Refined, Refined, Grid, Vec<f32>) {
+        let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.3);
+        let dist = |x: f32, y: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad;
+        let mut alpha = vec![0.0f32; w * h];
+        let px: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                let a = (0.5 - dist(x, y)).clamp(0.0, 1.0);
+                alpha[i] = a;
+                let bg = if ((i % w) / 3 + (i / w) / 3) % 2 == 0 { 0.6 } else { 0.05 };
+                let v = bg + (0.9 - bg) * a;
+                [v, v * 0.8, v * 0.7]
+            })
+            .collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w.max(h) };
+        let (dw, dh) = (w / 3, h / 3);
+        let coarse = Grid { w: dw, h: dh, data: (0..dw * dh).map(|i| if dist(((i % dw) as f32 + 0.5) * 3.0, ((i / dw) as f32 + 0.5) * 3.0) < grow { 0.9 } else { 0.1 }).collect() };
+        let truth = Grid { w, h, data: alpha.iter().map(|a| 0.1 + 0.8 * a).collect() };
+        let matte = Grid { w: w / 2, h: h / 2, data: (0..(w / 2) * (h / 2)).map(|i| {
+            let d = dist(((i % (w / 2)) as f32 + 0.5) * 2.0, ((i / (w / 2)) as f32 + 0.5) * 2.0);
+            (0.5 - d / soft.max(0.5)).clamp(0.0, 1.0)
+        }).collect() };
+        (image, refined_of(coarse), refined_of(truth), matte, alpha)
+    }
+
+    fn save(path: &std::path::Path, img: &SceneImage, x0: usize, y0: usize, cw: usize, ch: usize) {
+        let mut out = image::RgbImage::new((cw * 3) as u32, (ch * 3) as u32);
+        for y in 0..ch * 3 {
+            for x in 0..cw * 3 {
+                let p = img.px[(y0 + y / 3) * img.width + x0 + x / 3];
+                let v = |c: f32| (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+                out.put_pixel(x as u32, y as u32, image::Rgb([v(p[0]), v(p[1]), v(p[2])]));
+            }
+        }
+        out.save(path).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn protect_and_refine_at_an_edge() {
+        let dir = std::env::var("BOKEH_DIAG_DIR").unwrap_or_else(|_| "/tmp/bokeh-diag".into());
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (w, h) = (1500usize, 1000usize);
+        for (grow, soft) in [(0.0f32, 2.0f32), (9.0, 2.0), (9.0, 8.0), (-6.0, 8.0)] {
+            let (image, coarse, truth, matte, alpha) = scene(w, h, grow, soft);
+            let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 100.0, focus_auto: true, focus_u: 0.5, focus_v: 0.5, ..Default::default() };
+            let reference = apply(&image, &truth, &base, None, Some(&matte), None, 0.0).unwrap();
+            let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.3);
+            println!("\n== depth outline grown {grow} px, matte soft {soft} px");
+            for (name, b) in [
+                ("p0", base.clone()),
+                ("p10", Bokeh { protect_subject: 10.0, ..base.clone() }),
+                ("p50", Bokeh { protect_subject: 50.0, ..base.clone() }),
+                ("p100", Bokeh { protect_subject: 100.0, ..base.clone() }),
+                ("r50", Bokeh { edge_refine: 50.0, ..base.clone() }),
+                ("p10r50", Bokeh { protect_subject: 10.0, edge_refine: 50.0, ..base.clone() }),
+            ] {
+                let out = apply(&image, &coarse, &b, None, Some(&matte), None, 0.0).unwrap();
+                // Error against the true-depth render in rings at signed distances from the outline.
+                let mut line = format!("{name:7}");
+                for d in [-12.0f32, -6.0, -3.0, -1.0, 1.0, 3.0, 6.0, 12.0, 24.0] {
+                    let mut err = 0.0;
+                    for k in 0..720 {
+                        let t = (k as f32 * 0.5).to_radians();
+                        let (x, y) = ((cx + (rad + d) * t.cos()) as usize, (cy + (rad + d) * t.sin()) as usize);
+                        let i = y * w + x;
+                        err += (out.px[i][0] - reference.px[i][0]).abs();
+                    }
+                    line += &format!("  {d:+.0}:{:.3}", err / 720.0);
+                }
+                println!("{line}");
+                let tag = format!("g{grow}_s{soft}_{name}.png");
+                save(&dir.join(tag), &out, (cx + rad * 0.707) as usize - 60, (cy + rad * 0.707) as usize - 60, 120, 120);
+            }
+            let _ = alpha;
+            save(&dir.join(format!("g{grow}_s{soft}_reference.png")), &reference, (cx + rad * 0.707) as usize - 60, (cy + rad * 0.707) as usize - 60, 120, 120);
+        }
+    }
+
+    /// A turned head: a bright, softly textured face whose depth runs from in focus (left) to
+    /// behind the focus (right), on a dark far background, depth map at a third of the resolution
+    /// and stepped as a real coarse map is. Writes the result and prints the worst dark dip
+    /// across the face (the stepped line round the older man's face, 29 Nov).
+    #[test]
+    #[ignore]
+    fn a_turned_face_cut_by_the_sharp_zone() {
+        let dir = std::env::var("BOKEH_DIAG_DIR").unwrap_or_else(|_| "/tmp/bokeh-diag".into());
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (w, h) = (1500usize, 1000usize);
+        let (cx, cy, rad) = (w as f32 * 0.5, h as f32 * 0.5, h as f32 * 0.35);
+        let dist = |x: f32, y: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad;
+        let mut seed = 1u32;
+        let mut noise = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / (1u32 << 24) as f32 };
+        let mut alpha = vec![0.0f32; w * h];
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| {
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            let a = (0.5 - dist(x, y)).clamp(0.0, 1.0);
+            alpha[i] = a;
+            let skin = 0.45 + 0.25 * noise();
+            let v = 0.02 + (skin - 0.02) * a;
+            [v, v * 0.7, v * 0.55]
+        }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        // Depth: anchors 0.5..20 m. The face 2.05 m, but its front part (right of a slanted line,
+        // nearer the camera) 1.90 m; the background 6 m. Cells of 3 px, so the slanted line steps.
+        let ctl = |m: f32| crate::scene::control_of(m, 0.5, 20.0);
+        let (dw, dh) = (w / 3, h / 3);
+        let depth_of = |x: f32, y: f32| if dist(x, y) < 0.0 { if x - cx > 0.35 * (y - cy) { ctl(1.90) } else { ctl(2.05) } } else { ctl(6.0) };
+        let coarse = Grid { w: dw, h: dh, data: (0..dw * dh).map(|i| depth_of(((i % dw) as f32 + 0.5) * 3.0, ((i / dw) as f32 + 0.5) * 3.0)).collect() };
+        let mut depth = refined_of(coarse);
+        depth.anchors = Some((0.5, 20.0));
+        let matte = Grid { w: w / 2, h: h / 2, data: (0..(w / 2) * (h / 2)).map(|i| (0.5 - dist(((i % (w / 2)) as f32 + 0.5) * 2.0, ((i / (w / 2)) as f32 + 0.5) * 2.0) / 2.0).clamp(0.0, 1.0)).collect() };
+        let lens = crate::lensprofile::LensShot { make: String::new(), lens: String::new(), focal: 50.0, fnumber: 1.8, focal_35: Some(50.0), sensor_width_mm: Some(36.0), focus_distance_m: None };
+        let base = Bokeh { enabled: true, mode: BokehMode::Open, aperture: 1.05, focus_auto: true, ..Default::default() };
+        let p0 = apply(&image, &depth, &base, Some(&lens), Some(&matte), None, 0.0).unwrap();
+        for prot in [0.0f32, 10.0, 30.0, 100.0] {
+            let b = Bokeh { protect_subject: prot, ..base.clone() };
+            let out = apply(&image, &depth, &b, Some(&lens), Some(&matte), None, 0.0).unwrap();
+            {
+                // Signed difference from Protect 0, x20, grey = none, over the whole frame (a third size).
+                let mut im = image::RgbImage::new((w / 2) as u32, (h / 2) as u32);
+                let mut most = (0.0f32, 0usize);
+                for y in 0..h / 2 {
+                    for x in 0..w / 2 {
+                        let i = (y * 2) * w + x * 2;
+                        let d = out.px[i][0] - p0.px[i][0];
+                        if -d > most.0 { most = (-d, i); }
+                        let v = (128.0 + d * 20.0 * 255.0).clamp(0.0, 255.0) as u8;
+                        im.put_pixel(x as u32, y as u32, image::Rgb([v, v, v]));
+                    }
+                }
+                im.save(dir.join(format!("diff_p{prot}.png"))).unwrap();
+                println!("protect {prot}: darkest change {:.4} at ({}, {})", most.0, most.1 % w, most.1 / w);
+            }
+            // Along rows inside the face: the largest drop below both neighbours 5 px away.
+            let mut dip = 0.0f32;
+            let mut at = (0, 0);
+            for y in (cy - rad * 0.6) as usize..(cy + rad * 0.6) as usize {
+                for x in (cx - rad * 0.6) as usize..(cx + rad * 0.6) as usize {
+                    let l = |xx: usize| out.px[y * w + xx][0];
+                    let d = l(x - 5).min(l(x + 5)) - l(x);
+                    if d > dip { dip = d; at = (x, y); }
+                }
+            }
+            println!("protect {prot:>3}: worst dip {dip:.4} at {at:?}");
+            save(&dir.join(format!("face_p{prot}.png")), &out, (cx - 100.0) as usize, (cy - 70.0) as usize, 200, 140);
+            save(&dir.join(format!("rim_p{prot}.png")), &out, 878, 160, 120, 100);
+        }
+        let _ = alpha;
     }
 }

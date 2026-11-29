@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Pipette, Sun } from "lucide-react";
+import { Paintbrush, Pipette, Sun } from "lucide-react";
 import {
   BOKEH_MODES,
   BOKEH_SHAPES,
@@ -18,7 +18,8 @@ import {
   type Mist,
   type Relight,
 } from "../creative";
-import { bokehLens, sceneInfo, type BokehLens, type SceneInfo } from "../api";
+import { bokehLens, type BokehLens, type SceneInfo } from "../api";
+import { scopeInfo } from "../scope/cache";
 import { nudge, type SliderDef } from "../adjustments";
 import { adjustHint } from "../panelKeys";
 import { PanelTitle } from "./BottomPanel";
@@ -35,12 +36,14 @@ function def(id: string, label: string, min: number, max: number, neutral: numbe
   return { id, label, code: "", modifier: "none", min, max, step: 1, coarseStep: 5, decimals: 0, neutral, ...extra };
 }
 
-const APERTURE = def("bokehAperture", "Blur", 0.95, 16, 1.8, { step: 0.05, coarseStep: 1 / 3, decimals: 2, code: "B", tooltip: "Blur: the f-number your lens opens up to (lower is blurrier); double-click: as shot" });
+const APERTURE = def("bokehAperture", "Blur", 0.95, 16, 1.8, { step: 0.05, coarseStep: 1 / 3, decimals: 2, code: "B", reverse: true, tooltip: "Blur: the f-number your lens opens up to; up is blurrier (a lower f-number); double-click: as shot" });
 const AMOUNT = def("bokehAmount", "Blur", 0, 100, 0, { step: 1, coarseStep: 10, code: "B", tooltip: "Blur: how much the background (and foreground) blurs" });
 const RANGE = def("bokehRange", "Sharp", 0, 100, 0, { step: 1, coarseStep: 10, code: "S", tooltip: "Sharp: how much depth around the focus stays sharp (0: just the lens's own depth of field)" });
 const BLADES = def("bokehBlades", "Sides", 5, 11, 7, { step: 1, coarseStep: 1, code: "I", tooltip: "Sides: the aperture's blades, 5 to 11" });
 const ROUNDING = def("bokehRounding", "Edge", 0, 100, 50, { step: 1, coarseStep: 10, tooltip: "Edge: the blades' rounding, 0 a sharp polygon, 100 round" });
 const VINTAGE = def("bokehVintage", "Vintage", 0, 100, 0, { step: 1, coarseStep: 10, code: "V", tooltip: "Vintage: an older lens's character, the bokeh squeezed to cat's eyes toward the corners and a touch of colour fringing" });
+const PROTECT = def("bokehProtect", "Protect", 0, 100, 100, { step: 1, coarseStep: 10, code: "P", tooltip: "Protect: keeps the subject (people, pets, the main thing) sharp, whatever the depth map says about it" });
+const REFINE = def("bokehRefine", "Refine", 0, 100, 0, { step: 1, coarseStep: 10, code: "R", tooltip: "Refine: snaps the edge between sharp and blurred, and your Brush strokes, to the photo's own edges (hair, shoulders, leaves)" });
 const BOOST = def("bokehBoost", "Glow", 0, 100, 0, { step: 1, coarseStep: 10, code: "G", tooltip: "Glow: bright points bloom into brighter bokeh balls (skies are left alone)" });
 
 const DENSITY = def("mistDensity", "Amount", 0, 100, 0, { step: 1, coarseStep: 10, code: "A", tooltip: "Amount: how thick the fog is; near the top it veils what's close to the camera too" });
@@ -144,6 +147,9 @@ interface Props {
   onShowDepth: () => void;
   pickFocus: boolean;
   onPickFocus: () => void;
+  /** Bokeh's refine brush (Keep sharp / Blur painted on the photo) is open. */
+  bokehBrush: boolean;
+  onBokehBrush: () => void;
   pickMistStart: boolean;
   onPickMistStart: () => void;
   pickSun: boolean;
@@ -201,6 +207,8 @@ export default function CreativePanels({
   onShowDepth,
   pickFocus,
   onPickFocus,
+  bokehBrush,
+  onBokehBrush,
   pickMistStart,
   onPickMistStart,
   pickSun,
@@ -237,7 +245,7 @@ export default function CreativePanels({
     bokehLens(path)
       .then((l) => alive && setLens(l))
       .catch(() => alive && setLens(null));
-    sceneInfo(path)
+    scopeInfo(path)
       .then((i) => alive && setInfo(i))
       .catch(() => alive && setInfo(null));
     return () => {
@@ -325,8 +333,15 @@ export default function CreativePanels({
   const ambientRow: Row = { id: "creative:relight:ambient", def: RL_AMBIENT, value: relight.ambient, put: (v) => onRelight({ ambient: v }, "relight:ambient") };
   const bokehRows: Row[] = [
     bokeh.mode !== "manual"
-      ? row("aperture", { ...APERTURE, neutral: shotN }, bokeh.aperture || shotN, (v) => set({ aperture: v === shotN ? 0 : Math.min(16, Math.max(0.95, Math.round(v * 100) / 100)) }, "creative:aperture"))
+      ? // Past the shot's own f-number Bokeh adds nothing (it only opens the lens up), so that part
+        // of the track is shown blocked, as Noise's below 0; it follows each photo's aperture (the
+        // engine's f/4 stand-in when EXIF has none).
+        row("aperture", { ...APERTURE, neutral: shotN, highest: shotN }, Math.min(bokeh.aperture || shotN, shotN), (v) => set({ aperture: v >= shotN ? 0 : Math.max(0.95, Math.round(v * 100) / 100) }, "creative:aperture"))
       : bokehRow("amount", AMOUNT),
+    // Mask refinement next to Blur (Chris, 29 Nov): the subject kept sharp, and the sharp/blurred
+    // edge snapped to the photo's.
+    bokehRow("protectSubject", PROTECT),
+    bokehRow("edgeRefine", REFINE),
     bokehRow("focusRange", RANGE),
     ...(bokeh.shape === "blades" ? [bokehRow("blades", BLADES), bokehRow("bladeRounding", ROUNDING)] : []),
     bokehRow("boost", BOOST),
@@ -466,6 +481,15 @@ export default function CreativePanels({
             </button>
             <button type="button" className={bokeh.focusAuto ? "is-on" : undefined} onClick={() => set({ focusAuto: !bokeh.focusAuto }, null)} title="Focus on the subject (its matte's median distance) instead of a point" aria-pressed={bokeh.focusAuto}>
               Auto focus
+            </button>
+            <button
+              type="button"
+              className={bokehBrush ? "is-on" : undefined}
+              onClick={onBokehBrush}
+              title={`Brush: paint where the blur got it wrong. Keep sharp for what should be in focus, Blur for what should melt into the background${bokeh.keepStrokes.length + bokeh.blurStrokes.length ? ` (${bokeh.keepStrokes.filter((x) => !x.erase).length + bokeh.blurStrokes.filter((x) => !x.erase).length} strokes)` : ""}`}
+              aria-pressed={bokehBrush}
+            >
+              <Paintbrush size={11} /> Brush{bokeh.keepStrokes.some((x) => !x.erase) || bokeh.blurStrokes.some((x) => !x.erase) ? " •" : ""}
             </button>
             <span className="creative-side__note" title={lensText}>
               {focusLabel}

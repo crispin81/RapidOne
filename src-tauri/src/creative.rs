@@ -49,6 +49,27 @@ pub struct Bokeh {
     pub boost: f32,
     /// 0..100: longitudinal colour fringing (purple in front of focus, green behind).
     pub fringe: f32,
+    /// Mask refinement: strokes painted where the depth map got it wrong. Keep sharp puts what they
+    /// cover in the focus plane; Blur sends it to the background. Each list's erase strokes take its
+    /// paint away. Fractions of the upright, uncropped photo (as the masks' brush).
+    pub keep_strokes: Vec<crate::gradient::Stroke>,
+    pub blur_strokes: Vec<crate::gradient::Stroke>,
+    /// 0..100: how much the subject (its matte) is kept sharp whatever its depth says. 100 by
+    /// default (29 Nov); an edit saved with its own value keeps it.
+    pub protect_subject: f32,
+    /// 0..100: snaps the edge between sharp and blurred (and the painted strokes) to the photo's own
+    /// edges (hair, shoulders), with a guided filter; 0 leaves the depth map's edge as it is.
+    pub edge_refine: f32,
+    /// -100..100: how far back the Blur strokes send what they cover (Chris, 29 Nov). 0: the
+    /// background around the brush; up to 100 the far end; down to -100 just past the sharp zone.
+    pub blur_depth: f32,
+}
+
+impl Bokeh {
+    /// Whether any mask refinement is set (painted strokes, the subject kept, or Edge).
+    pub fn refined(&self) -> bool {
+        !self.keep_strokes.is_empty() || !self.blur_strokes.is_empty() || self.protect_subject > 0.0 || self.edge_refine > 0.0
+    }
 }
 
 impl Default for Bokeh {
@@ -69,6 +90,13 @@ impl Default for Bokeh {
             cats_eye: 0.0,
             boost: 0.0,
             fringe: 0.0,
+            keep_strokes: Vec::new(),
+            blur_strokes: Vec::new(),
+            // The subject kept sharp from the start (Chris, 29 Nov): a thin depth of field at a wide
+            // f-number otherwise cuts across a face the depth map shows turned away.
+            protect_subject: 100.0,
+            edge_refine: 0.0,
+            blur_depth: 0.0,
         }
     }
 }

@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "./streamHost";
 import App from "./App";
 import { applySavedRenderMode } from "./components/RenderMenu";
 import { applySavedDepthQuality } from "./components/DepthQualityPick";

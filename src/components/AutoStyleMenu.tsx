@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderPlus, Plus, Sparkles, X } from "lucide-react";
+import { Download, FolderPlus, Plus, Sparkles, Upload, X } from "lucide-react";
 import type { AutoStyle } from "../api";
 
 /** One photo, every photo, or every photo levelled too (one render each). */
@@ -19,6 +19,12 @@ interface Props {
   onTrain: (name: string, folders: string[]) => void;
   /** Increase training: more folders added to a style, retrained on all. */
   onIncrease: (style: AutoStyle, folders: string[]) => void;
+  /** Import styles: style files (.json) exported from RapidOne, e.g. on another computer. */
+  onImport: (files: string[]) => void;
+  /** Export a style: its file copied into a folder. */
+  onExport: (style: AutoStyle, folder: string) => void;
+  /** Export styles: every style's file copied into one folder. */
+  onExportAll: (folder: string) => void;
 }
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
@@ -45,6 +51,9 @@ export default function AutoStyleMenu({
   onApply,
   onTrain,
   onIncrease,
+  onImport,
+  onExport,
+  onExportAll,
 }: Props) {
   const [open_, setOpen] = useState(false);
   const [training, setTraining] = useState(false);
@@ -87,6 +96,46 @@ export default function AutoStyleMenu({
     if (more.length === 0) return;
     setOpen(false);
     onIncrease(style, more);
+  };
+
+  const exportStyle = async (style: AutoStyle) => {
+    picking.current = true;
+    let folder: string | string[] | null;
+    try {
+      folder = await open({ directory: true, multiple: false, title: `Folder to export "${style.name}" to` });
+    } finally {
+      picking.current = false;
+    }
+    if (typeof folder !== "string") return;
+    setOpen(false);
+    onExport(style, folder.replace(/\\/g, "/"));
+  };
+
+  const importStyles = async () => {
+    picking.current = true;
+    let chosen: string | string[] | null;
+    try {
+      chosen = await open({ multiple: true, title: "Style files to import", filters: [{ name: "RapidOne styles (.json)", extensions: ["json", "JSON"] }] });
+    } finally {
+      picking.current = false;
+    }
+    const files = typeof chosen === "string" ? [chosen] : (chosen ?? []);
+    if (files.length === 0) return;
+    setOpen(false);
+    onImport(files);
+  };
+
+  const exportAll = async () => {
+    picking.current = true;
+    let folder: string | string[] | null;
+    try {
+      folder = await open({ directory: true, multiple: false, title: "Folder to export your styles to" });
+    } finally {
+      picking.current = false;
+    }
+    if (typeof folder !== "string") return;
+    setOpen(false);
+    onExportAll(folder.replace(/\\/g, "/"));
   };
 
   const train = () => {
@@ -152,6 +201,15 @@ export default function AutoStyleMenu({
                   >
                     <Plus size={12} />
                   </button>
+                  <button
+                    type="button"
+                    className="autostyle__increase"
+                    onClick={() => void exportStyle(s)}
+                    title={`Export "${s.name}": copy it into a folder, as a backup or to use on another computer (bring it in with Import style preset)`}
+                    aria-label={`Export ${s.name}`}
+                  >
+                    <Upload size={12} />
+                  </button>
                 </span>
               </div>
               <button type="button" disabled={applyDisabled} onClick={() => apply(s, "all")} title="Apply this style to every photo in the folder">
@@ -168,9 +226,32 @@ export default function AutoStyleMenu({
             </div>
           ))}
           {!training ? (
-            <button type="button" className="autostyle__train" onClick={() => setTraining(true)} title="Learn a new style from folders of your edited photos">
-              Train new style…
-            </button>
+            <>
+              <button type="button" className="autostyle__train" onClick={() => setTraining(true)} title="Learn a new style from folders of your edited photos">
+                Train new style…
+              </button>
+              <button
+                type="button"
+                className="autostyle__train autostyle__train--import"
+                onClick={() => void importStyles()}
+                title="Bring in styles exported from RapidOne (.json), e.g. from another computer. A name already taken comes in as “(imported)”, so nothing is replaced"
+              >
+                <Download size={13} /> Import style preset…
+              </button>
+              <button
+                type="button"
+                className="autostyle__train autostyle__train--import"
+                disabled={styles.length === 0}
+                onClick={() => void exportAll()}
+                title={
+                  styles.length === 0
+                    ? "No styles to export yet: train one first"
+                    : "Copy every style into a folder, as a backup or to use on another computer (bring them in with Import style preset). The upload icon beside a style exports just that one"
+                }
+              >
+                <Upload size={13} /> Export style preset…
+              </button>
+            </>
           ) : (
             <div className="autostyle__form">
               <p className="autostyle__heading">Train new style</p>

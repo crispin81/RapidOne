@@ -3051,6 +3051,13 @@ button:not(:disabled):hover {
   padding-left: 4px;
 }
 
+/* Import style sits right under Train new style: one line above the pair, not two. */
+.autostyle__menu .autostyle__train--import {
+  margin-top: 0;
+  border-top: none;
+  gap: 6px;
+}
+
 /* Style menu headings (Apply Style, Perspective, Train new style) in neon orange. */
 .autostyle__menu .autostyle__heading {
   color: rgb(255, 122, 26);
@@ -4610,6 +4617,17 @@ button:not(:disabled):hover {
   margin: 0;
   accent-color: #3ee6ff;
 }
+/* In a tool bar (the Bokeh brush's): not the bar's wide text box (.removebar input, 360 px), which
+   left a big gap round the tick box (29 Nov). */
+.removebar .masklayers__show input {
+  width: 14px;
+  min-width: 14px;
+  height: 14px;
+  flex: none;
+  padding: 0;
+  border: none;
+  background: none;
+}
 /* The legacy vignette's switch: an orange ring while the photo has a legacy vignette set. */
 .mini-btn.mini-btn--used:not(.mini-btn--on) {
   box-shadow: 0 0 0 1px rgb(255, 122, 26);
@@ -4652,6 +4670,48 @@ button:not(:disabled):hover {
 /* The Patch tool (PatchOverlay): each patch's area (cyan), the picked one's source (orange), pins. */
 .patch-layer {
   cursor: crosshair;
+}
+/* Bokeh's refine brush (BokehBrushOverlay): Keep sharp in the accent, Blur in violet, a ring for
+   the brush. One finger paints on a touch screen, so the browser mustn't scroll or zoom the page. */
+.bokehbrush-layer {
+  touch-action: none;
+}
+.bokehbrush-keep {
+  fill: rgba(62, 230, 255, 0.32);
+}
+.bokehbrush-blur {
+  fill: rgba(176, 108, 255, 0.34);
+}
+/* Show mask: red, as the RAW masks' overlay (mask_overlay: 255, 40, 40 at 150/255). */
+.bokehbrush-mask {
+  fill: rgba(255, 40, 40, 0.59);
+}
+.bokehbrush-cursor {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
+}
+.bokehbrush-cursor--keep {
+  stroke: #3ee6ff;
+}
+.bokehbrush-cursor--blur {
+  stroke: rgb(176, 108, 255);
+}
+.bokehbrush-cursor--erase {
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-dasharray: 4 3;
+}
+.bokehbrush-cursor--inner {
+  stroke: rgba(255, 255, 255, 0.45);
+  stroke-width: 1;
+}
+/* Touch screens: bigger buttons on the brush's bar (a fingertip, not a mouse pointer). */
+@media (pointer: coarse) {
+  .bokehbrushbar button {
+    min-height: 36px;
+    min-width: 36px;
+  }
 }
 .patch-svg {
   position: absolute;
@@ -4789,6 +4849,23 @@ button:not(:disabled):hover {
 .autostyle__button--busy .autostyle__label {
   position: relative;
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.9), 0 0 1px #000000;
+}
+
+/* People mask: all photos, its × while it runs (Chris, 27 Nov): close against the busy button,
+   quiet until hovered, as the folder scan's × in the title bar. */
+.topbar__menu > button.subject-all__cancel {
+  margin-left: -5px;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: #8a8b96;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+
+.topbar__menu > button.subject-all__cancel:hover {
+  color: rgb(255, 122, 26);
 }
 
 /* "Finding subject" over the top of the viewer while the photo's subject is found for a subject
@@ -5867,4 +5944,254 @@ button.btn-redock:hover,
 .depthscope__tools button.btn-redock:hover {
   border-color: rgb(255, 122, 26);
   color: #ffffff;
+}
+
+/* ---- Edit on a tablet: the QR button under RAW / Creative, and its pop-up (TabletLink.tsx) ---- */
+.panel-switch-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.panel-switch-col .panel-switch {
+  flex: 1 1 auto;
+}
+.tablet-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: linear-gradient(180deg, #1a4552, #0e2a33);
+  border: 1px solid rgba(62, 230, 255, 0.45);
+  border-radius: 5px;
+  color: #3ee6ff;
+  cursor: pointer;
+}
+.tablet-link:hover {
+  color: rgb(255, 122, 26);
+  border-color: rgb(255, 122, 26);
+}
+.tablet-link__dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #8a8a8a;
+}
+.tablet-link--connected .tablet-link__dot {
+  background: #3ee6ff;
+  box-shadow: 0 0 6px #3ee6ff;
+}
+.tablet-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(440px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 22px 26px;
+  border: 1px solid rgba(62, 230, 255, 0.4);
+  border-radius: 10px;
+  background: #101010;
+  box-shadow: 0 0 22px rgba(62, 230, 255, 0.16), inset 0 0 14px rgba(62, 230, 255, 0.05);
+  font-family: "Exo 2", system-ui, sans-serif;
+  font-size: 13px;
+  color: #d8d8de;
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* Nothing in the box squeezes to fit: taller than the window, it scrolls. As flex items they shrank, and the QR code
+   lost its bottom rows on a short window (Linux, 29 Nov). */
+.tablet-box > * {
+  flex-shrink: 0;
+}
+.tablet-box__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #3ee6ff;
+}
+.tablet-box__qr {
+  width: 240px;
+  height: 240px;
+}
+.tablet-box__qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.tablet-box__steps {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+.tablet-box__address {
+  display: flex;
+  gap: 16px;
+  align-items: baseline;
+  font-size: 15px;
+}
+.tablet-box__code {
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.tablet-box__status,
+.tablet-box__small,
+.tablet-box__error {
+  margin: 0;
+  text-align: center;
+  line-height: 1.45;
+}
+.tablet-box__small {
+  font-size: 11.5px;
+  color: #8a8a8a;
+}
+.tablet-box__error {
+  color: rgb(255, 122, 26);
+}
+/* Linux with a firewall on: the one command that lets the home network in (click copies it). */
+.tablet-box__firewall {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.tablet-box__command {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid rgba(62, 230, 255, 0.35);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #3ee6ff;
+  font-size: 11.5px;
+  user-select: all;
+  overflow-wrap: anywhere;
+  cursor: copy;
+}
+.tablet-box__command:hover {
+  border-color: rgb(255, 122, 26);
+}
+.tablet-box__stop {
+  padding: 7px 18px;
+  background: none;
+  border: 1px solid rgba(62, 230, 255, 0.45);
+  border-radius: 5px;
+  color: #d8d8de;
+  font: inherit;
+  cursor: pointer;
+}
+.tablet-box__stop:hover {
+  color: rgb(255, 122, 26);
+  border-color: rgb(255, 122, 26);
+}
+
+/* While another device is connected: this window waits under a cover (TabletLink.tsx). */
+.stream-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 44px;
+  background: transparent;
+}
+.stream-cover__bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  border: 1px solid rgba(62, 230, 255, 0.4);
+  border-radius: 8px;
+  background: rgba(16, 16, 16, 0.94);
+  box-shadow: 0 0 22px rgba(62, 230, 255, 0.16);
+  font-family: "Exo 2", system-ui, sans-serif;
+  font-size: 13px;
+  color: #d8d8de;
+}
+.stream-cover__title {
+  font-weight: 600;
+  color: #3ee6ff;
+}
+
+/* ---- RapidOne Streaming: the interface in the other device's browser (html.streaming, remote/shim.js) ---- */
+/* The window's own buttons (minimise, maximise, close) mean nothing in a browser tab; Cull and
+   Retouch aren't streamed (Edit only, for now). */
+.streaming .titlebar__controls,
+.streaming .topbar .modeswitch:not(.panel-switch) {
+  visibility: hidden;
+}
+/* A tablet's browser: 100vh is its height with its own address and tool bars hidden, so with them
+   showing the bottom of the app (the sliders) went off the screen (iPad Safari, 27 Nov). dvh is
+   the height actually visible now; browsers without it keep 100vh. */
+.streaming .app-shell {
+  height: 100dvh;
+}
+/* Touch (a finger or a pen; html.streaming--touch follows the last pointer used): no text picked
+   up by a long press, no grey flash on a tap, and bigger slider handles and hit areas. A laptop's
+   mouse and keyboard keep the desktop's own sizes. */
+.streaming--touch body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+.streaming--touch .vslider__thumb svg {
+  transform: scale(1.5);
+  transform-origin: 50% 50%;
+}
+.streaming--touch .vslider__hit {
+  width: 32px;
+  margin: 0 -6px;
+}
+/* Touch on the picture is the viewer's own (pinch to zoom, swipe to the next photo: Viewer.tsx),
+   not the browser's page zoom or scrolling. A mouse or pen is unaffected. */
+.viewer__main {
+  touch-action: none;
+}
+/* Creative on a touch screen (RapidOne Streaming): the Relight and depth scopes' drags are the
+   scope's own, not the page's scrolling; the lights in the photo are bigger to hold. */
+.relight-scope,
+.relight-pad,
+.relight-gizmo,
+.depthscope,
+.lighthandle {
+  touch-action: none;
+}
+.streaming--touch .lighthandle {
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+}
+
+/* "Loading…" in the middle of the Depth and Relight scopes while the photo's depth and point cloud
+   are made (Chris, 29 Nov: so it's clear something is happening). Gone when the cloud is there or
+   a note says why it can't be. */
+.scope-loading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid rgba(62, 230, 255, 0.4);
+  border-radius: 6px;
+  background: rgba(8, 8, 8, 0.85);
+  color: #a6dde9;
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
 }

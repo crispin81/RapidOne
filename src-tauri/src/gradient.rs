@@ -225,8 +225,9 @@ impl Gradient {
 const SUBJECT_SOFTEST: f32 = 0.025;
 
 /// A brush mask painted: 0..1 per pixel of a grid over the photo, its long side
-/// BRUSH_GRID pixels (enough for a soft-edged local adjustment).
-const BRUSH_GRID: usize = 1024;
+/// BRUSH_GRID pixels: 3 photo pixels a cell on a 24 MP photo (1024 stepped a hard edge in 6 px
+/// stairs, 29 Nov), each dab's edge anti-aliased over one cell.
+const BRUSH_GRID: usize = 2048;
 
 /// A mask over the whole photo, 0..1 per pixel of a `w` x `h` grid (the photo's shape):
 /// a brush mask painted, or a subject mask refined (`refine_subject`).
@@ -251,19 +252,25 @@ impl Grid {
         for st in strokes {
             let r = (st.size * w as f32).max(0.5);
             let hard = 1.0 - (st.feather / 100.0).clamp(0.0, 1.0);
+            // The rim: one cell either side of the radius ramps from full to none (a hard brush
+            // had each cell all in or all out, a staircase round its edge).
+            let rr = r + 0.5;
             let mut dab = |cx: f32, cy: f32| {
-                if cx + r < 0.0 || cy + r < 0.0 || cx - r > w as f32 || cy - r > h as f32 {
+                if cx + rr < 0.0 || cy + rr < 0.0 || cx - rr > w as f32 || cy - rr > h as f32 {
                     return;
                 }
-                let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil() as usize).min(w - 1));
-                let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil() as usize).min(h - 1));
+                let (x0, x1) = ((cx - rr).floor().max(0.0) as usize, ((cx + rr).ceil() as usize).min(w - 1));
+                let (y0, y1) = ((cy - rr).floor().max(0.0) as usize, ((cy + rr).ceil() as usize).min(h - 1));
                 for y in y0..=y1 {
                     for x in x0..=x1 {
-                        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() / r;
-                        if d >= 1.0 {
+                        let dist = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                        let rim = (r + 0.5 - dist).clamp(0.0, 1.0);
+                        if rim <= 0.0 {
                             continue;
                         }
-                        let k = if d <= hard { 1.0 } else { 1.0 - smooth((d - hard) / (1.0 - hard).max(1e-4)) };
+                        let d = (dist / r).min(1.0);
+                        let soft = if d <= hard { 1.0 } else { 1.0 - smooth((d - hard) / (1.0 - hard).max(1e-4)) };
+                        let k = soft.min(rim);
                         let v = &mut data[y * w + x];
                         *v = if st.erase { *v * (1.0 - k) } else { v.max(k) };
                     }
@@ -750,6 +757,33 @@ mod brush_tests {
         let p = Grid::painted(&[paint, erase], 1.5);
         assert!(p.at(0.5, 0.5) < 0.01, "erased where crossed");
         assert!(p.at(0.3, 0.5) > 0.99, "kept elsewhere");
+    }
+
+    /// Feather 0 (29 Nov: a hard brush's edge came out in stairs): the edge is one smooth ramp a
+    /// cell wide, so round a dab every cell steps by at most about one ramp's worth.
+    #[test]
+    fn a_hard_brush_edge_is_smooth_not_stepped() {
+        let dab = Stroke { points: vec![[0.5, 0.5]], size: 0.1, feather: 0.0, erase: false };
+        let t = std::time::Instant::now();
+        let p = Grid::painted(&[dab], 1.5);
+        eprintln!("one dab on {} x {}: {:?}", p.w, p.h, t.elapsed());
+        assert_eq!(p.w, BRUSH_GRID);
+        let partial = p.data.iter().filter(|&&v| v > 0.02 && v < 0.98).count();
+        assert!(partial > 100, "edge cells in between: {partial}");
+        // Along a circle just on the radius, values vary smoothly (no 0/1 jumps between neighbours).
+        let r = 0.1 * p.w as f32;
+        let mut worst: f32 = 0.0;
+        let mut last = None;
+        for i in 0..=2000 {
+            let a = i as f32 / 2000.0 * std::f32::consts::TAU;
+            let (x, y) = (p.w as f32 * 0.5 + r * a.cos(), p.h as f32 * 0.5 + r * a.sin());
+            let v = p.at(x / p.w as f32, y / p.h as f32);
+            if let Some(l) = last {
+                worst = worst.max((v - l as f32).abs());
+            }
+            last = Some(v);
+        }
+        assert!(worst < 0.2, "steps round the rim: {worst}");
     }
 }
 

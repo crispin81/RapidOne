@@ -329,3 +329,22 @@ test("the sky sets the ambient when a sun or moon arrives, for its height", () =
   // A room light leaves the ambient as it is.
   assert.equal(addLight(lit, "point", "softbox").relight.ambient, -10);
 });
+
+test("bokeh's mask refinement: empty stroke lists are no edit, strokes are, old files load with none", () => {
+  // A fresh [] (as a new copy of the defaults has) is still "no strokes".
+  assert.equal(hasCreative({ bokeh: { ...DEFAULT_BOKEH, keepStrokes: [], blurStrokes: [] } }), false);
+  const stroke = { points: [[0.5, 0.5]] as [number, number][], size: 0.03, feather: 50, erase: false };
+  assert.equal(hasCreative({ bokeh: { ...DEFAULT_BOKEH, keepStrokes: [stroke] } }), true);
+  assert.equal(hasCreative({ bokeh: { ...DEFAULT_BOKEH, protectSubject: 40 } }), true);
+  // A file from before the brush (no lists) loads with empty lists, not undefined.
+  const { keepStrokes: _k, blurStrokes: _b, ...old } = DEFAULT_BOKEH;
+  const loaded = normalizeCreative({ bokeh: old as typeof DEFAULT_BOKEH });
+  assert.deepEqual(loaded.bokeh.keepStrokes, []);
+  assert.deepEqual(loaded.bokeh.blurStrokes, []);
+  // Strokes on their own don't switch Bokeh on (it still follows its strength).
+  assert.equal(withBokeh(undefined, { keepStrokes: [stroke] }).bokeh.enabled, false);
+  assert.equal(withBokeh(undefined, { aperture: 1.4, keepStrokes: [stroke] }).bokeh.keepStrokes.length, 1);
+  // Held letters in the Bokeh panel: P Protect, R Refine.
+  assert.equal(creativeHold("Bokeh", "KeyP", DEFAULT_BOKEH), "creative:protectSubject");
+  assert.equal(creativeHold("Bokeh", "KeyR", DEFAULT_BOKEH), "creative:edgeRefine");
+});

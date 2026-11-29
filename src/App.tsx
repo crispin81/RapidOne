@@ -58,9 +58,12 @@ import {
   shotDetails,
   autoStyleLook,
   autoStyleTrain,
+  autoStyleExport,
+  autoStyleImport,
   onStyleProgress,
   removalAvailable,
   removalModes,
+  freeRemoveGpu,
   setRemovalMode,
   type RemovalMode,
   type RemovalModes,
@@ -94,11 +97,12 @@ import {
   type RenderSettings,
   pickColour,
 } from "./api";
-import { applyLightroom, describeApplied, parsePreset, presetFromLightroom, presetFromState, presetText, type RapidPreset } from "./preset";
+import { applyLightroom, describeApplied, parsePreset, presetWarnings, presetFromLightroom, presetFromState, presetText, type RapidPreset } from "./preset";
 import PresetMenu, { type PresetScope } from "./components/PresetMenu";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu";
 import { Check, Loader2, RotateCcw, Star, Trash2 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import AutoStyleMenu, { type AutoStyleScope } from "./components/AutoStyleMenu";
 import DenoiseMenu from "./components/DenoiseMenu";
@@ -113,6 +117,7 @@ import PatchOverlay from "./components/PatchOverlay";
 // The R1 icon, for Retouch's engine setup screen.
 import rapidOneIcon from "../src-tauri/icons/128x128@2x.png";
 import { DEFAULT_COPY_GROUPS, pasteSnapshot } from "./copySettings";
+import { scopeCloud, scopeInfo } from "./scope/cache";
 import { addLight, creativeHold, lightScope, creativePanelForKey, DEFAULT_BOKEH, DEFAULT_CREATIVE, DEFAULT_MIST, DEFAULT_RELIGHT, focusBand, hasCreative, normalizeCreative, removeLight, withBokeh, withLight, withMist, withRelight, type Bokeh, type Creative, type LightKind, type Mist } from "./creative";
 import CreativePanels from "./components/CreativePanels";
 import type { PanelMode } from "./components/BottomPanel";
@@ -127,6 +132,8 @@ import TopBar from "./components/TopBar";
 import type { Mode } from "./components/ModeSwitch";
 import { RapidCulling } from "rapidculling/ui";
 import { ExportDialog, RapidRetouch } from "rapidretouch/ui";
+import TabletLink from "./components/TabletLink";
+import { isStreaming, RESUME_AFTER_STREAM, streamState } from "./streamHost";
 import Library from "./components/Library";
 import { useExport } from "./useExport";
 import Viewer, { DragScale } from "./components/Viewer";
@@ -137,6 +144,7 @@ import { computeHistogram, type Histogram } from "./histogram";
 import { isNoCrop, NO_CROP, straightCrop, type Crop } from "./crop";
 import { hasDepth, hasSubject, isMaskSlider, mainSubjectIndex, MASK_SLIDER_IDS, maskSliderDef, newGradient, type Gradient } from "./gradients";
 import GradientOverlay from "./components/GradientOverlay";
+import BokehBrushOverlay from "./components/BokehBrushOverlay";
 import ViewSwitch, { folderFor, viewOf, type FolderViews } from "./components/ViewSwitch";
 import { editFromSnapshot, editHasContent, parseSidecar, sidecarText, snapshotFromEdit, type PhotoLook, type SidecarFile } from "./sidecar";
 import { keyLabel } from "./macKeys";
@@ -281,7 +289,7 @@ export default function App() {
   const [maskShow, setMaskShow] = useState(true);
   // A mask's red overlay on the open photo (any kind, combined or not; its subject found once and kept).
   const maskOverlayFor = useCallback(
-    (mask: Gradient) => (currentPath ? maskOverlay(currentPath, mask) : Promise.resolve(null)),
+    (mask: Gradient, long?: number) => (currentPath ? maskOverlay(currentPath, mask, long) : Promise.resolve(null)),
     [currentPath],
   );
   // The open photo's depth, for a depth mask's Show depth picture and its Pick calibration.
@@ -1472,6 +1480,15 @@ export default function App() {
   const engineReady = preview?.source === "engine" && preview.path === currentPath;
   // Patch's tool open (PatchOverlay, below): declared here, as the engine's settings need it.
   const [patchTool, setPatchTool] = useState(false);
+  // Bokeh's refine brush (Creative): Keep sharp / Blur painted on the whole photo, as the masks' brush.
+  const [bokehBrush, setBokehBrush] = useState(false);
+  // The whole photo's full-size Creative change (Relight, Mist, Bokeh) is made in the background for
+  // zoomed-in views; when it lands the zoomed view is asked for again, now cropped from it.
+  const [creativeFull, setCreativeFull] = useState(0);
+  useEffect(() => {
+    const off = listen<{ path?: string }>("creative-full", () => setCreativeFull((v) => v + 1));
+    return () => void off.then((f) => f());
+  }, []);
   // The settings the engine renders; extend this as sliders move into the engine.
   // Only the sliders the engine renders (ENGINE_SLIDERS); a stable key so the
   // effect re-runs exactly when one of them changes.
@@ -1486,13 +1503,13 @@ export default function App() {
     // Erase keep the crop as the window onto the photo (their marks live on the whole photo and are
     // lined up through it, Viewer's stand-in); only a straightened or turned crop, which that
     // can't line up, still shows them the whole photo.
-    (removing || gradientTool || patchTool) && !straightCrop(crop) ? NO_CROP : cropping ? { ...NO_CROP, quarter: crop.quarter } : crop,
+    (removing || gradientTool || patchTool || bokehBrush) && !straightCrop(crop) ? NO_CROP : cropping ? { ...NO_CROP, quarter: crop.quarter } : crop,
     removals,
     gradients,
     creative,
   );
   // Remove, Patch and gradients are placed on the photo as it is, so no keystone while they're open.
-  const engineSettings = removing || gradientTool || patchTool ? { ...engineSettingsRaw, keystone: { vertical: 0, horizontal: 0, rotate: 0, scale: 100 } } : engineSettingsRaw;
+  const engineSettings = removing || gradientTool || patchTool || bokehBrush ? { ...engineSettingsRaw, keystone: { vertical: 0, horizontal: 0, rotate: 0, scale: 100 } } : engineSettingsRaw;
   const engineKey = JSON.stringify(engineSettings) + (usesDepthNow && currentPath ? `|depth${depthFound[currentPath] ?? 0}` : "");
   const engineSettingsRef = useRef(engineSettings);
   engineSettingsRef.current = engineSettings;
@@ -1675,6 +1692,15 @@ export default function App() {
       .catch(() => setRemoveModes(null));
   }, []);
   useEffect(refreshRemover, [refreshRemover]);
+  // Switching to Retouch frees GPU (Smarter) Remove's memory for Retouch (Chris, 27 Nov); the
+  // Remove bar's "GPU OFF" then goes, and the next removal in Edit loads the model again.
+  useEffect(() => {
+    if (mode !== "retouch") return;
+    void freeRemoveGpu()
+      .then(() => removalModes())
+      .then(setRemoveModes)
+      .catch(() => undefined);
+  }, [mode]);
   const chooseRemover = useCallback(
     (mode: RemovalMode) => {
       void setRemovalMode(mode)
@@ -1724,6 +1750,11 @@ export default function App() {
   useEffect(() => {
     if (removing || gradientTool || cropping || mode !== "edit") setPatchTool(false);
   }, [removing, gradientTool, cropping, mode]);
+  // The Bokeh brush belongs to Creative's Edit view: anything else taking the photo closes it.
+  useEffect(() => {
+    if (removing || gradientTool || patchTool || cropping || mode !== "edit" || panelMode !== "creative" || libraryView) setBokehBrush(false);
+  }, [removing, gradientTool, patchTool, cropping, mode, panelMode, libraryView]);
+  useEffect(() => setBokehBrush(false), [currentPath]);
   const patchList = useMemo(
     () => removals.flatMap((s, index) => (isPatch(s) ? [{ index, patch: s }] : [])),
     [removals],
@@ -1769,6 +1800,40 @@ export default function App() {
     (adjusting && adjustingGroup === "Keystone") || (held !== null && ["rotate", "vertical", "horizontal", "scale"].includes(held.sliderId));
   const interactingRef = useRef(interacting);
   interactingRef.current = interacting;
+  // The Depth Scope made ready ahead while the Creative panels are on screen (Chris, 29 Nov: it was
+  // slow to load on every photo): the open photo's depth and cloud first, then the next and the
+  // previous photo's, one at a time, at background priority (find_depth runs on the background
+  // pool), never while a slider moves, and only after the photo has been on screen a moment, so
+  // stepping quickly through a folder doesn't start a model run for every photo passed. Each depth
+  // is kept in the folder's cache, so it is found once per photo; at most three clouds are kept.
+  useEffect(() => {
+    if (!creativeShown || !currentPath) return;
+    let cancelled = false;
+    const idle = async () => {
+      while (interactingRef.current && !cancelled) await new Promise((r) => setTimeout(r, 200));
+    };
+    const ready = async (path: string) => {
+      await idle();
+      if (cancelled) return;
+      const found = await findDepth(path).catch(() => false);
+      await idle();
+      if (cancelled || !found) return;
+      await Promise.all([scopeCloud(path).catch(() => null), scopeInfo(path).catch(() => null)]);
+    };
+    const timer = window.setTimeout(async () => {
+      await ready(currentPath);
+      const list = photosRef.current;
+      const i = list.findIndex((p) => p.path === currentPath);
+      for (const n of [list[i + 1], list[i - 1]]) {
+        if (cancelled || !n) continue;
+        await ready(n.path);
+      }
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [creativeShown, currentPath]);
   // Zoomed in on full-resolution detail: the preview is hidden under it, so
   // while a slider moves only the detail renders (it would compete for the CPU).
   const detailActive = useRef(false);
@@ -1998,6 +2063,19 @@ export default function App() {
         : null,
     [lastFolder, loadFolder],
   );
+  // Streaming has just stopped (TabletLink reloaded the window): straight back to the folder and
+  // the photo the device had open, without the home screen's choice.
+  useEffect(() => {
+    let again = false;
+    try {
+      again = sessionStorage.getItem(RESUME_AFTER_STREAM) === "1";
+      sessionStorage.removeItem(RESUME_AFTER_STREAM);
+    } catch {
+      // No storage: the home screen, as on any start.
+    }
+    if (again) resumeSession?.run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!resumePhoto) return;
     if (photosByPath[resumePhoto]) {
@@ -2420,6 +2498,10 @@ export default function App() {
   }, [pickNote]);
   useEffect(() => setPicker(null), [currentPath]);
   const togglePicker = useCallback((kind: PickerKind) => setPicker((p) => (p === kind ? null : kind)), []);
+  // A picker needs the photo's own click layer: the Bokeh brush makes way for it.
+  useEffect(() => {
+    if (picker) setBokehBrush(false);
+  }, [picker]);
   const pickAt = useCallback(
     async (kind: PickerKind, x: number, y: number) => {
       const path = currentPath;
@@ -2624,6 +2706,46 @@ export default function App() {
     },
     [reloadStyles],
   );
+  // Export / Import style: a style file copied out to a folder, or style files brought in (a name
+  // already taken comes in as "(imported)", so nothing is replaced).
+  const exportStyle = useCallback(async (style: AutoStyle, folderChosen: string) => {
+    try {
+      await autoStyleExport(style.path, folderChosen);
+      setNotice(`Style "${style.name}" exported to ${folderChosen}. Bring it in on another computer with Import style preset.`);
+    } catch (e) {
+      setError(`Couldn't export the style: ${e}`);
+    }
+  }, []);
+  const exportAllStyles = useCallback(
+    async (folderChosen: string) => {
+      let n = 0;
+      const failed: string[] = [];
+      for (const style of autoStyles) {
+        try {
+          await autoStyleExport(style.path, folderChosen);
+          n += 1;
+        } catch {
+          failed.push(style.name);
+        }
+      }
+      if (n > 0) setNotice(`${n} style${n === 1 ? "" : "s"} exported to ${folderChosen}. Bring them in on another computer with Import style preset.`);
+      if (failed.length > 0) setError(`Couldn't export: ${failed.join(", ")}.`);
+    },
+    [autoStyles],
+  );
+  const importStyles = useCallback(
+    async (files: string[]) => {
+      try {
+        const [added, failed] = await autoStyleImport(files);
+        if (added.length > 0) setNotice(`Imported ${added.length} style${added.length === 1 ? "" : "s"}: ${added.map((s) => s.name).join(", ")}.`);
+        if (failed.length > 0) setError(`Not a RapidOne style: ${failed.join(", ")}.`);
+        reloadStyles();
+      } catch (e) {
+        setError(`Couldn't import the styles: ${e}`);
+      }
+    },
+    [reloadStyles],
+  );
   // Denoise all: the Noise slider on every photo shot at `minIso` or above (one undo step each);
   // photos below it, or with no ISO in their file, keep theirs.
   const [denoiseProgress, setDenoiseProgress] = useState<string | null>(null);
@@ -2633,7 +2755,19 @@ export default function App() {
   // on screen first; then their pictures are brought up to date as a style's are.
   const [subjectProgress, setSubjectProgress] = useState<string | null>(null);
   const [subjectFraction, setSubjectFraction] = useState<number | null>(null);
+  // Its × (Chris, 27 Nov: clicked by accident, no way out): the run stops after the photo being
+  // looked at now (one model call, a few seconds, can't be cut short; its result is just cached),
+  // and every photo loses the mask it added and that undo step, as if it had never run.
+  const subjectCancelRef = useRef(false);
+  const cancelSubjectAll = useCallback(() => {
+    if (!subjectCancelRef.current) {
+      subjectCancelRef.current = true;
+      setSubjectProgress("Stopping…");
+      setSubjectFraction(null);
+    }
+  }, []);
   const applySubjectAll = useCallback(async () => {
+    subjectCancelRef.current = false;
     const here = Math.max(0, photos.findIndex((p) => p.path === currentPath));
     const all = photos.map((p, i) => ({ p: p.path, d: Math.abs(i - here) })).sort((a, b) => a.d - b.d).map((x) => x.p);
     if (all.length === 0) return;
@@ -2641,10 +2775,20 @@ export default function App() {
     await loadEditsRef.current(all);
     const st = editState.current;
     const adding = all.filter((p) => mainSubjectIndex(st.gradientsByPath[p] ?? []) < 0);
+    // What was added to each photo, and its undo step, so a cancel can take back just those.
+    const addedMask = new Map<string, Gradient>();
+    const addedStep = new Map<string, Snapshot | undefined>();
+    // Their sparkle (picture up to date) as it was, to give back to those a cancel puts back.
+    const wasReady = ready;
     if (adding.length) {
-      for (const p of [...adding].reverse()) record(p, null);
+      for (const p of [...adding].reverse()) {
+        record(p, null);
+        const past = histories.current[p]?.past ?? [];
+        addedStep.set(p, past[past.length - 1]);
+      }
+      for (const p of adding) addedMask.set(p, newGradient("subject", { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }));
       const added: Record<string, Gradient[]> = Object.fromEntries(
-        adding.map((p) => [p, [...(st.gradientsByPath[p] ?? []), newGradient("subject", { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 })]]),
+        adding.map((p) => [p, [...(st.gradientsByPath[p] ?? []), addedMask.get(p)!]]),
       );
       setGradientsByPath((prev) => ({ ...prev, ...added }));
       editState.current = { ...st, gradientsByPath: { ...st.gradientsByPath, ...added } };
@@ -2656,13 +2800,54 @@ export default function App() {
     setSubjectFraction(0);
     for (const p of all) {
       // A slider moved meanwhile goes first.
-      while (interactingRef.current) await new Promise((r) => setTimeout(r, 150));
+      while (interactingRef.current && !subjectCancelRef.current) await new Promise((r) => setTimeout(r, 150));
+      if (subjectCancelRef.current) break;
       if (!(await findSubject(p).catch(() => false))) missed++;
       // Its picture brought up to date as soon as its subject is known (the photo on screen renders itself).
       if (p !== currentPath && adding.includes(p)) prepareFull([p]);
       done++;
+      if (subjectCancelRef.current) break;
       setSubjectProgress(`Finding people ${done}/${all.length}`);
       setSubjectFraction(done / all.length);
+    }
+    if (subjectCancelRef.current) {
+      subjectCancelRef.current = false;
+      // Every photo it added a mask to goes back as it was (Chris, 27 Nov: "undo everything"),
+      // reached or not: the added mask comes off (only that one, in case anything else was
+      // changed meanwhile), and its undo step goes if nothing was done to the photo since.
+      const reached = new Set(all.slice(0, done));
+      const back = adding;
+      if (back.length) {
+        const now = editState.current.gradientsByPath;
+        const restored: Record<string, Gradient[] | undefined> = {};
+        for (const p of back) {
+          const mask = addedMask.get(p);
+          const list = (now[p] ?? []).filter((g) => g !== mask);
+          restored[p] = list.length ? list : st.gradientsByPath[p];
+          const h = histories.current[p];
+          if (h && h.past.length && h.past[h.past.length - 1] === addedStep.get(p)) {
+            h.past.pop();
+            h.lastKey = null;
+          }
+        }
+        setGradientsByPath((prev) => {
+          let out = prev;
+          for (const p of back) out = withEntry(out, p, restored[p]);
+          return out;
+        });
+        let cur = editState.current.gradientsByPath;
+        for (const p of back) cur = withEntry(cur, p, restored[p]);
+        editState.current = { ...editState.current, gradientsByPath: cur };
+        // Not reached: their picture was never redone, so their sparkle is as it was. Reached: their
+        // picture was redone with the mask, so it's redone again without (the one on screen redoes itself).
+        markReady(back.filter((p) => !reached.has(p) && wasReady.has(p)), true);
+        const again = back.filter((p) => reached.has(p) && p !== currentPath);
+        if (again.length) prepareFull(again);
+      }
+      setSubjectProgress(null);
+      setSubjectFraction(null);
+      setNotice("Stopped finding people. The photos are back as they were before.");
+      return;
     }
     setSubjectProgress(null);
     setSubjectFraction(null);
@@ -2672,7 +2857,7 @@ export default function App() {
         (missed ? `; nobody found in ${missed}` : "") +
         ". People Mask Exposure and Contrast are in the main panel (Shift+P).",
     );
-  }, [photos, currentPath, record, markReady, prepareFull]);
+  }, [photos, currentPath, record, markReady, prepareFull, ready]);
   const applyDenoiseAll = useCallback(
     async (minIso: number, amount: number) => {
       // The photo on screen first, then outward from it, so what you're looking at changes first.
@@ -2866,8 +3051,9 @@ export default function App() {
         setLook(paths, { from: "preset", name: preset.name });
         // Their full pictures (loupe and thumbnail at once) follow in the background, as a style's do.
         if (scope === "all") prepareFull(paths.filter((p) => p !== currentPath));
-        const what = scope === "all" ? `Preset (all ${paths.length} photos)` : "Preset";
-        setNotice(describeApplied(preset.settings, what, adobeAvailable));
+        // No "Preset applied" banner on every click (user, 28 Nov): only its warnings, if any.
+        const warning = presetWarnings(preset.settings, adobeAvailable);
+        if (warning) setNotice(warning);
       });
     },
     [photos, currentPath, applyLightroomTo, adobeAvailable, record, markReady, setLook, prepareFull],
@@ -2962,7 +3148,7 @@ export default function App() {
       if (existing) return existing;
       lightroomChecked.current.add(path);
       const load = (async () => {
-        const own = parseSidecar(await readSidecar(path).catch(() => null));
+        const own = parseSidecar(await readSidecar(path).catch(() => null), path);
         // An empty edit of RapidOne's (written on first opening), or one taken from an earlier .xmp, gives
         // way to a Lightroom / Aftershoot .xmp written since: the backend says so by handing it over
         // (sidecar::lightroom_applies).
@@ -3060,6 +3246,9 @@ export default function App() {
         ...Object.keys(creativeByPath),
         ...sidecarWritten.current.keys(),
       ]);
+      // RapidOne Streaming: while a device edits, this window saves nothing of its own (it follows
+      // the device's saves below), so the two never write over each other.
+      if (streamState.connected) return;
       for (const path of paths) {
         const edit = editFromSnapshot(snapshotOf(path));
         const photo = photosByPath[path];
@@ -3085,6 +3274,19 @@ export default function App() {
       }, 400);
     }
   }, [edits, curvesByPath, gradeByPath, mixerByPath, profileByPath, cropByPath, removalsByPath, gradientsByPath, creativeByPath, photosByPath, snapshotOf, sidecarTick, looks]);
+
+  // RapidOne Streaming, the computer's side (Chris, 27 Nov): while a device is connected this
+  // window stays as it is behind its cover, doing no work of its own, and saves nothing (the
+  // sidecar writer above). It only notes the photo the device has open; when streaming stops
+  // the window reloads and opens that photo, reading every edit as the device saved it.
+  useEffect(() => {
+    if (isStreaming) return;
+    let un: (() => void) | undefined;
+    void listen<string>("stream-photo", (e) => {
+      if (streamState.connected) streamState.devicePhoto = e.payload;
+    }).then((u) => (un = u));
+    return () => un?.();
+  }, []);
 
   const toggleNames = useCallback(() => {
     setShowNames((prev) => {
@@ -3464,13 +3666,16 @@ export default function App() {
   const live = useRef({ photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0, creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight });
   live.current = { photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0, creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight };
 
+  // The next / previous photo (←/→, and a swipe on a touch screen: Viewer's onSwipe).
+  const goToPhoto = useCallback((delta: number) => {
+    const { photos, currentIndex } = live.current;
+    if (photos.length === 0) return;
+    const next = Math.min(photos.length - 1, Math.max(0, currentIndex + delta));
+    setCurrentPath(photos[next].path);
+  }, []);
+
   useEffect(() => {
-    function goTo(delta: number) {
-      const { photos, currentIndex } = live.current;
-      if (photos.length === 0) return;
-      const next = Math.min(photos.length - 1, Math.max(0, currentIndex + delta));
-      setCurrentPath(photos[next].path);
-    }
+    const goTo = goToPhoto;
 
     // A letter pressed and released without adjusting anything is a tap (in
     // Grade: H held with the arrows = Hue, H tapped = Highlights).
@@ -4169,8 +4374,11 @@ export default function App() {
               onApply={(s, scope) => void applyAutoStyle(s, scope)}
               onTrain={(name, folders) => void trainStyle(name, folders)}
               onIncrease={(s, folders) => void trainStyle(s.name, folders, s)}
+              onImport={(files) => void importStyles(files)}
+              onExport={(s, folderChosen) => void exportStyle(s, folderChosen)}
+              onExportAll={(folderChosen) => void exportAllStyles(folderChosen)}
             />
-            <SubjectAllButton disabled={!folder || photos.length === 0} progress={subjectProgress} fraction={subjectFraction} onApply={() => void applySubjectAll()} />
+            <SubjectAllButton disabled={!folder || photos.length === 0} progress={subjectProgress} fraction={subjectFraction} count={photos.length} onApply={() => void applySubjectAll()} onCancel={cancelSubjectAll} />
             <DenoiseMenu disabled={!folder || photos.length === 0} progress={denoiseProgress} onApply={(iso, amount) => void applyDenoiseAll(iso, amount)} />
             <CopyPasteMenu
               disabled={!currentPhoto || home}
@@ -4303,6 +4511,7 @@ export default function App() {
           )}
           <Viewer
             photo={currentPhoto}
+            onSwipe={goToPhoto}
             grid={keystoneGrid}
             preview={preview}
             cameraPreview={cameraPreview}
@@ -4350,12 +4559,40 @@ export default function App() {
             onCrop={setCrop}
             onCropAspect={setCropAspect}
             onCropDone={() => setCropping(false)}
-            removing={removing || gradientTool || patchTool}
-            overlayZooms={gradientTool || patchTool}
+            removing={removing || gradientTool || patchTool || bokehBrush}
+            overlayZooms={gradientTool || patchTool || bokehBrush}
             onDetailActive={onDetailActive}
-            detailKey={`${currentPath}\u0001${engineKey}`}
+            detailKey={`${currentPath}\u0001${engineKey}\u0001${creativeFull}`}
             onDetail={(rect, w, h, interactive) => (currentPath ? renderDetail(currentPath, engineSettingsRef.current, rect, w, h, interactive) : Promise.reject())}
-            removeOverlay={(img) => patchTool ? (
+            removeOverlay={(img) => bokehBrush ? (
+              <BokehBrushOverlay
+                image={img}
+                keepStrokes={creative.bokeh.keepStrokes}
+                blurStrokes={creative.bokeh.blurStrokes}
+                onStroke={(m, stroke) => {
+                  const b = creative.bokeh;
+                  // Erase takes paint out of both (each list's own erase strokes, in order).
+                  setBokeh(
+                    m === "keep"
+                      ? { keepStrokes: [...b.keepStrokes, stroke] }
+                      : m === "blur"
+                        ? { blurStrokes: [...b.blurStrokes, stroke] }
+                        : { keepStrokes: b.keepStrokes.length ? [...b.keepStrokes, stroke] : [], blurStrokes: b.blurStrokes.length ? [...b.blurStrokes, stroke] : [] },
+                    null,
+                  );
+                }}
+                onClear={() => setBokeh({ keepStrokes: [], blurStrokes: [] }, null)}
+                onFeather={(feather) => {
+                  // Feather softens what's painted already, live (Chris, 29 Nov); one undo step per drag.
+                  const b = creative.bokeh;
+                  const soften = (list: typeof b.keepStrokes) => list.map((st) => (st.erase ? st : { ...st, feather }));
+                  if (b.keepStrokes.length || b.blurStrokes.length) setBokeh({ keepStrokes: soften(b.keepStrokes), blurStrokes: soften(b.blurStrokes) }, "creative:bokehBrushFeather");
+                }}
+                blurDepth={creative.bokeh.blurDepth ?? 0}
+                onBlurDepth={(blurDepth) => setBokeh({ blurDepth }, "creative:bokehBlurDepth")}
+                onDone={() => setBokehBrush(false)}
+              />
+            ) : patchTool ? (
               <PatchOverlay
                 image={img}
                 patches={patchList}
@@ -4468,6 +4705,7 @@ export default function App() {
             <BottomPanel
               mode={maskMode ? "raw" : panelMode}
               onMode={changePanelMode}
+              tabletLink={<TabletLink folder={folder} path={currentPath} settings={engineSettings} settingsKey={engineKey} />}
               creativePanels={
                 <CreativePanels
                   path={creativeShown ? currentPath : null}
@@ -4495,6 +4733,11 @@ export default function App() {
                   onShowDepth={() => setCreativeShowDepth((v) => !v)}
                   pickFocus={picker === "focus"}
                   onPickFocus={() => togglePicker("focus")}
+                  bokehBrush={bokehBrush}
+                  onBokehBrush={() => {
+                    setPicker(null);
+                    setBokehBrush((v) => !v);
+                  }}
                   pickMistStart={picker === "mistStart"}
                   onPickMistStart={() => togglePicker("mistStart")}
                   pickSun={picker === "sun"}

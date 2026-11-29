@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RapidOne Streaming</title>
+<style>
+  :root { color-scheme: dark; --accent: #3ee6ff; }
+  html, body { margin: 0; height: 100%; background: #080808; color: #e8e8e8; font-family: "Exo 2", system-ui, sans-serif; }
+  main { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; box-sizing: border-box; text-align: center; }
+  h1 { margin: 0; font-weight: 600; font-size: 1.4rem; }
+  p { margin: 0; max-width: 28rem; color: #aaa; line-height: 1.45; }
+  input { font: inherit; font-size: 2rem; letter-spacing: 0.3em; text-align: center; width: 9.5em; padding: 10px 12px; background: #111; color: #fff; border: 1px solid rgba(62, 230, 255, 0.5); border-radius: 6px; }
+  input:focus { outline: 2px solid var(--accent); }
+  button { font: inherit; font-size: 1.1rem; padding: 12px 32px; background: #0e2a33; color: var(--accent); border: 1px solid var(--accent); border-radius: 6px; }
+  button:active { background: #1a4552; }
+  #msg { min-height: 1.4em; color: rgb(255, 122, 26); }
+</style>
+</head>
+<body>
+<main>
+  <h1>RapidOne Streaming</h1>
+  <p>Type the 6-digit code shown on the computer, under the QR code.</p>
+  <form id="f">
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000 000" aria-label="Code" autofocus>
+  </form>
+  <button form="f" type="submit">Connect</button>
+  <div id="msg" role="status"></div>
+</main>
+<script>
+  const f = document.getElementById("f");
+  const msg = document.getElementById("msg");
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = document.getElementById("code").value.replace(/\D/g, "");
+    try {
+      const r = await fetch("/pair", { method: "POST", body: code });
+      if (r.ok) return location.replace("/");
+      const j = await r.json().catch(() => ({}));
+      msg.textContent = j.left > 0 ? `That code isn't right (${j.left} tries left).` : "Too many wrong codes. Start the tablet link again on the computer.";
+    } catch {
+      msg.textContent = "Can't reach the computer. Check it's on the same Wi-Fi.";
+    }
+  });
+</script>
+</body>
+</html>

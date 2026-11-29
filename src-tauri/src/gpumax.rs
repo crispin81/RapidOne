@@ -459,8 +459,15 @@ pub fn composite_changed(picture: &RgbImage, filled: &RgbImage, hole: &[bool], p
         if bottom { d = d.min(hu as f32 - 1.0 - y); }
         *v *= (d / fade).clamp(0.0, 1.0);
     }
+    // 0 on a protected person, rising to full over a few pixels outside them, so the patch meets a
+    // person's edge (hair) softly instead of in a hard cut (28 Nov, P1347640).
     if let Some(p) = protect {
-        m.iter_mut().zip(p).for_each(|(v, &p)| if p { *v = 0.0 });
+        let r = (long / 400).max(2);
+        let pf: Vec<f32> = p.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
+        let near = blur(&pf, r);
+        m.iter_mut().zip(p).zip(&near).for_each(|((v, &p), &n)| {
+            *v = if p { 0.0 } else { *v * (1.0 - 2.0 * n).clamp(0.0, 1.0) };
+        });
     }
     image::RgbaImage::from_fn(w, h, |x, y| {
         let i = y as usize * wu + x as usize;

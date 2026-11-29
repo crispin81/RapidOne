@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, RotateCcw } from "lucide-react";
-import { depthAt as depthAtPoint, sceneInfo, type SceneInfo } from "../api";
-import { scopeCloud } from "../scope/cache";
+import { Box, Loader2, RotateCcw } from "lucide-react";
+import { depthAt as depthAtPoint, type SceneInfo } from "../api";
+import { scopeCloud, scopeInfo } from "../scope/cache";
 import { type ScopeCloud, pointAt, uvAt } from "../scope/cloud";
 import { ScopeRenderer, type ScopeFrame, viewFovY } from "../scope/renderer";
 import {
@@ -357,7 +357,7 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
     setProblem(null);
     photoPoint.current = null;
     hoverPoint.current = null;
-    sceneInfo(path)
+    scopeInfo(path)
       .then((i) => {
         if (!alive) return;
         if (!i) {
@@ -950,6 +950,11 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
           {metresText(farZ)}
         </div>
         {problem && <div className="depthscope__note">{problem}</div>}
+        {!problem && (!cloud || !info) && (
+          <div className="scope-loading" role="status">
+            <Loader2 size={13} className="spin" /> Loading…
+          </div>
+        )}
       </div>
       <div className="depthscope__readout">
         <span title="The depth mask's band">
@@ -1020,6 +1025,11 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
           {metresText(farZ)}
         </div>
         {problem && <div className="depthscope__note">{problem}</div>}
+        {!problem && (!cloud || !info) && (
+          <div className="scope-loading" role="status">
+            <Loader2 size={13} className="spin" /> Loading…
+          </div>
+        )}
       </div>
       <div className="depthscope__readout">
         <span title="The depth mask's band">

@@ -94,13 +94,19 @@ export function applyLightroom(state: PhotoEditState, lr: LightroomSettings, ado
 
 /** A one-line summary for the notice banner. */
 export function describeApplied(lr: LightroomSettings, what: string, adobeAvailable: boolean): string {
-  const parts = [`${what}${lr.name ? ` "${lr.name}"` : ""} applied.`];
+  const warning = presetWarnings(lr, adobeAvailable);
+  return `${what}${lr.name ? ` "${lr.name}"` : ""} applied.` + (warning ? ` ${warning}` : "");
+}
+
+/** Only the parts worth a banner: a missing profile and settings RapidOne can't do yet (null when none). */
+export function presetWarnings(lr: LightroomSettings, adobeAvailable: boolean): string | null {
+  const parts: string[] = [];
   if (lr.profile && !adobeAvailable && profileOrFallback(lr.profile, false) !== lr.profile) {
     const label = (id: ProfileId) => PROFILES.find((p) => p.id === id)?.label ?? id.replace(/^user:/, "");
     parts.push(`${label(lr.profile)} isn't in your profiles, so ${label(profileOrFallback(lr.profile, false))} is used (Profile menu → Add your own profile…).`);
   }
   if (lr.skipped.length > 0) parts.push(`Not in RapidOne yet: ${lr.skipped.join(", ")}.`);
-  return parts.join(" ");
+  return parts.length > 0 ? parts.join(" ") : null;
 }
 
 // ---- RapidOne's own presets ------------------------------------------------

@@ -1,4 +1,4 @@
-import type { Adjustments } from "./adjustments";
+import { isRendered, type Adjustments } from "./adjustments";
 import type { ProfileId, Spot } from "./api";
 import type { Curves } from "./curves";
 import type { Grade } from "./grade";
@@ -21,6 +21,10 @@ import type { Creative } from "./creative";
 
 export const SIDECAR_FORMAT = "rapidone-sidecar";
 export const SIDECAR_VERSION = 1;
+/** Which starting values a slider left out of the edit means (the file's `defaults`): 2 from 29 Nov 2026,
+ *  Sharpen 40 on a RAW (`RAW_SHARPEN`); a file without it was saved when every RAW started at Sharpen 0.
+ *  A field of its own, not a new `version`, so older RapidOne still reads these files. */
+export const SIDECAR_DEFAULTS = 2;
 
 export interface SidecarEdit {
   /** Changed sliders only, by id, in Lightroom's numbers. */
@@ -49,6 +53,8 @@ export interface PhotoLook {
 export interface SidecarFile {
   format: typeof SIDECAR_FORMAT;
   version: number;
+  /** Which starting values the sliders left out mean (`SIDECAR_DEFAULTS`); absent in an older file. */
+  defaults?: number;
   /** Where the edit first came from: the photo's Lightroom XMP, or made here. */
   origin: "lightroom-xmp" | "rapidone";
   /** When it was last written (ISO 8601). */
@@ -91,11 +97,10 @@ export function snapshotFromEdit(e: SidecarEdit): Snapshot {
 
 /** The sidecar file's text. */
 export function sidecarText(file: Omit<SidecarFile, "format" | "version" | "updated">): string {
-  const full: SidecarFile = { format: SIDECAR_FORMAT, version: SIDECAR_VERSION, updated: new Date().toISOString(), ...file };
+  const full: SidecarFile = { format: SIDECAR_FORMAT, version: SIDECAR_VERSION, defaults: SIDECAR_DEFAULTS, updated: new Date().toISOString(), ...file };
   return JSON.stringify(full, null, 2) + "\n";
 }
 
-/** Reads a sidecar's text; null if it isn't one we understand. */
 /** A mask's adjustments (gradients.ts `Gradient`): one with all of them at 0, or hidden, changes nothing. */
 const MASK_ADJUSTMENTS = ["exposure", "temperature", "tint", "contrast", "highlights", "shadows", "whites", "blacks", "texture", "clarity", "dehaze", "saturation"];
 
@@ -114,12 +119,18 @@ export function editHasContent(edit: SidecarFile["edit"]): boolean {
   });
 }
 
-export function parseSidecar(text: string | null): SidecarFile | null {
+/** Reads a sidecar's text; null if it isn't one we understand. `path`: the photo, so an edit saved
+ *  before RAWs started at Sharpen 40 keeps the 0 it was made with (`SIDECAR_DEFAULTS`). An empty
+ *  edit (a photo only opened, or reset) takes today's starting values. */
+export function parseSidecar(text: string | null, path?: string): SidecarFile | null {
   if (!text) return null;
   try {
     const f = JSON.parse(text) as SidecarFile;
     if (f.format !== SIDECAR_FORMAT || typeof f.version !== "number" || f.version > SIDECAR_VERSION || !f.edit) return null;
-    return { ...f, edit: { ...f.edit, sliders: f.edit.sliders ?? {} } };
+    const sliders: Partial<Adjustments> = { ...(f.edit.sliders ?? {}) };
+    const edit = { ...f.edit, sliders };
+    if ((f.defaults ?? 1) < 2 && path !== undefined && !isRendered(path) && sliders.sharpen === undefined && editHasContent(edit)) sliders.sharpen = 0;
+    return { ...f, edit };
   } catch {
     return null;
   }

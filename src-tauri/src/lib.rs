@@ -60,6 +60,7 @@ pub mod preset;
 pub mod presets;
 pub mod preview;
 pub mod quit;
+mod remote;
 pub mod sidecar;
 pub mod subject;
 pub mod transform;
@@ -79,6 +80,7 @@ pub fn run() {
         .plugin(tauri_plugin_rapidculling::init_rapidone())
         .plugin(tauri_plugin_rapidretouch::Builder::new().data_subdir("rapidretouch").build())
         .manage(commands::SceneCache::default())
+        .manage(remote::RemoteServer::default())
         .manage(zoom::FullScene::default())
         .manage(zoom::MeasuredCache::default())
         .setup(|app| {
@@ -163,6 +165,8 @@ pub fn run() {
             export::export_photo,
             export::export_workers,
             commands::auto_style_list,
+            commands::auto_style_export,
+            commands::auto_style_import,
             commands::auto_style_photo,
             commands::core_count,
             commands::shot_details,
@@ -175,6 +179,7 @@ pub fn run() {
             commands::prepare_find,
             commands::removal_hold,
             commands::removal_modes,
+            commands::free_remove_gpu,
             commands::render_status,
             commands::set_render_mode,
             commands::set_removal_mode,
@@ -212,6 +217,11 @@ pub fn run() {
             commands::set_pick,
             commands::set_rating_and_pick,
             quit::close_app,
+            remote::remote_start,
+            remote::remote_stop,
+            remote::remote_status,
+            remote::remote_set_photo,
+            remote::remote_reply,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

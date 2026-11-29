@@ -510,11 +510,19 @@ fn rpd_look(raw: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
     for k in RPD_PER_PHOTO {
         edit.remove(k);
     }
-    if let Some(sliders) = edit.get_mut("sliders").and_then(|s| s.as_object_mut()) {
+    // Its Sharpen as the photo had it: one left out is the starting value, 40 on a RAW since 29 Nov 2026
+    // (the file's "defaults" 2, `SIDECAR_DEFAULTS` in sidecar.ts), 0 in an edit saved before then.
+    let start = if v.get("defaults").and_then(serde_json::Value::as_u64).unwrap_or(1) >= 2 { RAW_SHARPEN } else { 0.0 };
+    let sliders = edit.entry("sliders").or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if let Some(sliders) = sliders.as_object_mut() {
         sliders.retain(|k, _| !RPD_PER_PHOTO_SLIDERS.contains(&k.as_str()));
+        sliders.entry("sharpen").or_insert(start.into());
     }
     Some(edit)
 }
+
+/// Sharpen on a RAW without one of its own (`RAW_SHARPEN` in adjustments.ts).
+const RAW_SHARPEN: f64 = 40.0;
 
 /// Removes every crs:HasCrop / crs:Crop* attribute.
 fn strip_crop(xmp: &str) -> String {

@@ -8,7 +8,7 @@
 //! 600 MB). The sRGB profile is built here too (ICC v2, the published sRGB primaries and curve),
 //! so no profile file is bundled.
 //!
-//! The Retouch hand-off (`handoff.rs`) is a cache, not an export, and stays compressed.
+//! The Retouch hand-off (`handoff.rs`) is a cache, not an export, written with the `tiff` crate.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};

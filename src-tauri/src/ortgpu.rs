@@ -89,8 +89,25 @@ fn fastest_of(
     warm_limit: f32,
     run: impl Fn(&Mutex<ort::session::Session>) -> bool,
 ) -> Option<(ort::session::Session, usize)> {
+    // The device found fastest last time for this model (Windows tries four; probing each with five
+    // runs took 14.9 s for MoGe-2 ViT-B on the PC, against 0.7 s to load it on the one chosen, 29 Nov):
+    // used straight away when it still builds and passes its first two runs in time, else probed again.
+    let remembered = (devices.len() > 1).then(|| remembered_device(path)).flatten().filter(|d| devices.contains(d));
+    if let Some(device) = remembered {
+        if let Some(s) = build(env, path, Some(device as i32)) {
+            let s = Mutex::new(s);
+            if run(&s) {
+                let warm = std::time::Instant::now();
+                if run(&s) && warm.elapsed().as_secs_f32() <= warm_limit {
+                    if let Ok(s) = s.into_inner() {
+                        return Some((s, device));
+                    }
+                }
+            }
+        }
+    }
     let mut best: Option<(f32, ort::session::Session, usize)> = None;
-    for device in devices {
+    for device in devices.clone() {
         let Some(s) = build(env, path, Some(device as i32)) else { continue };
         let s = Mutex::new(s);
         // A first run that isn't timed: it can include compiling the model for the
@@ -112,7 +129,43 @@ fn fastest_of(
             best = Some((secs, s.into_inner().ok()?, device));
         }
     }
+    if devices.len() > 1 {
+        if let Some((_, _, device)) = &best {
+            remember_device(path, *device);
+        }
+    }
     best.map(|(_, s, device)| (s, device))
+}
+
+/// Where the chosen device for a model is kept: the app's own models folder (writable), else the
+/// system temp folder. One small text file per model: the device and the model file's size, so a
+/// replaced model is probed again.
+#[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+fn device_note(path: &std::path::Path) -> Option<(std::path::PathBuf, u64)> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let size = std::fs::metadata(path).ok()?.len();
+    let dir = crate::mask::app_models_dir().unwrap_or_else(std::env::temp_dir);
+    Some((dir.join(format!(".device-{name}.txt")), size))
+}
+
+#[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+fn remembered_device(path: &std::path::Path) -> Option<usize> {
+    let (note, size) = device_note(path)?;
+    let text = std::fs::read_to_string(note).ok()?;
+    let mut parts = text.split_whitespace();
+    let device: usize = parts.next()?.parse().ok()?;
+    let saved: u64 = parts.next()?.parse().ok()?;
+    (saved == size).then_some(device)
+}
+
+#[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+fn remember_device(path: &std::path::Path, device: usize) {
+    if let Some((note, size)) = device_note(path) {
+        if let Some(dir) = note.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(note, format!("{device} {size}\n"));
+    }
 }
 
 /// The graphics card an ONNX Runtime session runs on, as its name (for a test or a note): the

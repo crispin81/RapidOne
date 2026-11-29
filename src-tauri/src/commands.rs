@@ -599,7 +599,7 @@ fn render_image_depth(scene: &crate::develop::Scene, settings: &crate::pipeline:
     let with_subject;
     let settings = if settings.subject_mask.is_none()
         && (settings.gradients.iter().any(crate::gradient::needs_subject)
-            || (settings.creative.bokeh.enabled && settings.creative.bokeh.focus_auto)
+            || (settings.creative.bokeh.enabled && (settings.creative.bokeh.focus_auto || settings.creative.bokeh.protect_subject > 0.0))
             || (settings.creative.mist.enabled && settings.creative.mist.protect_subject > 0.0))
     {
         let mut s = settings.clone();
@@ -805,6 +805,132 @@ pub fn lens_search(query: String) -> Vec<(u32, String)> {
 
 /// The last Creative result (key, picture): one photo at a time, so a few tens of MB at most.
 static CREATIVE_CACHE: std::sync::Mutex<Option<(u64, Arc<crate::pipeline::SceneImage>)>> = std::sync::Mutex::new(None);
+/// The same for the last zoomed-in part (its own slot: the whole-photo preview and the part are
+/// rendered in turn as a slider moves, and one slot had each throw the other's out). Zoomed in
+/// with Bokeh on, every slider step ran Bokeh on the part again (29 Nov, "laggy").
+static CREATIVE_PART_CACHE: std::sync::Mutex<Option<(u64, Arc<crate::pipeline::SceneImage>)>> = std::sync::Mutex::new(None);
+
+/// The whole photo's Creative change at full size (what Relight, Mist and Bokeh add to each pixel
+/// of the scene light), kept so a zoomed-in view at any zoom or pan crops it instead of running
+/// them on its part again (Chris, 29 Nov: Bokeh re-run at every zoom step was too slow). Made in
+/// the background once the settings settle (`render_detail`); one photo at a time.
+pub struct FullCreative {
+    pub key: u64,
+    pub w: usize,
+    pub h: usize,
+    /// The whole photo's scene light after the Creative tools, at full size.
+    pub light: Vec<[f32; 3]>,
+}
+
+impl std::fmt::Debug for FullCreative {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FullCreative({} x {})", self.w, self.h)
+    }
+}
+
+static FULL_CREATIVE: std::sync::Mutex<Option<Arc<FullCreative>>> = std::sync::Mutex::new(None);
+/// The key being made now (0: none), so one is made at a time and not twice.
+static FULL_CREATIVE_BUSY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the full-size Creative change depends on: the photo, everything before the Creative tools
+/// (noise, lens, defringe, patches and removals, lens vignetting), their own settings and inputs.
+/// `s` is a part's or the whole photo's prepared settings (`zoom::prepare_area`, where the patches
+/// are done, so `removals` are the user's own list).
+pub fn full_creative_key(full: &crate::develop::Scene, s: &crate::pipeline::RenderSettings, removals: &[crate::removal::Spot]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (full.image.px.as_ptr() as usize, full.image.width, full.image.height).hash(&mut h);
+    serde_json::to_string(&s.creative).unwrap_or_default().hash(&mut h);
+    format!("{removals:?}").hash(&mut h);
+    format!("{:?}", crate::defringe::Defringe::from_settings(s)).hash(&mut h);
+    [s.exposure, s.tools.noise, s.tools.colour_noise, s.lens_correct, s.lens_id as f32, s.lens_vignette].map(f32::to_bits).hash(&mut h);
+    s.mist_ambient.map(f32::to_bits).hash(&mut h);
+    s.depth_map.as_ref().map(|d| Arc::as_ptr(d) as usize).hash(&mut h);
+    s.subject_mask.as_ref().map(|m| Arc::as_ptr(m) as usize).hash(&mut h);
+    h.finish()
+}
+
+/// The full-size Creative change for `key`, if it's been made.
+pub fn full_creative_for(key: u64) -> Option<Arc<FullCreative>> {
+    FULL_CREATIVE.lock().unwrap().as_ref().filter(|f| f.key == key).cloned()
+}
+
+/// Makes the full-size Creative change for the whole photo `part` (`zoom::prepare_area` at full
+/// size) with its settings `s`, and keeps it under `key` (claimed first, `claim_full_creative`;
+/// released here). False: no Creative tool changed anything.
+/// Whether to make the full-size change for `key` now: not made yet, and nothing being made (one at
+/// a time; a newer key waits for the next view, which asks again). Then `make_full_creative` must follow.
+pub fn claim_full_creative(key: u64) -> bool {
+    full_creative_for(key).is_none() && FULL_CREATIVE_BUSY.compare_exchange(0, key, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok()
+}
+
+/// Gives up a claim without making anything.
+pub fn release_full_creative(key: u64) {
+    let _ = FULL_CREATIVE_BUSY.compare_exchange(key, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn make_full_creative(part: &crate::develop::Scene, s: &crate::pipeline::RenderSettings, key: u64) -> bool {
+    let made = with_pre_creative(part, s, |image| {
+        let out = creative_chain(part, s, image)?;
+        Some(FullCreative { key, w: out.width, h: out.height, light: out.px })
+    });
+    let ok = made.is_some();
+    if let Some(f) = made {
+        *FULL_CREATIVE.lock().unwrap() = Some(Arc::new(f));
+    }
+    release_full_creative(key);
+    ok
+}
+
+/// A part's scene light after the Creative tools, taken from the whole photo's full-size result:
+/// per part pixel, the full-size pixels it covers averaged (a part smaller than full size), or the
+/// full-size picture sampled between its pixels (larger). The full-size result itself, not a change
+/// added to the part's own light: the part's light is made at its own scale (a lens-corrected part
+/// is sampled, not averaged; noise and defringe run at its size), and a change made at full size
+/// added to it left every sharp glint under the blur as a pressed-in ring (Chris, 29 Nov).
+fn with_full_creative(image: &crate::pipeline::SceneImage, frame: &crate::pipeline::Frame, fc: &FullCreative) -> crate::pipeline::SceneImage {
+    use rayon::prelude::*;
+    let w = image.width;
+    let sx = fc.w as f32 / frame.full_w.max(1.0);
+    let sy = fc.h as f32 / frame.full_h.max(1.0);
+    let px = (0..image.px.len())
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            // The part pixel's footprint on the full-size picture.
+            let (fx0, fy0) = ((frame.x0 + x) * sx, (frame.y0 + y) * sy);
+            let (fx1, fy1) = ((frame.x0 + x + 1.0) * sx, (frame.y0 + y + 1.0) * sy);
+            if fx1 - fx0 <= 1.0 && fy1 - fy0 <= 1.0 {
+                // Each full-size pixel spans one or more part pixels: bilinear, between pixel centres.
+                let (cx, cy) = (((fx0 + fx1) * 0.5 - 0.5).clamp(0.0, (fc.w - 1) as f32), ((fy0 + fy1) * 0.5 - 0.5).clamp(0.0, (fc.h - 1) as f32));
+                let (x0, y0) = (cx.floor() as usize, cy.floor() as usize);
+                let (x1, y1) = ((x0 + 1).min(fc.w - 1), (y0 + 1).min(fc.h - 1));
+                let (tx, ty) = (cx - x0 as f32, cy - y0 as f32);
+                let p = |xx: usize, yy: usize| fc.light[yy * fc.w + xx];
+                return std::array::from_fn(|c| {
+                    let top = p(x0, y0)[c] + (p(x1, y0)[c] - p(x0, y0)[c]) * tx;
+                    let bottom = p(x0, y1)[c] + (p(x1, y1)[c] - p(x0, y1)[c]) * tx;
+                    top + (bottom - top) * ty
+                });
+            }
+            let x0 = (fx0.floor().max(0.0) as usize).min(fc.w - 1);
+            let y0 = (fy0.floor().max(0.0) as usize).min(fc.h - 1);
+            let x1 = (fx1.ceil().max(0.0) as usize).clamp(x0 + 1, fc.w);
+            let y1 = (fy1.ceil().max(0.0) as usize).clamp(y0 + 1, fc.h);
+            let mut acc = [0.0f32; 3];
+            for yy in y0..y1 {
+                for d in &fc.light[yy * fc.w + x0..yy * fc.w + x1] {
+                    acc[0] += d[0];
+                    acc[1] += d[1];
+                    acc[2] += d[2];
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as f32;
+            acc.map(|v| v / n)
+        })
+        .collect();
+    crate::pipeline::SceneImage { width: image.width, height: image.height, px, source_long: image.source_long }
+}
 
 /// What the Creative result depends on: the picture coming in (every pixel, so any change before
 /// them counts: noise, lens, patches), their own settings, the depth and subject they use, and
@@ -823,6 +949,8 @@ fn creative_key(settings: &crate::pipeline::RenderSettings, image: &crate::pipel
     }
     f.hash(&mut h);
     serde_json::to_string(&settings.creative).unwrap_or_default().hash(&mut h);
+    // A part's place in the photo (the depth and subject are read through it).
+    settings.region.as_ref().map(|r| [r.frame.x0, r.frame.y0, r.frame.full_w, r.frame.full_h].map(f32::to_bits)).hash(&mut h);
     settings.depth_map.as_ref().map(|d| Arc::as_ptr(d) as usize).hash(&mut h);
     settings.subject_mask.as_ref().map(|m| Arc::as_ptr(m) as usize).hash(&mut h);
     settings.exposure.to_bits().hash(&mut h);
@@ -832,8 +960,9 @@ fn creative_key(settings: &crate::pipeline::RenderSettings, image: &crate::pipel
 }
 
 /// Relight, Mist and Bokeh on the scene light (None: none of them is on, or none had its depth),
-/// from the cache when nothing they depend on has changed. A part of the photo (zoomed in) is
-/// never cached (its frame changes as it pans).
+/// from the cache when nothing they depend on has changed. A part of the photo (zoomed in) has
+/// its own one-picture slot, keyed by its frame too, so a slider moving while zoomed in doesn't
+/// run them again (a pan or zoom still does).
 fn creative_cached(scene: &crate::develop::Scene, settings: &crate::pipeline::RenderSettings, image: &crate::pipeline::SceneImage) -> Option<Arc<crate::pipeline::SceneImage>> {
     let c = &settings.creative;
     if !(c.relight.enabled || c.mist.enabled || c.bokeh.enabled) {
@@ -842,25 +971,28 @@ fn creative_cached(scene: &crate::develop::Scene, settings: &crate::pipeline::Re
     // Light colours read against daylight (5500 K is white in the photo as it's shown), not the
     // camera's as-shot setting: a beach shot on a tungsten preset (3000 K) made a golden sun blue.
     let white = crate::pipeline::NEUTRAL_KELVIN;
-    let key = settings.region.is_none().then(|| creative_key(settings, image, white));
-    if let Some(k) = key {
-        if let Some((ck, img)) = CREATIVE_CACHE.lock().unwrap().as_ref() {
-            if *ck == k {
-                return Some(img.clone());
-            }
+    // Zoomed in, with the whole photo's change made already: cropped from it, at any zoom or pan.
+    if let (Some(fc), Some(region)) = (&settings.creative_full, &settings.region) {
+        return Some(Arc::new(with_full_creative(image, &region.frame, fc)));
+    }
+    let slot = if settings.region.is_none() { &CREATIVE_CACHE } else { &CREATIVE_PART_CACHE };
+    let k = creative_key(settings, image, white);
+    if let Some((ck, img)) = slot.lock().unwrap().as_ref() {
+        if *ck == k {
+            return Some(img.clone());
         }
     }
     let out = creative_chain(scene, settings, image)?;
     let out = Arc::new(out);
-    if let Some(k) = key {
-        *CREATIVE_CACHE.lock().unwrap() = Some((k, out.clone()));
-    }
+    *slot.lock().unwrap() = Some((k, out.clone()));
     Some(out)
 }
 
 /// Releases the kept Creative result (the RAW tab, or another photo): its memory back.
 pub fn forget_creative() {
     *CREATIVE_CACHE.lock().unwrap() = None;
+    *FULL_CREATIVE.lock().unwrap() = None;
+    *CREATIVE_PART_CACHE.lock().unwrap() = None;
 }
 
 /// The Creative chain itself: Relight, then Mist, then Bokeh; None if none changed anything.
@@ -918,7 +1050,7 @@ fn creative_chain(scene: &crate::develop::Scene, settings: &crate::pipeline::Ren
                 depth,
                 &settings.creative.bokeh,
                 scene.lens.as_ref(),
-                if settings.creative.bokeh.focus_auto { settings.subject_mask.as_deref() } else { None },
+                if settings.creative.bokeh.focus_auto || settings.creative.bokeh.protect_subject > 0.0 { settings.subject_mask.as_deref() } else { None },
                 settings.region.as_ref().map(|r| &r.frame),
                 settings.exposure,
             )
@@ -940,6 +1072,13 @@ fn creative_chain(scene: &crate::develop::Scene, settings: &crate::pipeline::Ren
 }
 
 fn render_image_tone(scene: &crate::develop::Scene, settings: &crate::pipeline::RenderSettings, sixteen: bool) -> image::DynamicImage {
+    with_pre_creative(scene, settings, |image| render_from_scene_light(scene, settings, sixteen, image))
+}
+
+/// The scene light as the Creative tools get it (noise, lens corrections, defringe, patches and
+/// removals, lens profile vignetting done), handed to `f`. Shared by every render and by the
+/// full-size Creative result kept for zoomed-in views (`full_creative`).
+pub fn with_pre_creative<R>(scene: &crate::develop::Scene, settings: &crate::pipeline::RenderSettings, f: impl FnOnce(&crate::pipeline::SceneImage) -> R) -> R {
     // AI noise reduction first (Noise, 0..100: how much of the cleaned
     // scene is used), so every other tool works on the cleaned picture.
     let noise = settings.tools.noise / 100.0;
@@ -988,7 +1127,11 @@ fn render_image_tone(scene: &crate::develop::Scene, settings: &crate::pipeline::
     } else {
         scene.lens.as_ref().and_then(|l| crate::lensprofile::correct_vignetting(source, l, settings.lens_vignette / 100.0))
     };
-    let image = corrected.as_ref().unwrap_or(source);
+    f(corrected.as_ref().unwrap_or(source))
+}
+
+/// Everything from the Creative tools on, for the scene light `image` (`with_pre_creative`).
+fn render_from_scene_light(scene: &crate::develop::Scene, settings: &crate::pipeline::RenderSettings, sixteen: bool, image: &crate::pipeline::SceneImage) -> image::DynamicImage {
     // The Creative tools (Relight, Mist, Bokeh) on the scene light. Their result is kept for the
     // last picture they were run on: while RAW's sliders move (tone, colour, detail come after
     // them) they don't run again — paused until something they depend on changes.
@@ -1222,7 +1365,7 @@ pub struct RefreshedPhoto {
 
 /// Work done ahead for photos not on screen (their full pictures after a paste or a style): on
 /// threads of its own at background priority, so a slider moved meanwhile gets the cores first.
-fn background_pool() -> &'static rayon::ThreadPool {
+pub fn background_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
@@ -1366,7 +1509,7 @@ fn scene_of(scene: &crate::develop::Scene, path: &str) -> Option<Arc<crate::scen
 /// it acts (as Lightroom's overlay), as a PNG data URL over the whole frame, 1024 pixels on
 /// its long side. The photo's subject mask is found for it if it needs one.
 #[tauri::command]
-pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mask: crate::gradient::Gradient) -> Result<Option<String>, String> {
+pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mask: crate::gradient::Gradient, long: Option<u32>) -> Result<Option<String>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let scene = cache.get_or_develop(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1380,13 +1523,27 @@ pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mas
         let aspect = iw / ih;
         let depth = if crate::gradient::needs_depth(&mask) { depth_of(&scene, &path) } else { None };
         let shape = crate::gradient::MaskShape::new(&mask, aspect, subject.as_deref(), depth.as_deref());
-        let (w, h) = if aspect >= 1.0 { (1024u32, (1024.0 / aspect).round().max(1.0) as u32) } else { ((1024.0 * aspect).round().max(1.0) as u32, 1024u32) };
-        let img = image::RgbaImage::from_fn(w, h, |x, y| {
-            let m = shape.at((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32).clamp(0.0, 1.0);
-            image::Rgba([255, 40, 40, (m * 150.0).round() as u8])
-        });
+        // As big as the photo is on screen (zoomed in, a 1024 px overlay stretched over it showed
+        // its pixels as steps round a hard edge, 29 Nov), 1024..4096 px and never past the photo.
+        let side = long.unwrap_or(1024).clamp(1024, 4096).min(scene.image.width.max(scene.image.height).max(1024) as u32) as f32;
+        let (w, h) = if aspect >= 1.0 { (side as u32, (side / aspect).round().max(1.0) as u32) } else { ((side * aspect).round().max(1.0) as u32, side as u32) };
+        use rayon::prelude::*;
+        let raw: Vec<u8> = (0..(w * h) as usize)
+            .into_par_iter()
+            .flat_map_iter(|i| {
+                let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+                let m = shape.at((x + 0.5) / w as f32, (y + 0.5) / h as f32).clamp(0.0, 1.0);
+                [255u8, 40, 40, (m * 150.0).round() as u8]
+            })
+            .collect();
         let mut bytes = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        {
+            use image::ImageEncoder;
+            // Fast compression: a 4096 px overlay at the default level took far longer to pack.
+            image::codecs::png::PngEncoder::new_with_quality(&mut bytes, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub)
+                .write_image(&raw, w, h, image::ExtendedColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Some(format!("data:image/png;base64,{}", STANDARD.encode(&bytes))))
     })
     .await
@@ -2108,6 +2265,7 @@ pub async fn render_preview(
 /// (about 1 s at 24 MP, 5 s at 100 MP).
 #[tauri::command]
 pub async fn render_detail(
+    app: tauri::AppHandle,
     cache: tauri::State<'_, SceneCache>,
     full: tauri::State<'_, crate::zoom::FullScene>,
     measured: tauri::State<'_, crate::zoom::MeasuredCache>,
@@ -2139,7 +2297,16 @@ pub async fn render_detail(
         }
     };
     let full_scene = full.get_or_develop(&path)?;
-    let img = crate::zoom::render_part(&full_scene, &preview, m, &settings, rect, width, height)?;
+    let (img, wanted) = crate::zoom::render_part(&full_scene, &preview, m.clone(), &settings, rect, width, height)?;
+    // Relight, Mist or Bokeh on and their full-size change not made for these settings: made in the
+    // background once the settings have settled (not mid-drag); `creative-full` asks for the view again.
+    if let (Some(key), false) = (wanted, interactive.unwrap_or(false)) {
+        let p = path.clone();
+        crate::zoom::make_full_creative_later(full_scene.clone(), preview.clone(), m, settings.clone(), key, move || {
+            use tauri::Emitter;
+            let _ = app.emit("creative-full", serde_json::json!({ "path": p }));
+        });
+    }
     // While a slider moves, a lighter JPEG (it is replaced as soon as it stops); on all cores.
     let quality = if interactive.unwrap_or(false) { 80 } else { 92 };
     let jpeg = crate::jpeg::encode(img.as_raw(), img.width(), img.height(), quality)?;
@@ -2226,6 +2393,57 @@ pub fn auto_style_list(app: tauri::AppHandle) -> Vec<StyleInfo> {
         .into_iter()
         .filter_map(|p| cached_style(&p).ok().map(|s| style_info(&p, &s)))
         .collect()
+}
+
+/// Copies a learned style's file into `folder` (a backup, or to move it to another computer);
+/// returns the copy's path. The file keeps its training photos' measurements and file paths.
+#[tauri::command]
+pub fn auto_style_export(style: String, folder: String) -> Result<String, String> {
+    let src = Path::new(&style);
+    let name = src.file_name().ok_or_else(|| format!("{style}: not a style file"))?;
+    let dest = Path::new(&folder).join(name);
+    // Copying a file onto itself would empty it.
+    if std::fs::canonicalize(&folder).ok() == src.parent().and_then(|d| std::fs::canonicalize(d).ok()) {
+        return Err("That's the folder the style is already in.".to_string());
+    }
+    std::fs::copy(src, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(dest.to_string_lossy().replace('\\', "/"))
+}
+
+/// Imports learned style files (`.json`, as Export makes them) into the app's styles folder.
+/// One whose name is already taken comes in as "Name (imported)", so no style is replaced.
+/// Returns the styles brought in, and the files that weren't styles.
+#[tauri::command]
+pub fn auto_style_import(app: tauri::AppHandle, files: Vec<String>) -> Result<(Vec<StyleInfo>, Vec<String>), String> {
+    let dir = styles_dir(&app)?;
+    let mut added = Vec::new();
+    let mut failed = Vec::new();
+    for file in files {
+        let mut style = match crate::autostyle::load(Path::new(&file)) {
+            Ok(s) => s,
+            Err(_) => {
+                failed.push(file.replace('\\', "/").rsplit('/').next().unwrap_or(file.as_str()).to_string());
+                continue;
+            }
+        };
+        let extra = vec![dir.clone()];
+        let taken = |n: &str| {
+            let f = crate::autostyle::file_name(n);
+            crate::autostyle::styles(&extra).iter().any(|p| p.file_name().is_some_and(|x| x.to_string_lossy() == f))
+        };
+        let base = if style.name.trim().is_empty() { "Imported style".to_string() } else { style.name.trim().to_string() };
+        let mut name = base.clone();
+        let mut n = 1;
+        while taken(&name) {
+            name = if n == 1 { format!("{base} (imported)") } else { format!("{base} (imported {n})") };
+            n += 1;
+        }
+        style.name = name;
+        let path = dir.join(crate::autostyle::file_name(&style.name));
+        crate::autostyle::save(&style, &path)?;
+        added.push(style_info(&path, &style));
+    }
+    Ok((added, failed))
 }
 
 /// A style's look (every setting its edits share): from an .xmp, in RapidOne's preset terms, or a
@@ -2478,6 +2696,14 @@ pub fn set_render_mode(mode: crate::gpu::RenderMode) -> crate::gpu::Status {
 pub fn removal_modes() -> RemovalModes {
     let (large, medium, lite) = crate::removal::installed();
     RemovalModes { large, medium, lite, mode: crate::removal::mode(), gpu_loaded: crate::gpumax::loaded() }
+}
+
+/// Switching to Retouch: GPU (Smarter) Remove is unloaded, so its memory goes to Retouch (Chris,
+/// 27 Nov). The Remove mode stays as chosen, so the next removal in Edit loads it again. Waits off
+/// the main thread, as a fill under way holds the model until it's done.
+#[tauri::command]
+pub async fn free_remove_gpu() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(crate::gpumax::unload).await.map_err(|e| e.to_string())
 }
 
 /// The Remove bar's Large / Medium / Lite switch.

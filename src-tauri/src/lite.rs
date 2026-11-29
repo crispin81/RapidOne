@@ -253,10 +253,22 @@ fn subject(picture: &Path, w: u32, h: u32) -> Option<Vec<bool>> {
     if logits.len() != N * N {
         return None;
     }
+    // The logits read bilinearly, so the outline is smooth at the picture's size. Read nearest, each of
+    // BiRefNet's 1024 cells was a block (2 x 1.3 px of a 3:2 find picture), and enlarged into GPU
+    // (Smarter)'s 1248 px crop the protected person's edge was a staircase of ~9 px steps, cut hard
+    // into the patch (28 Nov, P1347640: the bride's hair).
     let m: Vec<bool> = (0..(w * h) as usize)
         .map(|i| {
-            let (px, py) = ((i % w as usize) * N / w as usize, (i / w as usize) * N / h as usize);
-            logits[py.min(N - 1) * N + px.min(N - 1)] > 0.0
+            let fx = ((i % w as usize) as f32 + 0.5) * N as f32 / w as f32 - 0.5;
+            let fy = ((i / w as usize) as f32 + 0.5) * N as f32 / h as f32 - 0.5;
+            let (x0, y0) = (fx.floor().max(0.0) as usize, fy.floor().max(0.0) as usize);
+            let (x0, y0) = (x0.min(N - 1), y0.min(N - 1));
+            let (x1, y1) = ((x0 + 1).min(N - 1), (y0 + 1).min(N - 1));
+            let (tx, ty) = ((fx - x0 as f32).clamp(0.0, 1.0), (fy - y0 as f32).clamp(0.0, 1.0));
+            let at = |x: usize, y: usize| logits[y * N + x];
+            let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+            let bottom = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+            top * (1.0 - ty) + bottom * ty > 0.0
         })
         .collect();
     *held = Some((picture.to_path_buf(), m.clone()));
@@ -405,14 +417,15 @@ pub fn outline(picture: &Path, bbox: [f32; 4]) -> Result<Option<(GrayImage, [f32
     };
     let pick = pool.into_iter().max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0);
     let mk = &m[pick * n..(pick + 1) * n];
-    // People within reach of the box (grown 25%) are protected.
-    let (gx, gy) = ((bx1 - bx0) as f32 * 0.25, (by1 - by0) as f32 * 0.25);
-    let near = |x: u32, y: u32| (x as f32) >= bx0 as f32 - gx && (x as f32) <= bx1 as f32 + gx && (y as f32) >= by0 as f32 - gy && (y as f32) <= by1 as f32 + gy;
+    // People are protected wherever they are, not only near the box: the fill's margin and the patch
+    // reach well past it (GPU (Smarter) works on a crop 2.2x the box), and at the straight line where
+    // protection used to stop (the box grown 25%) the grown hole ran on into the bride's unprotected
+    // hair, a grey stripe 26 px wide (28 Nov, P1347640).
     let mut mask = GrayImage::new(w, h);
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
     for (i, &v) in mk.iter().enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
-        let is_subject = !person && subj.as_ref().is_some_and(|s| s[i]) && near(x, y);
+        let is_subject = !person && subj.as_ref().is_some_and(|s| s[i]);
         if is_subject {
             mask.put_pixel(x, y, Luma([PROTECT]));
         } else if v > 0.0 {
