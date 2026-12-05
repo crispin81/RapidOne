@@ -8,6 +8,7 @@ import DepthQualityPick from "./DepthQualityPick";
 import { listen } from "@tauri-apps/api/event";
 import { BRUSH_FEATHER, DEPTH_FADE, DEPTH_FAR, DEPTH_NEAR, hasSubject, newGradient, SUBJECT_FEATHER, type Gradient, type GradientKind, type MaskPart, type Stroke } from "../gradients";
 import type { DepthAt, SceneInfo } from "../api";
+import { place, type PhotoFrame } from "../photoFrame";
 
 /** The Depth Scope, in its own chunk: it's only fetched the first time the 3D button is used. */
 const DepthScope = lazy(() => import("./DepthScope"));
@@ -15,6 +16,8 @@ const DepthScope = lazy(() => import("./DepthScope"));
 interface Props {
   /** The displayed photo (uncropped, upright, no keystone while open). */
   image: HTMLImageElement | null;
+  /** How the whole upright photo (where the masks live) lands on it, as edited; null: it is the photo. */
+  frame?: PhotoFrame | null;
   /** The open photo's path, for the Depth Scope's scene geometry (nothing else uses it). */
   path?: string;
   gradients: Gradient[];
@@ -58,6 +61,8 @@ type Drag =
 const MIN_PX = 6;
 /** How far round the photo (px) the overlay's SVG reaches, for pins and lines off the photo. */
 const SVG_MARGIN = 2000;
+/** The margin when the photo space is turned or warped (photoFrame.ts). */
+const SVG_MARGIN_WARPED = 400;
 
 /** A shape's name and icon in the layers. */
 function kindName(g: Gradient): string {
@@ -187,7 +192,7 @@ function moved(g: Gradient, dx: number, dy: number): Gradient {
  * is set on the bar or picked on the photo. Delete removes the picked one, Esc /
  * Done closes.
  */
-export default function GradientOverlay({ image, path, gradients, onChange, maskOverlay, depthOverlay, depthAt, sceneInfo, onPicked, showMask, onShowMask }: Props) {
+export default function GradientOverlay({ image, frame, path, gradients, onChange, maskOverlay, depthOverlay, depthAt, sceneInfo, onPicked, showMask, onShowMask }: Props) {
   const layersBox = useFloatingBar("masks");
   const maskBar = useFloatingBar("masks-bar");
   const layer = useRef<HTMLDivElement>(null);
@@ -222,11 +227,12 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       redraw((n) => n + 1);
     }
   });
+  // The whole photo's space in this layer (photoFrame.ts): sized, placed, turned and warped over the
+  // picture as shown (cropped, straightened, keystoned). The masks' shapes are drawn in it, so
+  // `left` and `top` are its own (0); `placed` maps it to the layer.
   const rect = () => {
-    if (!image || !layer.current) return null;
-    const r = image.getBoundingClientRect();
-    const l = layer.current.getBoundingClientRect();
-    return { left: r.left - l.left, top: r.top - l.top, width: r.width, height: r.height, ox: r.left, oy: r.top };
+    const placed = place(image, layer.current, frame);
+    return placed ? { left: 0, top: 0, width: placed.width, height: placed.height, placed } : null;
   };
   const p = rect();
   const brushFrac = () => {
@@ -235,7 +241,32 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
   };
   const toFraction = (e: { clientX: number; clientY: number }): Pt | null => {
     const r = rect();
-    return r ? { x: (e.clientX - r.ox) / r.width, y: (e.clientY - r.oy) / r.height } : null;
+    const f = r?.placed.toFraction(e.clientX, e.clientY);
+    return f ? { x: f[0], y: f[1] } : null;
+  };
+  /** Where a point of the photo (fractions) is on the screen: the inverse of `toFraction`. */
+  const clientOf = (a: Pt): Pt | null => {
+    const r = rect();
+    const l = layer.current?.getBoundingClientRect();
+    if (!r || !l) return null;
+    // Through the photo's frame (crop, straighten, keystone), so the lock stays level on screen.
+    const [x, y] = r.placed.toLayer(a.x, a.y);
+    return { x: l.left + x, y: l.top + y };
+  };
+  /** The pointer as a linear's far end from `anchor` (its other end). Shift held: locked to the
+   *  nearest 45° on the screen (level, upright or diagonal), the pointer projected onto that line.
+   *  Worked out in screen pixels and turned back into the photo's fractions, so the lock follows
+   *  the screen. No Shift (or on a touch screen, which has none): the pointer as it is. */
+  const linearEnd = (e: { clientX: number; clientY: number; shiftKey: boolean }, anchor: Pt): Pt | null => {
+    if (!e.shiftKey) return toFraction(e);
+    const c = clientOf(anchor);
+    if (!c) return toFraction(e);
+    const dx = e.clientX - c.x, dy = e.clientY - c.y;
+    const step = Math.PI / 4;
+    const a = Math.round(Math.atan2(dy, dx) / step) * step;
+    const ux = Math.cos(a), uy = Math.sin(a);
+    const t = dx * ux + dy * uy;
+    return toFraction({ clientX: c.x + ux * t, clientY: c.y + uy * t });
   };
 
   const update = (i: number, g: Gradient, key: string | null) => onChange(gradients.map((o, j) => (j === i ? g : o)), key);
@@ -588,7 +619,10 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
           // What was clicked, in metres (the sky has none), by the pointer.
           const tip = metresText(d.metres === null || d.sky > 0.5 ? Infinity : d.metres);
           const r = rect();
-          if (r && tip) setPickTip({ text: tip, x: r.left + f.x * r.width, y: r.top + f.y * r.height });
+          if (r && tip) {
+            const [x, y] = r.placed.toLayer(f.x, f.y);
+            setPickTip({ text: tip, x, y });
+          }
         })
         .catch(() => null);
       return;
@@ -663,7 +697,12 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       const parts = [...(sel.parts ?? [])];
       const part = parts[d.part];
       if (!part) return;
-      const shape = d.what === "part-move" ? moved(d.orig, f.x - d.start.x, f.y - d.start.y) : reshaped(d.orig, d.handle, f, r.width / r.height, d.start);
+      // A linear part's end dragged: Shift locks it to 45° steps from its other end.
+      const end =
+        d.what === "part-handle" && d.orig.kind === "linear" && (d.handle === "full" || d.handle === "zero")
+          ? linearEnd(e, d.handle === "full" ? { x: d.orig.zero[0], y: d.orig.zero[1] } : { x: d.orig.full[0], y: d.orig.full[1] }) ?? f
+          : f;
+      const shape = d.what === "part-move" ? moved(d.orig, f.x - d.start.x, f.y - d.start.y) : reshaped(d.orig, d.handle, end, r.width / r.height, d.start);
       parts[d.part] = { ...part, shape };
       setParts(parts, `gradient:${picked}:part:${d.part}:${d.what === "part-move" ? "move" : d.handle}`);
       return;
@@ -685,7 +724,8 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       }
       if (d.what === "new-part") {
         if (Math.hypot((f.x - d.start.x) * r.width, (f.y - d.start.y) * r.height) < MIN_PX) return;
-        parts.push({ subtract: partMode.subtract, shape: newGradient(partMode.kind, d.start, f) });
+        const end = partMode.kind === "linear" ? linearEnd(e, d.start) ?? f : f;
+        parts.push({ subtract: partMode.subtract, shape: newGradient(partMode.kind, d.start, end) });
         setParts(parts, null);
         setSelPart(parts.length - 1);
         drag.current = { what: "draw-part", part: parts.length - 1, start: d.start };
@@ -698,7 +738,10 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
         ...part,
         shape:
           s.kind === "linear"
-            ? { ...s, zero: [f.x, f.y] }
+            ? (() => {
+                const end = linearEnd(e, d.start) ?? f;
+                return { ...s, zero: [end.x, end.y] as [number, number] };
+              })()
             : { ...s, rx: Math.max(0.01, Math.abs(f.x - d.start.x)), ry: Math.max(0.01, Math.abs(f.y - d.start.y)) },
       };
       setParts(parts, `gradient:${picked}:part-draw`);
@@ -721,7 +764,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       const px = Math.hypot((f.x - d.start.x) * r.width, (f.y - d.start.y) * r.height);
       if (px < MIN_PX) return;
       if (!tool) return;
-      const g = newGradient(tool, d.start, f);
+      const g = newGradient(tool, d.start, tool === "linear" ? linearEnd(e, d.start) ?? f : f);
       setTool(null);
       onChange([...gradients, g], null);
       const i = gradients.length;
@@ -739,9 +782,12 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
         ? { ...g, full: [g.full[0] + dx, g.full[1] + dy], zero: [g.zero[0] + dx, g.zero[1] + dy] }
         : { ...g, centre: [g.centre[0] + dx, g.centre[1] + dy] }, key);
     } else if (d.what === "full") {
-      update(i, { ...g, full: [f.x, f.y] }, key);
+      // Shift: locked to 45° steps from the other end (a linear's; a radial has no full end).
+      const end = g.kind === "linear" ? linearEnd(e, { x: g.zero[0], y: g.zero[1] }) ?? f : f;
+      update(i, { ...g, full: [end.x, end.y] }, key);
     } else if (d.what === "zero") {
-      update(i, { ...g, zero: [f.x, f.y] }, key);
+      const end = g.kind === "linear" ? linearEnd(e, { x: g.full[0], y: g.full[1] }) ?? f : f;
+      update(i, { ...g, zero: [end.x, end.y] }, key);
     } else if (d.what === "feather") {
       update(i, reshaped(g, "feather", f, aspect), key);
     } else if (d.what === "mid") {
@@ -810,6 +856,14 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
     return [cx + u * Math.cos(a) - v * Math.sin(a), cy + u * Math.sin(a) + v * Math.cos(a)];
   };
 
+  /** A pin by a bottom corner of the photo as shown (dx from the left edge, or from the right when
+   *  negative; dy up from the bottom), in the photo space's pixels: on the picture even when it's
+   *  cropped or turned. */
+  const pinAt = (dx: number, dy: number): [number, number] => {
+    if (!p) return [0, 0];
+    const b = p.placed.shown;
+    return p.placed.toSpace(dx >= 0 ? b.left + dx : b.left + b.width + dx, b.top + b.height + dy);
+  };
   /** The gradient's lines (picked: with its handles), in the photo's pixels. */
   const shape = (g: Gradient, i: number) => {
     if (!p) return null;
@@ -837,8 +891,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       // A depth mask has no shape to draw either: a pin along the bottom left for each, to pick it
       // (the subject's pins are along the bottom right, the layers top right, the zoom top left).
       const n = gradients.slice(0, i).filter((o) => o.kind === "depth").length;
-      const x = 18 + n * 26;
-      const y = H - 18;
+      const [x, y] = pinAt(18 + n * 26, -18);
       return (
         <g key={i} className={on ? "gradient-shape gradient-shape--on" : "gradient-shape"}>
           <circle
@@ -861,8 +914,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
       // No shape: a pin along the bottom right of the photo for each subject mask, to pick it
       // (S: on the subject, B: inverted, on the background). The zoom buttons are top left, the layers top right.
       const n = gradients.slice(0, i).filter((o) => o.kind === "subject").length;
-      const x = W - 18 - n * 26;
-      const y = H - 18;
+      const [x, y] = pinAt(-18 - n * 26, -18);
       return (
         <g key={i} className={on ? "gradient-shape gradient-shape--on" : "gradient-shape"}>
           <circle
@@ -941,21 +993,23 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
         if (scopeOpen) setPhotoHoverAt(null);
       }}
     >
-      {p && shownOverlay && (
-        <img className="gradient-subject" src={shownOverlay} alt="" draggable={false} style={{ left: p.left, top: p.top, width: p.width, height: p.height }} />
-      )}
-      {p && pickTip && (
-        <div className="depth-tip" style={{ left: pickTip.x, top: pickTip.y }}>
-          {pickTip.text}
-        </div>
-      )}
       {p && (
+        // The photo space (photoFrame.ts): the overlay and the shapes over the photo as shown.
+        <div className="photo-space" style={p.placed.style}>
+      {shownOverlay && (
+        <img className="gradient-subject" src={shownOverlay} alt="" draggable={false} style={{ left: 0, top: 0, width: p.width, height: p.height, clipPath: p.placed.clip }} />
+      )}
+      {(() => {
         // A margin round the photo (same coordinates inside): pins and lines off the photo are in the
         // SVG's own box, as WebKitGTK only repaints that box and left copies behind when they moved.
+        // Smaller when the photo space is turned or warped: a keystone's perspective runs away far
+        // out from the photo, and the lines needn't reach that far.
+        const m = p.placed.warped ? SVG_MARGIN_WARPED : SVG_MARGIN;
+        return (
         <svg
           className="gradient-svg"
-          style={{ left: p.left - SVG_MARGIN, top: p.top - SVG_MARGIN, width: p.width + 2 * SVG_MARGIN, height: p.height + 2 * SVG_MARGIN }}
-          viewBox={`${-SVG_MARGIN} ${-SVG_MARGIN} ${p.width + 2 * SVG_MARGIN} ${p.height + 2 * SVG_MARGIN}`}
+          style={{ left: -m, top: -m, width: p.width + 2 * m, height: p.height + 2 * m }}
+          viewBox={`${-m} ${-m} ${p.width + 2 * m} ${p.height + 2 * m}`}
         >
           {/* A mask picked: only its pins (the others come back when it's let go). */}
           {gradients.map((g, i) => (sel && i !== picked ? null : shape(g, i)))}
@@ -1055,6 +1109,14 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
             </g>
           )}
         </svg>
+        );
+      })()}
+        </div>
+      )}
+      {p && pickTip && (
+        <div className="depth-tip" style={{ left: pickTip.x, top: pickTip.y }}>
+          {pickTip.text}
+        </div>
       )}
       {/* The layers: each mask, its own shape and the shapes added (+) or taken away (−). */}
       {(
@@ -1082,7 +1144,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
             <button type="button" className={tool === "brush" ? "is-on" : undefined} onClick={() => startLayer("brush")} title="New brush layer: paint on the photo (Alt: erase)">
               <Paintbrush size={14} />
             </button>
-            <button type="button" className={tool === "linear" ? "is-on" : undefined} onClick={() => startLayer("linear")} title="New linear layer: drag on the photo from full effect to none">
+            <button type="button" className={tool === "linear" ? "is-on" : undefined} onClick={() => startLayer("linear")} title="New linear layer: drag on the photo from full effect to none (hold Shift to keep it level, upright or at 45°)">
               <LinearGradientIcon size={14} />
             </button>
             <button type="button" className={tool === "radial" ? "is-on" : undefined} onClick={() => startLayer("radial")} title="New radial layer: drag on the photo from the centre out">
@@ -1266,7 +1328,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
         )}
         {tool ? (
           <span className="removebar__keys">
-            {tool === "brush" ? "New brush layer: paint on the photo (Alt: erase)" : tool === "linear" ? "New linear layer: drag from full effect to none" : "New radial layer: drag from the centre out"}
+            {tool === "brush" ? "New brush layer: paint on the photo (Alt: erase)" : tool === "linear" ? "New linear layer: drag from full effect to none (Shift: keep it straight)" : "New radial layer: drag from the centre out"}
           </span>
         ) : sel ? (
           <>
@@ -1368,7 +1430,7 @@ export default function GradientOverlay({ image, path, gradients, onChange, mask
             {partMode && (
               <span className="removebar__keys">
                 {partMode.subtract ? "Subtracting" : "Adding"}:{" "}
-                {partMode.kind === "brush" ? "paint on the photo" : partMode.kind === "linear" ? "drag from full to none" : "drag from the centre out"}
+                {partMode.kind === "brush" ? "paint on the photo" : partMode.kind === "linear" ? "drag from full to none (Shift: keep it straight)" : "drag from the centre out"}
               </span>
             )}
             <button

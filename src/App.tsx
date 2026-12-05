@@ -141,7 +141,7 @@ import { DEFAULT_CURVES, type Curves } from "./curves";
 import { DEFAULT_GRADE, type Grade } from "./grade";
 import { DEFAULT_MIXER, type Mixer } from "./mixer";
 import { computeHistogram, type Histogram } from "./histogram";
-import { isNoCrop, NO_CROP, straightCrop, type Crop } from "./crop";
+import { isNoCrop, NO_CROP, type Crop } from "./crop";
 import { hasDepth, hasSubject, isMaskSlider, mainSubjectIndex, MASK_SLIDER_IDS, maskSliderDef, newGradient, type Gradient } from "./gradients";
 import GradientOverlay from "./components/GradientOverlay";
 import BokehBrushOverlay from "./components/BokehBrushOverlay";
@@ -868,10 +868,10 @@ export default function App() {
   }, []);
   // What's copied, and whether it has been pasted since (the Paste button glows until then).
   const [copied, setCopied] = useState<{ from: string; snap: Snapshot; groups: string[]; pasted?: boolean } | null>(null);
-  // After a paste onto several photos, each is brought up to date in the background, one
-  // at a time: its subject found (if a subject mask was pasted) and its thumbnail
-  // rendered with the new edit, so the filmstrip and library show it. A later paste
-  // adds to the queue; the progress bar says how far it's got.
+  // After a paste onto several photos, each is brought up to date in the background as a
+  // learned look's photos are (prepareFull), and editing carries on: nothing is locked, at any
+  // count (Chris, 4 Dec). A paste with a Subject or depth mask first finds each photo's subject /
+  // depth, one at a time; the bar says how far that's got (with Stop). A later paste adds to it.
   const [pasteProgress, setPasteProgress] = useState<{ done: number; total: number; subjects: boolean; depths: boolean } | null>(null);
   // The computer's core count (how many photos a style works out at once).
   const cores = useRef(navigator.hardwareConcurrency || 4);
@@ -999,8 +999,13 @@ export default function App() {
   const renderFull = async (path: string) => {
     const shot0 = asShotRef.current[path];
     if (await alreadyRendered(path)) return;
+    // The edit it's rendered with. Changed while it rendered (editing carries on during a look's
+    // or a paste's updates), the picture is dropped: kept, it would be filed under the new
+    // edit's key and shown for it. The viewer (open photo) or a later update renders it again.
+    const editBefore = JSON.stringify(snapshotOf(path));
     const done = await refreshPhoto(path, viewSettingsFor(path, renderShot(path))).catch(() => null);
     if (!done) return;
+    if (JSON.stringify(snapshotOf(path)) !== editBefore) return;
     setPhotosByPath((prev) => (prev[path] ? { ...prev, [path]: { ...prev[path], thumbBase64: done.thumb } } : prev));
     // Kept under the key the viewer will look for (with the as-shot white balance the render read,
     // if it wasn't known).
@@ -1048,6 +1053,11 @@ export default function App() {
   }, []);
   prepareFullRef.current = prepareFull;
   const refreshPasted = useCallback((paths: string[], subject: boolean, depth: boolean) => {
+    // Nothing to find first: straight to the learned look's queue (no bar, as a look has none).
+    if (!subject && !depth) {
+      prepareFull(paths);
+      return;
+    }
     const q = pasteQueue.current;
     // A photo already waiting is done once, with whatever it has by then.
     const fresh = paths.filter((p) => !q.jobs.some((j) => j.path === p));
@@ -1059,11 +1069,14 @@ export default function App() {
     setPasteProgress({ done: q.done, total: q.total, subjects: q.subjects, depths: q.depths });
     const work = async () => {
       while (q.jobs.length) {
+        // Not while a slider moves (as the look's queue), so its quick frames keep the computer.
+        while (interactingRef.current && q.jobs.length) await new Promise((r) => setTimeout(r, 150));
+        if (!q.jobs.length) break;
         const job = q.jobs.shift()!;
         if (job.subject) await findSubject(job.path).catch(() => false);
         if (job.depth) await findDepth(job.path).catch(() => false);
-        // Its thumbnail and full picture, from one render.
-        await renderFull(job.path);
+        // Its thumbnail and full picture: the look's queue (it waits until this queue is empty).
+        prepareFull([job.path]);
         q.done++;
         setPasteProgress({ done: q.done, total: q.total, subjects: q.subjects, depths: q.depths });
       }
@@ -1075,14 +1088,12 @@ export default function App() {
       q.depths = false;
       setPasteProgress(null);
     };
-    // One at a time: each render already uses every core (two at once only slowed both).
+    // One at a time: each finding already uses every core.
     while (q.running < 1 && q.running < q.jobs.length) {
       q.running++;
       void work();
     }
-    // viewSettingsFor is stable (snapshotOf is); rememberPreview only touches a ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [prepareFull]);
   // Stop: the photo being done finishes, the rest are left (their settings stay pasted).
   const stopRefreshing = useCallback(() => {
     const q = pasteQueue.current;
@@ -1090,21 +1101,6 @@ export default function App() {
     q.jobs = [];
     setPasteProgress((p) => (p ? { ...p, total: q.total } : p));
   }, []);
-  // While it runs, keys don't edit or change photo either (the cover takes the clicks).
-  const pasteBusy = pasteProgress !== null;
-  useEffect(() => {
-    if (!pasteBusy) return;
-    const hold = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    };
-    window.addEventListener("keydown", hold, true);
-    window.addEventListener("keyup", hold, true);
-    return () => {
-      window.removeEventListener("keydown", hold, true);
-      window.removeEventListener("keyup", hold, true);
-    };
-  }, [pasteBusy]);
   const copySettings = useCallback(() => {
     if (!currentPath || copyGroups.length === 0) return;
     const from = currentPath;
@@ -1143,10 +1139,20 @@ export default function App() {
   const pasteSettings = useCallback(
     (scope: "photo" | "selected" | "all") => {
       if (!copied) return;
-      setCopied((c) => (c && !c.pasted ? { ...c, pasted: true } : c));
       // Selected: the photos picked in the filmstrip or library (Ctrl / Shift-click), or the open one.
       const chosen = scope === "selected" && selection.size > 0 ? photos.filter((p) => selection.has(p.path)).map((p) => p.path) : null;
       const paths = (scope === "all" ? photos.map((p) => p.path) : (chosen ?? (currentPath ? [currentPath] : []))).filter((p) => p !== copied.from);
+      // Nothing but the photo copied from (still the open one, or the only one picked): said so,
+      // rather than nothing happening (public issue #8).
+      if (paths.length === 0) {
+        setNotice(
+          scope === "all"
+            ? "Nothing to paste to: this folder has no other photos."
+            : keyLabel("Nothing to paste to: open another photo, or pick photos in the filmstrip or library (Ctrl / Shift-click), then paste."),
+        );
+        return;
+      }
+      setCopied((c) => (c && !c.pasted ? { ...c, pasted: true } : c));
       // Their saved edits first (see loadEditsRef), then the paste on top of them.
       void (async () => {
         await loadEditsRef.current(paths);
@@ -1499,17 +1505,17 @@ export default function App() {
     mixer,
     curves,
     grade,
-    // While cropping, the whole photo (only its quarter turns) under the frame. Masks, Patch and
-    // Erase keep the crop as the window onto the photo (their marks live on the whole photo and are
-    // lined up through it, Viewer's stand-in); only a straightened or turned crop, which that
-    // can't line up, still shows them the whole photo.
-    (removing || gradientTool || patchTool || bokehBrush) && !straightCrop(crop) ? NO_CROP : cropping ? { ...NO_CROP, quarter: crop.quarter } : crop,
+    // While cropping, the whole photo (only its quarter turns) under the frame. Masks, Patch, Remove
+    // and Bokeh's brush show the photo as edited: their marks live on the whole upright photo and are
+    // drawn through the crop, straighten, turns and keystone (Viewer's frame, photoFrame.ts).
+    cropping ? { ...NO_CROP, quarter: crop.quarter } : crop,
     removals,
     gradients,
     creative,
   );
-  // Remove, Patch and gradients are placed on the photo as it is, so no keystone while they're open.
-  const engineSettings = removing || gradientTool || patchTool || bokehBrush ? { ...engineSettingsRaw, keystone: { vertical: 0, horizontal: 0, rotate: 0, scale: 100 } } : engineSettingsRaw;
+  // The tools that mark the photo keep its keystone too (Chris, 29 Nov: "it needs to show crop
+  // rotation and everything"); their overlays follow it through Viewer's frame.
+  const engineSettings = engineSettingsRaw;
   const engineKey = JSON.stringify(engineSettings) + (usesDepthNow && currentPath ? `|depth${depthFound[currentPath] ?? 0}` : "");
   const engineSettingsRef = useRef(engineSettings);
   engineSettingsRef.current = engineSettings;
@@ -1760,9 +1766,9 @@ export default function App() {
     [removals],
   );
   const changeSpots = useCallback(
-    (change: (list: Spot[]) => Spot[]) => {
+    (change: (list: Spot[]) => Spot[], key: string | null = null) => {
       if (!currentPath) return;
-      record(currentPath, null);
+      record(currentPath, key);
       setRemovalsByPath((prev) => {
         const list = change(prev[currentPath] ?? []);
         return withEntry(prev, currentPath, list.length ? list : undefined);
@@ -1779,7 +1785,10 @@ export default function App() {
       setError("Object removal isn't set up on this computer yet (it needs the Lite models, LaMa and MobileSAM, or FLUX.2 Klein in the models folder).");
       return;
     }
+    // One tool at a time: Remove closes Crop and the masks (Patch and the Bokeh brush close
+    // themselves when Remove opens), as the other tools' buttons already do (Chris, 29 Nov).
     setCropping(false);
+    setGradientTool(false);
     setRemoving(true);
   }, [removing]);
   const removeByWords = useCallback(async () => {
@@ -1788,6 +1797,7 @@ export default function App() {
       return;
     }
     setCropping(false);
+    setGradientTool(false);
     setRemoveWhole((n) => n + 1);
     setRemoving(true);
   }, []);
@@ -4314,7 +4324,9 @@ export default function App() {
         cropping={cropping}
         onCrop={() => {
           if (!currentPhoto || home) return;
+          // As the R key: Crop closes Remove and the masks (Patch and the Bokeh brush close themselves).
           setRemoving(false);
+          setGradientTool(false);
           setCropping((c) => !c);
         }}
         removing={removing}
@@ -4427,19 +4439,15 @@ export default function App() {
       )}
       {pasteProgress && (
         <>
-          {/* Editing waits while pasted photos are brought up to date (so none is opened
-              half-ready): a see-through cover over the editing area (below) takes the
-              clicks; the keys are held below. */}
-          <div className="handback-progress handback-progress--lock" role="status">
+          {/* A paste's subjects / depth being found: editing carries on meanwhile (Chris, 4 Dec). */}
+          <div className="handback-progress" role="status">
             <span className="handback-progress__label">
               {`${
                 pasteProgress.subjects && pasteProgress.depths
-                  ? "Updating photos (finding subjects and depth)"
+                  ? "Pasted photos: finding subjects and depth"
                   : pasteProgress.subjects
-                    ? "Updating photos (finding subjects)"
-                    : pasteProgress.depths
-                      ? "Updating photos (finding depth)"
-                      : "Updating photos"
+                    ? "Pasted photos: finding subjects"
+                    : "Pasted photos: finding depth"
               }: ${pasteProgress.done} of ${pasteProgress.total}`}
             </span>
             <div className="handback-progress__bar">
@@ -4449,7 +4457,7 @@ export default function App() {
               type="button"
               className="handback-progress__stop"
               onClick={stopRefreshing}
-              title="Stop after this photo: the settings stay pasted; the rest are rendered when they're opened"
+              title="Stop after this photo: the settings stay pasted; the rest are brought up to date when they're opened"
             >
               Stop
             </button>
@@ -4466,7 +4474,6 @@ export default function App() {
       )}
       {mode === "edit" && (
       <div className="workspace">
-        {pasteProgress && <div className="busy-lock" aria-hidden="true" />}
         <div className="workspace__main">
           {findingSubject && findingSubject === currentPath && (
             <div className="subject-finding" role="status">
@@ -4564,9 +4571,10 @@ export default function App() {
             onDetailActive={onDetailActive}
             detailKey={`${currentPath}\u0001${engineKey}\u0001${creativeFull}`}
             onDetail={(rect, w, h, interactive) => (currentPath ? renderDetail(currentPath, engineSettingsRef.current, rect, w, h, interactive) : Promise.reject())}
-            removeOverlay={(img) => bokehBrush ? (
+            removeOverlay={(img, frame) => bokehBrush ? (
               <BokehBrushOverlay
                 image={img}
+                frame={frame}
                 keepStrokes={creative.bokeh.keepStrokes}
                 blurStrokes={creative.bokeh.blurStrokes}
                 onStroke={(m, stroke) => {
@@ -4595,17 +4603,19 @@ export default function App() {
             ) : patchTool ? (
               <PatchOverlay
                 image={img}
+                frame={frame}
                 patches={patchList}
                 mode={patchMode}
                 onMode={setPatchMode}
                 onAdd={(patch) => changeSpots((list) => [...list, patch])}
-                onChange={(index, patch) => changeSpots((list) => list.map((s, i) => (i === index ? patch : s)))}
+                onChange={(index, patch, key) => changeSpots((list) => list.map((s, i) => (i === index ? patch : s)), key ?? null)}
                 onDelete={(index) => changeSpots((list) => list.filter((_, i) => i !== index))}
                 onDone={() => setPatchTool(false)}
               />
             ) : gradientTool ? (
               <GradientOverlay
                 image={img}
+                frame={frame}
                 path={currentPath ?? undefined}
                 gradients={gradients}
                 onChange={(list, key) => {
@@ -4626,6 +4636,7 @@ export default function App() {
                 key={removeWhole}
                 startWhole={removeWhole > 0}
                 image={img}
+                frame={frame}
                 busy={removeBusy}
                 count={removals.filter((r) => !isPatch(r)).length}
                 canFind={canFind}
@@ -4736,6 +4747,12 @@ export default function App() {
                   bokehBrush={bokehBrush}
                   onBokehBrush={() => {
                     setPicker(null);
+                    // One tool at a time: opening the brush closes Crop, Remove, Masks and Patch (before,
+                    // the brush closed itself straight away while one of them was open).
+                    setCropping(false);
+                    setRemoving(false);
+                    setGradientTool(false);
+                    setPatchTool(false);
                     setBokehBrush((v) => !v);
                   }}
                   pickMistStart={picker === "mistStart"}

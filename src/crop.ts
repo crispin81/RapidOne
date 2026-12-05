@@ -107,8 +107,9 @@ export function cropToRatio(c: Crop, ratio: number, w: number, h: number): Crop 
  * The corners of the part `c` keeps, on the whole unturned photo (fractions, clockwise from top
  * left), for a photo `aspect` wide to 1 high: what Masks, Patch and Erase, which show the whole
  * photo, leave clear of their veil. The engine's geometry (crop.rs) run backwards: canvas corner,
- * back through the straighten, then back through the quarter turns. Keystone isn't followed (those
- * tools show the photo without it).
+ * back through the straighten, then back through the quarter turns. Keystone isn't followed. Since
+ * 29 Nov those tools show the photo as edited (photoFrame.ts), so this only matters for a picture
+ * made without the crop that is still up as they open.
  */
 export function cropOutline(c: Crop, aspect: number): [number, number][] {
   const q = ((c.quarter % 4) + 4) % 4;

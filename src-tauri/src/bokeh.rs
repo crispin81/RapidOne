@@ -852,6 +852,13 @@ pub fn apply(
             }).collect()
         }
     };
+    // Diagnostic (29 Nov, BOKEH_DUMP_DIR): the full-size sharp slab as a greyscale PNG. Off: nothing.
+    if let Ok(dir) = std::env::var("BOKEH_DUMP_DIR") {
+        let _ = std::fs::create_dir_all(&dir);
+        let img = image::GrayImage::from_fn(w as u32, h as u32, |x, y| image::Luma([(focus_full[y as usize * w + x as usize].clamp(0.0, 1.0) * 255.0) as u8]));
+        let _ = img.save(std::path::Path::new(&dir).join(format!("slab_{w}x{h}.png")));
+        eprintln!("[dump] slab {w}x{h}: focus {focus:.4} near_c {near_c:.4} far_c {far_c:.4} soft {c_soft:.4} snap_r {snap_r} refine {}", refine.is_some());
+    }
     // The slab on the working copy (each working pixel's share of it, averaged), so the blur
     // layers hold exactly the light the full-size slab doesn't: a face pixel the coarse depth map
     // called background no longer blooms into the background's blur round the face (28 Nov).
@@ -1167,6 +1174,17 @@ pub fn apply(
         let radii: Vec<usize> = [2usize, 4, 8, 16, 32].into_iter().filter(|r| *r < ww.max(wh)).collect();
         if front_a.iter().any(|a| *a > 1e-3) { fill_known(&known, &wgt, ww, wh, &radii, &known) } else { known }
     };
+    // How surely something behind is known near enough to carry in (0..1, smooth: a tent about as
+    // wide as the widest fill). Where nothing is, the near layers' own colour is taken as covering
+    // the pixel wholly: before, their cover there fell a little or a lot short of full (a blurred,
+    // see-through edge, or a surface split over several near layers), and what showed through was
+    // the unreached fill's own colour, black, a dark block with a straight edge where the fill's
+    // square window stopped reaching (29 Nov, P1368575: the hair over a mirror's frame).
+    let reach: Vec<f32> = {
+        let wgt: Vec<f32> = rest_a.iter().map(|a| ((a - 0.05) / 0.45).clamp(0.0, 1.0)).collect();
+        let r = 16usize.min(ww.max(wh) / 2).max(1);
+        box_blur(&box_blur(&wgt, ww, wh, r), ww, wh, r).into_iter().map(|v| (v / 0.05).clamp(0.0, 1.0)).collect()
+    };
     for i in 0..ww * wh {
         let a = out_a[i].max(1e-6);
         out_c[i] = out_c[i].map(|v| v / a);
@@ -1208,7 +1226,12 @@ pub fn apply(
             let mid: [f32; 3] = std::array::from_fn(|ch| b[ch] + (orig[ch] - b[ch]) * f);
             let front = sample_colour(&front_c, ww, wh, sx, sy);
             let front_cover = sample_scalar(&front_a, ww, wh, sx, sy).clamp(0.0, 1.0);
-            std::array::from_fn(|ch| front[ch] + mid[ch] * (1.0 - front_cover))
+            // Nothing known behind to show through: the near layers' colour fills their shortfall.
+            let known_behind = sample_scalar(&reach, ww, wh, sx, sy);
+            let cover = front_cover + (1.0 - front_cover) * (1.0 - known_behind);
+            let lift = if front_cover > 1e-4 { cover / front_cover } else { 1.0 };
+            let cover = if front_cover > 1e-4 { cover } else { front_cover };
+            std::array::from_fn(|ch| front[ch] * lift + mid[ch] * (1.0 - cover))
         })
         .collect();
     // Diagnostic (29 Nov, BOKEH_TRACE=1): each term of the final mix across the sharp slab's edge
@@ -1540,6 +1563,98 @@ mod tests {
             eprintln!("{name:11} row 80: {}", line.join(" "));
             eprintln!("{name:11} bg detail under stroke {:.3}, off stroke {:.3}", detail(&out, 200, 220, 72, 88), detail(&out, 200, 220, 130, 146));
         }
+    }
+
+    /// Diagnostic (29 Nov, bride's hair): a near, blurred head against a far wall, the focus on a
+    /// mid-distance subject, a Blur stroke over the head's top. Writes the render with the stroke
+    /// sending pixels to the far end (old) and to the nearby background (new) to BOKEH_DIAG_DIR.
+    #[test]
+    #[ignore]
+    fn blur_stroke_square_block_diag() {
+        let dir = std::env::var("BOKEH_DIAG_DIR").unwrap_or_else(|_| "/tmp/bokeh-diag".into());
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (w, h) = (900usize, 600usize);
+        let (cx, cy, rad) = (300.0f32, 380.0f32, 200.0f32);
+        let head = |x: f32, y: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < rad;
+        let subj = |x: f32, y: f32| (600.0..800.0).contains(&x) && y > 150.0;
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| {
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            let chk = ((i % w) / 6 + (i / w) / 6) % 2 == 0;
+            if head(x, y) { if chk { [0.8, 0.5, 0.3] } else { [0.3, 0.15, 0.05] } }
+            else if subj(x, y) { if chk { [0.9; 3] } else { [0.5; 3] } }
+            else if chk { [0.5, 0.5, 0.6] } else { [0.25, 0.25, 0.3] }
+        }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        let (dw, dh) = (w / 2, h / 2);
+        let data: Vec<f32> = (0..dw * dh).map(|i| {
+            let (x, y) = (((i % dw) as f32 + 0.5) * 2.0, ((i / dw) as f32 + 0.5) * 2.0);
+            if head(x, y) { 0.95 } else if subj(x, y) { 0.5 } else { 0.15 }
+        }).collect();
+        let grid = Grid { w: dw, h: dh, data };
+        let depth = Refined { control: Arc::new(grid.clone()), sky: None, edges: Some(Arc::new(EdgeMaps::flat(&grid))), anchors: Some((1.0, 100.0)), focal_px: Some(300.0), ground: None, normals: None };
+        let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 60.0, focus_auto: false, focus_u: 0.78, focus_v: 0.6, protect_subject: 0.0, ..Default::default() };
+        let painted = Bokeh { blur_strokes: vec![stroke_over(0.2, 0.5, 0.33, 0.12)], ..base.clone() };
+        let save = |name: &str, img: &SceneImage| {
+            let mut out = image::RgbImage::new(w as u32, h as u32);
+            for (i, p) in img.px.iter().enumerate() {
+                let v = |c: f32| (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+                out.put_pixel((i % w) as u32, (i / w) as u32, image::Rgb([v(p[0]), v(p[1]), v(p[2])]));
+            }
+            out.save(dir.join(name)).unwrap();
+        };
+        save("plain.png", &apply(&image, &depth, &base, None, None, None, 0.0).unwrap());
+        OLD_BLUR.with(|o| o.set(true));
+        save("stroke_old.png", &apply(&image, &depth, &painted, None, None, None, 0.0).unwrap());
+        OLD_BLUR.with(|o| o.set(false));
+        save("stroke_new.png", &apply(&image, &depth, &painted, None, None, None, 0.0).unwrap());
+    }
+
+    /// Diagnostic (29 Nov, P1368575): a soft, out-of-focus head whose blurred edge spills over a
+    /// strip the depth map puts at the focus distance (a mirror frame), the strip's top ramping
+    /// into the far wall. Writes the render to BOKEH_DIAG_DIR and prints a row and a column across
+    /// the strip's edges.
+    #[test]
+    #[ignore]
+    fn soft_spill_over_an_in_focus_strip_diag() {
+        let dir = std::env::var("BOKEH_DIAG_DIR").unwrap_or_else(|_| "/tmp/bokeh-diag".into());
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (w, h) = (1500usize, 1000usize);
+        let (cx, cy, rad, soft) = (430.0f32, 330.0f32, 200.0f32, 120.0f32);
+        let head_a = |x: f32, y: f32| (0.5 - (((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad) / soft).clamp(0.0, 1.0);
+        let in_strip = |x: f32| (560.0..700.0).contains(&x);
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| {
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            let bg = if in_strip(x) { [0.45, 0.42, 0.35] } else { [0.5, 0.5, 0.58] };
+            let a = head_a(x, y);
+            std::array::from_fn(|c| bg[c] + ([0.35, 0.18, 0.07][c] - bg[c]) * a)
+        }).collect();
+        let image = SceneImage { width: w, height: h, px, source_long: w };
+        let (dw, dh) = (w / 3, h / 3);
+        let data: Vec<f32> = (0..dw * dh).map(|i| {
+            let (x, y) = (((i % dw) as f32 + 0.5) * 3.0, ((i / dw) as f32 + 0.5) * 3.0);
+            if in_strip(x) { 0.1 + 0.4 * (y / 250.0).clamp(0.0, 1.0) } else if head_a(x, y) > 0.5 { 0.95 } else { 0.1 }
+        }).collect();
+        let grid = Grid { w: dw, h: dh, data };
+        let depth = Refined { control: Arc::new(grid.clone()), sky: None, edges: Some(Arc::new(EdgeMaps::flat(&grid))), anchors: Some((1.0, 100.0)), focal_px: Some(300.0), ground: None, normals: None };
+        let base = Bokeh { enabled: true, mode: BokehMode::Manual, amount: 60.0, focus_auto: false, focus_u: 630.0 / w as f32, focus_v: 0.8, protect_subject: 0.0, ..Default::default() };
+        let out = apply(&image, &depth, &base, None, None, None, 0.0).unwrap();
+        let mut img = image::RgbImage::new(w as u32, h as u32);
+        for (i, p) in out.px.iter().enumerate() {
+            let v = |c: f32| (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+            img.put_pixel((i % w) as u32, (i / w) as u32, image::Rgb([v(p[0]), v(p[1]), v(p[2])]));
+        }
+        img.save(dir.join("spill.png")).unwrap();
+        let l = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        let row: Vec<String> = (520..620).step_by(4).map(|x| format!("{:.3}", l(out.px[200 * w + x]))).collect();
+        eprintln!("row 400 x 520..620: {}", row.join(" "));
+        let row_in: Vec<String> = (520..620).step_by(4).map(|x| format!("{:.3}", l(image.px[200 * w + x]))).collect();
+        let col_in: Vec<String> = (0..400).step_by(10).map(|y| format!("{:.3}", l(image.px[y * w + 600]))).collect();
+        eprintln!("input col 600:   {}", col_in.join(" "));
+        eprintln!("input row 400:     {}", row_in.join(" "));
+        let col: Vec<String> = (0..400).step_by(10).map(|y| format!("{:.3}", l(out.px[y * w + 600]))).collect();
+        eprintln!("col 600 y 0..300: {}", col.join(" "));
     }
 
     #[test]

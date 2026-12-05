@@ -15,6 +15,8 @@
 //! they behave exactly as they do on the desktop. Events (photos arriving during a scan, render
 //! progress) reach the browser by long polling `/events`.
 //!
+//! Cull's calls (`CULL_ALLOWED`) go the same way; its previews are fetched from `/rcthumb/`.
+//!
 //! `/speed` keeps the stage 1 speed test page (Exposure only).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -57,7 +59,7 @@ const EVENT_WAIT: Duration = Duration::from_secs(20);
 const COOKIE: &str = "ro_stream";
 
 /// The Edit calls the browser can make, Creative's (depth, Bokeh, Mist, Relight) included. Not: export, deleting or moving photos, choosing files,
-/// downloads, app settings, presets written to disk, Cull and Retouch, closing the app.
+/// downloads, app settings, presets written to disk, Retouch, closing the app (Cull's are `CULL_ALLOWED`).
 const ALLOWED: &[&str] = &[
     "adobe_color_available",
     "auto_style_list",
@@ -126,6 +128,27 @@ const ALLOWED: &[&str] = &[
     "warm_lite",
     "write_sidecar",
 ];
+
+/// Cull's calls (the RapidCulling module, Chris 4 Dec 2026): looking through the folder, grouping,
+/// stars, picks and rejects. Not: moving files (Organise, Move), the phone page and phone app, the
+/// favourite and recent folders (other folders on this computer). Every photo or folder they name
+/// must be in the folder open on this computer, as for Edit's calls.
+const CULL_ALLOWED: &[&str] = &[
+    "plugin:rapidculling|folder_views",
+    "plugin:rapidculling|get_full_preview",
+    "plugin:rapidculling|get_grouping",
+    "plugin:rapidculling|recompute_groups",
+    "plugin:rapidculling|refresh_flags",
+    "plugin:rapidculling|scan_folder",
+    "plugin:rapidculling|set_grouping",
+    "plugin:rapidculling|set_pick",
+    "plugin:rapidculling|set_rating",
+    "plugin:rapidculling|set_rating_and_pick",
+];
+
+/// Cull's grid and loupe previews: `/rcthumb/<photo path>` in the browser, answered by the module's
+/// own `rcthumb://` handler (only previews it made, never the file itself).
+const THUMB_ROUTE: &str = "/rcthumb/";
 
 /// What the QR pop-up shows.
 #[derive(serde::Serialize, Clone, Default)]
@@ -488,9 +511,40 @@ fn handle(shared: &Shared, mut req: tiny_http::Request) {
                 Err(e) => json(req, 500, &serde_json::json!({ "error": e })),
             }
         }
+        (r, tiny_http::Method::Get) if r.starts_with(THUMB_ROUTE) => serve_thumb(shared, req, &r[THUMB_ROUTE.len()..]),
         (_, tiny_http::Method::Get) => serve_ui(shared, req, route, query),
         _ => respond(req, 404, "text/plain", b"Not found".to_vec(), &[]),
     }
+}
+
+/// A Cull preview (`encoded`: the photo's path, as the browser's `encodeURIComponent` wrote it), for
+/// a photo in the folder open on this computer.
+fn serve_thumb(shared: &Shared, req: tiny_http::Request, encoded: &str) {
+    let path = percent_decode(encoded);
+    let folder = shared.current.lock().unwrap().folder.clone();
+    if path.is_empty() || !folder.as_deref().is_some_and(|f| is_inside(&path, f)) {
+        return respond(req, 404, "text/plain", Vec::new(), &[]);
+    }
+    let Ok(request) = tauri::http::Request::builder().uri(format!("http://localhost/{encoded}")).body(Vec::new()) else {
+        return respond(req, 404, "text/plain", Vec::new(), &[]);
+    };
+    let answer = tauri_plugin_rapidculling::thumbs::respond(&request);
+    if answer.status() != tauri::http::StatusCode::OK {
+        return respond(req, 404, "text/plain", Vec::new(), &[]);
+    }
+    let mut r = tiny_http::Response::from_data(answer.body().to_vec());
+    for (k, v) in [
+        ("Content-Type", "image/jpeg"),
+        // The address carries the scan's number (`?v=`), so a photo read again gets a new one.
+        ("Cache-Control", "private, max-age=31536000, immutable"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+    ] {
+        if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            r.add_header(h);
+        }
+    }
+    let _ = req.respond(r);
 }
 
 fn percent_decode(s: &str) -> String {
@@ -666,7 +720,7 @@ fn dispatch(shared: &Shared, command: &str, args: serde_json::Value) -> Result<s
         }
         _ => {}
     }
-    if !ALLOWED.contains(&command) {
+    if !ALLOWED.contains(&command) && !CULL_ALLOWED.contains(&command) {
         return Err(format!("{command} isn't available in RapidOne Streaming"));
     }
     check_paths(&args, current.folder.as_deref())?;
@@ -869,6 +923,14 @@ mod tests {
         assert!(check_paths(&serde_json::json!({ "paths": [inside, outside] }), Some(folder)).is_err());
         assert!(check_paths(&serde_json::json!({ "path": inside }), None).is_err());
         assert!(check_paths(&serde_json::json!({ "settings": {} }), None).is_ok());
+    }
+
+    #[test]
+    fn cull_never_moves_files_or_reaches_other_folders() {
+        for name in ["move_items", "organise_folder", "add_favourite", "remove_favourite", "folder_lists", "phone_start", "phone_app_unpair"] {
+            assert!(!CULL_ALLOWED.contains(&format!("plugin:rapidculling|{name}").as_str()), "{name}");
+        }
+        assert!(CULL_ALLOWED.iter().all(|c| c.starts_with("plugin:rapidculling|")));
     }
 
     #[test]

@@ -5,12 +5,15 @@ import { BarGrip, useFloatingBar } from "../floatingBar";
 import { IS_MAC } from "../macKeys";
 import { BRUSH_PX_MAX, BRUSH_PX_MIN, stepSize, useSpacePan } from "../brushKeys";
 import HSlider from "./HSlider";
+import { place, type PhotoFrame } from "../photoFrame";
 
 type Area = [number, number, number, number];
 
 interface Props {
-  /** The displayed photo (uncropped, upright, no keystone while removing). */
+  /** The displayed photo, as edited (cropped, turned, keystoned). */
   image: HTMLImageElement | null;
+  /** How the whole upright photo (where every mark lives) lands on it; null: it is the photo. */
+  frame?: PhotoFrame | null;
   /** A removal or search is running. */
   busy: boolean;
   /** Removals on this photo so far. */
@@ -87,9 +90,9 @@ function paint(ctx: CanvasRenderingContext2D, strokes: Stroke[], w: number, h: n
  *   outlined first: Tab picks the next, Enter removes the picked one,
  *   Shift+Enter removes them all. Without SAM 3 (or if it finds nothing),
  *   Klein looks for it in the whole photo.
- * The photo shows uncropped while this is open, like Crop. Esc: back / done.
+ * The photo shows as edited; the marks are drawn through `frame` (photoFrame.ts). Esc: back / done.
  */
-export default function RemoveOverlay({ image, busy, count, canFind, onRemove, onRemoveAll, onRemovePainted, onFind, onClearAll, onRetry, onDone, modes, onMode, startWhole = false, removed, onUndoOne }: Props) {
+export default function RemoveOverlay({ image, frame, busy, count, canFind, onRemove, onRemoveAll, onRemovePainted, onFind, onClearAll, onRetry, onDone, modes, onMode, startWhole = false, removed, onUndoOne }: Props) {
   const download = useSyncExternalStore(subscribeGpuRemoverDownload, getGpuRemoverDownload);
   const bar = useFloatingBar("remove");
   const layer = useRef<HTMLDivElement>(null);
@@ -97,6 +100,10 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
   const [box, setBox] = useState<Area | null>(startWhole ? [0, 0, 1, 1] : null);
   const whole = box !== null && box[0] <= 0 && box[1] <= 0 && box[2] >= 1 && box[3] >= 1;
   const [what, setWhat] = useState("");
+  // GPU (Smarter) takes no words at all (Chris, 29 Nov): it removes exactly what's marked, with its
+  // own fixed instruction, so the words box isn't shown and nothing typed earlier is used.
+  const gpu = modes?.mode === "medium";
+  const said = gpu ? "" : what.trim();
   const [finding, setFinding] = useState(false);
   const [matches, setMatches] = useState<Outline[] | null>(null);
   const [picked, setPicked] = useState(0);
@@ -113,23 +120,19 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
   useEffect(() => {
     if (startWhole) input.current?.focus();
   }, [startWhole]);
+  // "Remove by words" (Ctrl+E, the whole photo selected) isn't offered on GPU (Smarter).
+  useEffect(() => {
+    if (gpu && whole) setBox(null);
+  }, [gpu, whole]);
 
-  // The photo's rectangle inside this layer, in pixels.
-  const photoRect = () => {
-    if (!image || !layer.current) return null;
-    const r = image.getBoundingClientRect();
-    const l = layer.current.getBoundingClientRect();
-    return { left: r.left - l.left, top: r.top - l.top, width: r.width, height: r.height };
-  };
+  // The whole photo's space in this layer (photoFrame.ts): its size in pixels, placed (and turned,
+  // warped) over the picture as shown.
+  const photoRect = () => place(image, layer.current, frame);
 
   const toFraction = (clientX: number, clientY: number) => {
-    const p = photoRect();
-    const l = layer.current?.getBoundingClientRect();
-    if (!p || !l) return null;
-    return {
-      x: Math.min(1, Math.max(0, (clientX - l.left - p.left) / p.width)),
-      y: Math.min(1, Math.max(0, (clientY - l.top - p.top) / p.height)),
-    };
+    const f = photoRect()?.toFraction(clientX, clientY);
+    if (!f) return null;
+    return { x: Math.min(1, Math.max(0, f[0])), y: Math.min(1, Math.max(0, f[1])) };
   };
 
   const reset = () => {
@@ -155,9 +158,8 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
 
   const submitPainted = () => {
     if (!strokes.length || busy || !image) return;
-    // The mask at the preview's own resolution: white where painted.
-    const w = image.naturalWidth || 2400;
-    const h = image.naturalHeight || 1600;
+    // The mask at the preview's own resolution (the whole photo at the picture's scale): white where painted.
+    const [w, h] = photoRect()?.natural ?? [image.naturalWidth || 2400, image.naturalHeight || 1600];
     const off = document.createElement("canvas");
     off.width = w;
     off.height = h;
@@ -166,13 +168,13 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, w, h);
     paint(ctx, strokes, w, h, "#fff");
-    onRemovePainted(off.toDataURL("image/png"), what.trim());
+    onRemovePainted(off.toDataURL("image/png"), said);
     reset();
   };
 
   const removePicked = (all: boolean) => {
     if (!matches?.length || busy) return;
-    const words = what.trim();
+    const words = said;
     if (all) {
       onRemoveAll(matches, words);
       reset();
@@ -222,7 +224,7 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
       return;
     }
     if (!box) return;
-    const words = what.trim();
+    const words = said;
     // The whole photo needs words to find the object by.
     if (whole && !words) {
       input.current?.focus();
@@ -292,8 +294,8 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
   });
 
   const p = photoRect();
-  const at = (a: Area) =>
-    p ? { left: p.left + a[0] * p.width, top: p.top + a[1] * p.height, width: (a[2] - a[0]) * p.width, height: (a[3] - a[1]) * p.height } : undefined;
+  // A box on the photo, in the photo space's pixels.
+  const at = (a: Area) => (p ? { left: a[0] * p.width, top: a[1] * p.height, width: (a[2] - a[0]) * p.width, height: (a[3] - a[1]) * p.height } : undefined);
   const shown = box && !matches ? at(box) : undefined;
   const working = busy || finding;
   // Space held: the brush steps aside so a drag pans the zoomed photo (CLAUDE.md, "Brushes").
@@ -377,7 +379,9 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
         setTimeout(() => input.current?.focus(), 0);
       }}
     >
-      {matches && p &&
+      {p && (
+        <div className="photo-space" style={p.style}>
+      {matches &&
         matches.map((m, i) => (
           <div key={m.outline}>
             <img
@@ -385,26 +389,36 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
               src={m.overlay}
               alt=""
               draggable={false}
-              style={{ left: p.left, top: p.top, width: p.width, height: p.height }}
+              style={{ left: 0, top: 0, width: p.width, height: p.height, clipPath: p.clip }}
             />
             {i === picked && <div className={`remove-box remove-box--found${busy ? " remove-box--busy" : ""}`} style={at(m.area)} />}
           </div>
         ))}
       {shown && <div className={`remove-box${whole ? " remove-box--whole" : ""}${working ? " remove-box--busy" : ""}`} style={shown} />}
+      {tool === "brush" && (
+        <canvas
+          ref={canvas}
+          className="remove-paint"
+          style={{ left: 0, top: 0, width: p.width, height: p.height, clipPath: p.clip }}
+        />
+      )}
+        </div>
+      )}
       {/* A pin on each removal, numbered in the order made: click to undo just that one (Chris, 21
           Nov). Hidden while a box is drawn or a removal runs. */}
       {onUndoOne &&
         !box &&
         !working &&
         removed?.map((r, i) => {
-          const a = at(r.area);
-          if (!a) return null;
+          if (!p) return null;
+          // Upright on screen, at the middle of what was removed.
+          const [px, py] = p.toLayer((r.area[0] + r.area[2]) / 2, (r.area[1] + r.area[3]) / 2);
           return (
             <button
               key={r.file}
               type="button"
               className="removepin"
-              style={{ left: a.left + a.width / 2, top: a.top + a.height / 2 }}
+              style={{ left: px, top: py }}
               title={`Removal ${i + 1}: click to undo it`}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
@@ -422,13 +436,6 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
         <svg className="remove-brush-cursor gradient-cursor" width="100%" height="100%">
           <circle cx={cursor.x} cy={cursor.y} r={brushPx / 2} />
         </svg>
-      )}
-      {tool === "brush" && p && (
-        <canvas
-          ref={canvas}
-          className={`remove-paint${working ? " remove-box--busy" : ""}`}
-          style={{ left: p.left, top: p.top, width: p.width, height: p.height }}
-        />
       )}
       <div ref={bar.ref} style={{ ...bar.style, pointerEvents: "auto" }} className="cropbar removebar" onPointerDown={(e) => e.stopPropagation()}>
         <BarGrip bar={bar} />
@@ -537,11 +544,11 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
         ) : matches ? (
           <>
             <span className="removebar__found">
-              {!what.trim()
+              {!said
                 ? "Outlined: Enter removes it, Esc to redraw"
                 : matches.length === 1
-                  ? `1 "${what.trim()}" found`
-                  : `${picked + 1} of ${matches.length} "${what.trim()}" found`}
+                  ? `1 "${said}" found`
+                  : `${picked + 1} of ${matches.length} "${said}" found`}
             </span>
             {matches.length > 1 && <span className="removebar__keys">Tab: next</span>}
             <button type="button" className="is-primary" onClick={() => removePicked(false)} title="Remove the outlined one (Enter)">
@@ -555,6 +562,11 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
           </>
         ) : (
           <>
+            {gpu ? (
+              <span className="removebar__found">
+                {tool === "brush" ? (strokes.length ? "Enter to remove" : `Paint over what to remove ([ ] size: ${brushPx} px)`) : box ? "Enter to remove" : "Drag a box round what to remove"}
+              </span>
+            ) : (
             <input
               ref={input}
               type="text"
@@ -588,10 +600,11 @@ export default function RemoveOverlay({ image, busy, count, canFind, onRemove, o
                 }
               }}
             />
+            )}
             <button
               type="button"
               className="is-primary"
-              disabled={tool === "brush" ? !strokes.length : !box || (whole && !what.trim())}
+              disabled={tool === "brush" ? !strokes.length : !box || (whole && !said)}
               onClick={() => void submit()}
               title={whole && canFind ? "Find it (Enter)" : "Remove it (Enter)"}
             >

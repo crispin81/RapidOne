@@ -10,7 +10,8 @@ import { previewTransform } from "../transform";
 import type { FullPreview, PhotoInfo, ViewerImage } from "../types";
 import { RotateCcw, RotateCw } from "lucide-react";
 import { BarGrip, useFloatingBar } from "../floatingBar";
-import { CROP_ASPECTS, NO_CROP, aspectRatio, cropOutline, cropToRatio, fitCrop, isNoCrop, straightCrop, type Crop } from "../crop";
+import { CROP_ASPECTS, NO_CROP, aspectRatio, cropOutline, cropToRatio, fitCrop, isNoCrop, type Crop } from "../crop";
+import { photoFrame, placeBox, type PhotoFrame } from "../photoFrame";
 import CropOverlay from "./CropOverlay";
 import UpdateChip from "./UpdateChip";
 import GridScene, { PHOTO_RING, corridorFalloff, corridorPath, type Box } from "./GridScene";
@@ -114,10 +115,12 @@ interface Props {
   onCrop: (c: Crop) => void;
   onCropAspect: (a: string) => void;
   onCropDone: () => void;
-  /** The Remove tool is open (the photo shows uncropped, no keystone, like Crop). */
+  /** A tool that marks the photo is open (Remove, Masks, Patch, Bokeh's brush): the photo shows as
+   *  edited (cropped, turned, keystoned) and the tool draws through the frame it's handed. */
   removing?: boolean;
-  /** Its overlay, given the displayed photo. */
-  removeOverlay?: (image: HTMLImageElement | null) => ReactNode;
+  /** Its overlay, given the displayed photo and how the photo's own frame lands on it (null:
+   *  nothing moves it, the picture is the whole upright photo). */
+  removeOverlay?: (image: HTMLImageElement | null, frame: PhotoFrame | null) => ReactNode;
   /** The overlay works zoomed in too (the gradient tools): zoom stays on
    *  while it's open, and it's handed the zoomed picture. */
   overlayZooms?: boolean;
@@ -499,23 +502,12 @@ export default function Viewer({
   const clipOutline =
     removing && !cropping && !isNoCrop(crop) && onScreen?.engine && onScreen.uncropped ? cropOutline(crop, aspect) : null;
   const clipPath = clipOutline ? `polygon(${clipOutline.map(([x, y]) => `${x * 100}% ${y * 100}%`).join(", ")})` : undefined;
-  // The crop is a window onto the photo: with a plain crop, Masks, Patch and Erase work over the
-  // cropped picture as it is. Their marks live on the whole photo, so they're handed a stand-in
-  // for it (invisible, the whole photo's size and place, the crop lined up with the picture on
-  // screen) to measure instead of the picture: everything they place lines up, nothing is
-  // re-rendered, and what lies outside the crop is kept for a later re-crop.
-  const windowed = Boolean(removing && !cropping && !isNoCrop(crop) && straightCrop(crop) && onScreen?.engine && !onScreen.uncropped);
-  const [proxyEl, setProxyEl] = useState<HTMLImageElement | null>(null);
-  const [zoomProxyEl, setZoomProxyEl] = useState<HTMLImageElement | null>(null);
-  const cropW = Math.max(1e-6, crop.x1 - crop.x0);
-  const cropH = Math.max(1e-6, crop.y1 - crop.y0);
-  // Its pixel size is the whole photo's at the preview's scale (Erase paints its mask at that size).
-  const proxySrc =
-    windowed && preview
-      ? `data:image/svg+xml,${encodeURIComponent(
-          `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(preview.width / cropW)}" height="${Math.round(preview.height / cropH)}"/>`,
-        )}`
-      : undefined;
+  // The tools that mark the photo (Masks, Patch, Remove, Bokeh's brush) see it as edited: cropped,
+  // straightened, turned and keystoned. Their marks live on the whole upright photo, so they're
+  // handed the map from it to the picture on screen (photoFrame.ts) and draw through it: everything
+  // they place lines up, and what lies outside the crop is kept for a later re-crop.
+  const keystone = { vertical: values.vertical ?? 0, horizontal: values.horizontal ?? 0, rotate: values.rotate ?? 0, scale: values.scale ?? 100 };
+  const toolFrame = removing && !cropping ? photoFrame(crop, keystone, aspect) : null;
   // The alignment grid's rows: square cells, twelve across.
   const gridRows = Math.max(2, Math.round(12 / aspect));
   // Full frame (F), or D65 Glow off (no corridor to make room for): the photo fills the viewer.
@@ -1254,24 +1246,6 @@ export default function Viewer({
                   ))}
                 </svg>
               )}
-              {proxySrc && (
-                <img
-                  ref={setProxyEl}
-                  className="viewer__proxy"
-                  src={proxySrc}
-                  data-picture={onScreen?.src}
-                  data-window={`${crop.x0},${crop.y0},${crop.x1},${crop.y1}`}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  style={{
-                    left: `${(-crop.x0 / cropW) * 100}%`,
-                    top: `${(-crop.y0 / cropH) * 100}%`,
-                    width: `${100 / cropW}%`,
-                    height: `${100 / cropH}%`,
-                  }}
-                />
-              )}
               {comparing && compareSrc && (
                 // Before: RapidOne's render with no edit (as Lightroom's), or the camera's own JPEG, over the picture.
                 <img className="viewer__img viewer__img--over" src={compareSrc} alt={photo.fileName} draggable={false} />
@@ -1382,24 +1356,6 @@ export default function Viewer({
                     }}
                   />
                 )}
-                {proxySrc && (
-                  <img
-                    ref={setZoomProxyEl}
-                    className="viewer__proxy"
-                    src={proxySrc}
-                    data-picture={onScreen?.src}
-                    data-window={`${crop.x0},${crop.y0},${crop.x1},${crop.y1}`}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                    style={{
-                      left: layerPlace.left - (crop.x0 / cropW) * layerPlace.w,
-                      top: layerPlace.top - (crop.y0 / cropH) * layerPlace.h,
-                      width: layerPlace.w / cropW,
-                      height: layerPlace.h / cropH,
-                    }}
-                  />
-                )}
               </div>
             )}
             {/* The Creative Depth picture: the photo's depth, warm near and cool far, over the
@@ -1411,12 +1367,11 @@ export default function Viewer({
                 alt=""
                 aria-hidden="true"
                 draggable={false}
-                style={{
-                  left: layerPlace.left - (crop.x0 / cropW) * layerPlace.w,
-                  top: layerPlace.top - (crop.y0 / cropH) * layerPlace.h,
-                  width: layerPlace.w / cropW,
-                  height: layerPlace.h / cropH,
-                }}
+                style={(() => {
+                  // Through the crop, straighten, quarter turns and keystone (photoFrame.ts), clipped to the picture.
+                  const b = placeBox(layerPlace.left, layerPlace.top, layerPlace.w, layerPlace.h, [1, 1], photoFrame(crop, keystone, aspect));
+                  return { ...b.style, clipPath: b.clip };
+                })()}
               />
             )}
             {/* The zoom controls live in the top bar (Fit, and the percentage), not over the photo. */}
@@ -1430,7 +1385,7 @@ export default function Viewer({
                 the picker seemed not to open again, 1 Nov): the colour is read from the photo itself. */}
             {pickOverlay && !removing && !cropping && shown && !wholeOfCropped(shown.uncropped) && pickOverlay(placed ? zoomImgEl : imgEl)}
             {lightOverlay && !removing && !cropping && shown && lightOverlay(placed ? zoomImgEl : imgEl)}
-            {removing && preview?.path === photo.path && !preview.pending && removeOverlay?.(placed && overlayZooms ? (windowed ? zoomProxyEl : zoomImgEl) : windowed ? proxyEl : imgEl)}
+            {removing && preview?.path === photo.path && !preview.pending && removeOverlay?.(placed && overlayZooms ? zoomImgEl : imgEl, toolFrame)}
             {cropping && preview?.path === photo.path && !preview.pending && (
               <>
                 <CropOverlay

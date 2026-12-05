@@ -3,14 +3,17 @@ import { Eraser, Focus, Paintbrush, Trash2, Waves } from "lucide-react";
 import { BRUSH_FEATHER, type Stroke } from "../gradients";
 import { BarGrip, useFloatingBar } from "../floatingBar";
 import HSlider from "./HSlider";
+import { place, type PhotoFrame } from "../photoFrame";
 import { BRUSH_PX_MAX, BRUSH_PX_MIN, stepSize, useBracketKeys, useSpacePan } from "../brushKeys";
 
 /** What a stroke does: keeps what it covers sharp, blurs it, or takes paint away. */
 export type BokehBrushMode = "keep" | "blur" | "erase";
 
 interface Props {
-  /** The displayed photo (uncropped, upright, no keystone while the brush is open). */
+  /** The displayed photo, as edited (cropped, turned, keystoned). */
   image: HTMLImageElement | null;
+  /** How the whole upright photo (where the strokes live) lands on it; null: it is the photo. */
+  frame?: PhotoFrame | null;
   keepStrokes: Stroke[];
   blurStrokes: Stroke[];
   /** A stroke finished: Keep sharp, Blur, or (erase) taken out of both. */
@@ -48,7 +51,7 @@ function kept(): { size: number; feather: number } {
  * so a rough stroke round hair is enough. Works with a mouse, a pen, or one finger on a touch
  * screen (a second finger cancels the stroke, so a pinch to zoom never paints). Esc / Done closes.
  */
-export default function BokehBrushOverlay({ image, keepStrokes, blurStrokes, onStroke, onClear, onFeather, blurDepth = 0, onBlurDepth, onDone }: Props) {
+export default function BokehBrushOverlay({ image, frame, keepStrokes, blurStrokes, onStroke, onClear, onFeather, blurDepth = 0, onBlurDepth, onDone }: Props) {
   const layer = useRef<HTMLDivElement>(null);
   const bar = useFloatingBar("bokeh-brush");
   // Blur first (Chris, 29 Nov): it's usually blur the depth map missed.
@@ -173,17 +176,13 @@ export default function BokehBrushOverlay({ image, keepStrokes, blurStrokes, onS
     };
   }, []);
 
-  const photoRect = () => {
-    if (!image || !layer.current) return null;
-    const r = image.getBoundingClientRect();
-    const l = layer.current.getBoundingClientRect();
-    return { left: r.left - l.left, top: r.top - l.top, width: r.width, height: r.height };
-  };
+  // The whole photo's space in this layer (photoFrame.ts): sized, placed, turned and warped over
+  // the picture as shown. The strokes and the ring are drawn in it.
+  const photoRect = () => place(image, layer.current, frame);
   const toFraction = (clientX: number, clientY: number): Pt | null => {
     const p = photoRect();
-    const l = layer.current?.getBoundingClientRect();
-    if (!p || !l || p.width < 1) return null;
-    return [(clientX - l.left - p.left) / p.width, (clientY - l.top - p.top) / p.height];
+    if (!p || p.width < 1) return null;
+    return p.toFraction(clientX, clientY);
   };
   const finish = () => {
     const pts = painting;
@@ -195,7 +194,7 @@ export default function BokehBrushOverlay({ image, keepStrokes, blurStrokes, onS
 
   const p = photoRect();
   const pathOf = (pts: Pt[]) =>
-    p ? pts.map(([x, y], i) => `${i ? "L" : "M"}${(p.left + x * p.width).toFixed(1)},${(p.top + y * p.height).toFixed(1)}`).join(" ") + (pts.length === 1 ? " l0.01,0" : "") : "";
+    p ? pts.map(([x, y], i) => `${i ? "L" : "M"}${(x * p.width).toFixed(1)},${(y * p.height).toFixed(1)}`).join(" ") + (pts.length === 1 ? " l0.01,0" : "") : "";
   // A list's paint as the engine applies it, roughly: its strokes in order in a mask, paint white and
   // erase black, so a later erase takes paint away and later paint goes back over it.
   // Each stroke drawn as the engine paints it (Chris, 29 Nov): full out to (1 - feather) of its
@@ -275,7 +274,8 @@ export default function BokehBrushOverlay({ image, keepStrokes, blurStrokes, onS
       }}
     >
       {p && (
-        <svg className="patch-svg bokehbrush-svg" width="100%" height="100%">
+        <div className="photo-space" style={p.style}>
+        <svg className="patch-svg bokehbrush-svg" width="100%" height="100%" style={{ clipPath: p.clip }}>
           <defs>
             {keepPaint && maskOf("bokehbrush-keep", keepStrokes, live2 && using !== "blur" ? live2 : null)}
             {blurPaint && maskOf("bokehbrush-blur", blurStrokes, live2 && using !== "keep" ? live2 : null)}
@@ -285,16 +285,17 @@ export default function BokehBrushOverlay({ image, keepStrokes, blurStrokes, onS
           {show && blurPaint && mode !== "keep" && <rect x="0" y="0" width="100%" height="100%" className="bokehbrush-mask" mask="url(#bokehbrush-blur)" />}
           {cursor && !spaceHeld && (
             <circle
-              cx={p.left + cursor[0] * p.width}
-              cy={p.top + cursor[1] * p.height}
+              cx={cursor[0] * p.width}
+              cy={cursor[1] * p.height}
               r={Math.max(2, radiusPx)}
               className={`bokehbrush-cursor bokehbrush-cursor--${using}`}
             />
           )}
           {cursor && !spaceHeld && feather > 0 && radiusPx * (1 - feather / 100) > 2 && (
-            <circle cx={p.left + cursor[0] * p.width} cy={p.top + cursor[1] * p.height} r={radiusPx * (1 - feather / 100)} className="bokehbrush-cursor bokehbrush-cursor--inner" />
+            <circle cx={cursor[0] * p.width} cy={cursor[1] * p.height} r={radiusPx * (1 - feather / 100)} className="bokehbrush-cursor bokehbrush-cursor--inner" />
           )}
         </svg>
+        </div>
       )}
       <div ref={bar.ref} style={spaceHeld ? { ...bar.style, pointerEvents: "auto" } : bar.style} className="cropbar removebar bokehbrushbar" onPointerDown={(e) => e.stopPropagation()}>
         <BarGrip bar={bar} />

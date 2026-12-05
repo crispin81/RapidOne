@@ -15,7 +15,7 @@ interface Props {
   width?: number;
   title?: string;
   "aria-label"?: string;
-  /** A drag let go, a wheel step or a reset: for a setting sent once it settles (Patch's Feather). */
+  /** A drag let go, a wheel step or a reset: for a setting sent once it settles. */
   onCommit?: (value: number) => void;
 }
 

@@ -18,8 +18,16 @@ use std::sync::Mutex;
 
 pub const STEPS: usize = 4;
 /// Long edge GPU works at (1408: 12.5 s on an RTX 5070 Ti, 21 Nov), within MAX_CELLS.
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
 pub const SIDE: u32 = 1408;
+/// On Windows 1024 (Chris, 29 Nov). DirectML needs far more graphics memory than WebGPU for the
+/// same fill (RTX 5070 Ti, 1408x944: 14.0 GB against 8.2 GB), and Windows doesn't fail when the
+/// card is full: it moves the rest into system memory, and a 6 s fill then takes a minute or two
+/// (1664x1104: 19.4 GB, about 2 minutes). At 1024x688 DirectML peaks at 10.3 GB and takes 2.4 s.
+/// WebGPU on Windows was measured as the alternative (8-9 GB at any size, but 17 s at 1408): kept
+/// in mind for later.
+#[cfg(windows)]
+pub const SIDE: u32 = 1024;
 /// On a Mac 1024 (24 Nov, M1 Max, fp16 weights: 768x496 in 27 s but soft, 1024x672 in 54 s; 1408
 /// would be well over a minute; newer Macs are quicker). Chris chose 1024.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

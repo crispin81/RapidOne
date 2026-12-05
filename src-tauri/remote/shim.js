@@ -187,6 +187,15 @@
       if (args.url) window.open(args.url, "_blank", "noopener");
       return Promise.resolve(null);
     }
+    if (plugin === "rapidculling") {
+      // Cull's favourite and recent folders, and its phone page and app, belong to the computer
+      // (hidden here): their regular checks get an empty answer rather than an error.
+      if (name === "folder_lists") return Promise.resolve({ favourites: [], recent: [] });
+      if (name === "phone_app_paired") return Promise.resolve(false);
+      if (name === "phone_app_status") return Promise.resolve(null);
+      // The rest go to the computer, which answers only Cull's allowed calls (remote.rs CULL_ALLOWED).
+      return rpc(cmd, args);
+    }
     if (plugin) return Promise.reject(cmd + " isn't available in RapidOne Streaming");
     return rpc(cmd, args);
   }
@@ -264,6 +273,196 @@
     });
   }
 
+  // ---- Cull on a touch screen: the phone page's gestures on the big photo (Chris, 4 Dec 2026) ----
+  // Swipe left / right: the next / previous shot in the group; swipe up / down: the next / previous
+  // group; double tap: pick it or take the pick off (zoomed in: back out); pinch: zoom in on the full
+  // preview to check focus, one finger then moves it. The same sizes and timings as the phone page
+  // (RapidCulling plugin/phone/index.html). Each gesture presses Cull's own key (arrows, P), so it
+  // does exactly what the key does on the computer.
+  var cullTouch = null;
+  var cullLastTap = 0;
+  var cullZoom = null; // { box, img, path, s, x, y }
+  function cullKey(key) {
+    var code = key.length === 1 ? "Key" + key.toUpperCase() : key;
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keyup", { key: key, code: code, bubbles: true, cancelable: true }));
+  }
+  function cullStage(target) {
+    var el = target && target.closest ? target.closest(".loupe__main") : null;
+    return el && el.closest(".rapidculling") ? el : null;
+  }
+  function cullPhoto(stage) {
+    return stage.querySelector(":scope > img");
+  }
+  /** The photo's path, from its preview's address (`/rcthumb/<path>?v=`). */
+  function cullPathOf(img) {
+    var m = /\/rcthumb\/([^?]*)/.exec(img ? img.getAttribute("src") || "" : "");
+    try {
+      return m ? decodeURIComponent(m[1]) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function cullUnzoom() {
+    if (cullZoom) cullZoom.box.remove();
+    cullZoom = null;
+  }
+  // Zooming in: a copy of the photo over it (the module's own picture is left as it is), sharpened
+  // with the full preview as soon as the computer sends it.
+  function cullStartZoom(stage) {
+    var photo = cullPhoto(stage);
+    if (!photo) return null;
+    var path = cullPathOf(photo);
+    var box = document.createElement("div");
+    box.className = "stream-cull-zoom";
+    var img = document.createElement("img");
+    img.alt = "";
+    img.draggable = false;
+    img.src = photo.currentSrc || photo.src;
+    var s = stage.getBoundingClientRect();
+    var r = photo.getBoundingClientRect();
+    img.style.left = r.left - s.left + "px";
+    img.style.top = r.top - s.top + "px";
+    img.style.width = r.width + "px";
+    img.style.height = r.height + "px";
+    box.appendChild(img);
+    stage.appendChild(box);
+    cullZoom = { box: box, img: img, path: path, s: 1, x: 0, y: 0 };
+    if (path) {
+      var zoom = cullZoom;
+      rpc("plugin:rapidculling|get_full_preview", { path: path }).then(
+        function (full) {
+          if (cullZoom === zoom && full && full.imageBase64) img.src = full.imageBase64;
+        },
+        function () {}
+      );
+    }
+    return cullZoom;
+  }
+  function cullApply() {
+    if (cullZoom) cullZoom.img.style.transform = "translate(" + cullZoom.x + "px, " + cullZoom.y + "px) scale(" + cullZoom.s + ")";
+  }
+  /** Scale `s` about the point (cx, cy) on the screen, as the phone page. */
+  function cullZoomAt(s, cx, cy) {
+    if (!cullZoom) return;
+    var r = cullZoom.box.getBoundingClientRect();
+    var px = cx - r.left - parseFloat(cullZoom.img.style.left);
+    var py = cy - r.top - parseFloat(cullZoom.img.style.top);
+    var ns = Math.min(6, Math.max(1, s));
+    cullZoom.x = px - (px - cullZoom.x) * (ns / cullZoom.s);
+    cullZoom.y = py - (py - cullZoom.y) * (ns / cullZoom.s);
+    cullZoom.s = ns;
+    if (ns === 1) {
+      cullZoom.x = 0;
+      cullZoom.y = 0;
+    }
+    cullApply();
+  }
+  document.addEventListener(
+    "touchstart",
+    function (e) {
+      var stage = cullStage(e.target);
+      if (!stage) return;
+      // The photo changed since (a key, a thumbnail): the zoom was on the last one.
+      if (cullZoom && (!cullZoom.box.isConnected || cullZoom.path !== cullPathOf(cullPhoto(stage)))) cullUnzoom();
+      var t = e.touches;
+      if (t.length === 2) {
+        if (!cullZoom) cullStartZoom(stage);
+        cullTouch = {
+          pinch: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY),
+          s: cullZoom ? cullZoom.s : 1,
+          cx: (t[0].clientX + t[1].clientX) / 2,
+          cy: (t[0].clientY + t[1].clientY) / 2,
+        };
+      } else if (t.length === 1) {
+        cullTouch = { x: t[0].clientX, y: t[0].clientY, zx: cullZoom ? cullZoom.x : 0, zy: cullZoom ? cullZoom.y : 0, time: Date.now() };
+      }
+    },
+    { passive: true }
+  );
+  document.addEventListener(
+    "touchmove",
+    function (e) {
+      if (!cullTouch || !cullStage(e.target)) return;
+      var t = e.touches;
+      if (cullTouch.pinch && t.length === 2) {
+        e.preventDefault();
+        var d = Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+        cullZoomAt(cullTouch.s * (d / cullTouch.pinch), cullTouch.cx, cullTouch.cy);
+      } else if (!cullTouch.pinch && t.length === 1 && cullZoom) {
+        e.preventDefault();
+        cullZoom.x = cullTouch.zx + (t[0].clientX - cullTouch.x);
+        cullZoom.y = cullTouch.zy + (t[0].clientY - cullTouch.y);
+        cullApply();
+      }
+    },
+    { passive: false }
+  );
+  document.addEventListener(
+    "touchend",
+    function (e) {
+      if (!cullTouch || !cullStage(e.target)) return;
+      // No mouse events made up from the touch: they'd open the computer's hover magnifier, and a
+      // double tap would also be a double-click (a second pick).
+      e.preventDefault();
+      if (cullTouch.pinch) {
+        if (e.touches.length === 0) {
+          cullTouch = null;
+          // Pinched all the way back out: the module's own photo again.
+          if (cullZoom && cullZoom.s === 1) cullUnzoom();
+        }
+        return;
+      }
+      var c = e.changedTouches[0];
+      var dx = c.clientX - cullTouch.x;
+      var dy = c.clientY - cullTouch.y;
+      var quick = Date.now() - cullTouch.time < 600;
+      if (!cullZoom && quick && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) cullKey(dx < 0 ? "ArrowRight" : "ArrowLeft");
+      // Swipe up: the next group; down: the one before.
+      else if (!cullZoom && quick && Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.3) cullKey(dy < 0 ? "ArrowDown" : "ArrowUp");
+      else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+        var now = Date.now();
+        if (now - cullLastTap < 300) {
+          if (cullZoom) cullUnzoom();
+          else cullKey("p");
+          cullLastTap = 0;
+        } else cullLastTap = now;
+      }
+      cullTouch = null;
+    },
+    { passive: false }
+  );
+  document.addEventListener("touchcancel", function () {
+    cullTouch = null;
+  });
+  // A long press on the photo is the right-click (Cull: the next photo) on some tablets: not by touch.
+  var lastPointer = "mouse";
+  window.addEventListener(
+    "pointerdown",
+    function (e) {
+      lastPointer = e.pointerType;
+    },
+    true
+  );
+  window.addEventListener(
+    "contextmenu",
+    function (e) {
+      if ((lastPointer === "touch" || lastPointer === "pen") && cullStage(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
+  // A key (a laptop's keyboard) moves to another photo: the zoom was on this one.
+  window.addEventListener(
+    "keydown",
+    function () {
+      if (cullZoom) cullUnzoom();
+    },
+    true
+  );
+
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: function (event, eventId) {
       var m = listeners.get(event);
@@ -274,7 +473,9 @@
     invoke: invoke,
     transformCallback: transformCallback,
     unregisterCallback: unregisterCallback,
-    convertFileSrc: function (path) {
+    convertFileSrc: function (path, protocol) {
+      // Cull's previews: fetched from the computer (remote.rs serve_thumb).
+      if (protocol === "rcthumb") return "/rcthumb/" + encodeURIComponent(path);
       return path;
     },
     metadata: {

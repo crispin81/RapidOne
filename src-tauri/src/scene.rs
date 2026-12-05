@@ -1559,3 +1559,63 @@ mod tests {
         assert!(on_sky * 10 <= c.count, "the sky's body is out of the cloud, only its edge is soft: {on_sky} of {}", c.count);
     }
 }
+
+#[cfg(test)]
+mod cache_diag {
+    //! Diagnostic only (29 Nov, bride's hair block): reads a `<photo>.scene.bin` (SCENE_BIN) and
+    //! writes its maps as greyscale PNGs to SCENE_DIAG_DIR: the model's own control map, the tiled
+    //! detail, their difference (x8), and the edge surfaces, with the tiled pass's windows drawn.
+    use super::*;
+
+    fn save(path: &std::path::Path, g: &Grid, scale: f32, tiles: &[crate::fusion::Tile]) {
+        let mut out = image::RgbImage::from_fn(g.w as u32, g.h as u32, |x, y| {
+            let v = (g.data[y as usize * g.w + x as usize] * scale).clamp(0.0, 1.0);
+            let b = if v.is_finite() { (v * 255.0) as u8 } else { 0 };
+            image::Rgb([b, b, b])
+        });
+        for t in tiles {
+            for x in t.x0..(t.x0 + t.w).min(g.w) {
+                for y in [t.y0, (t.y0 + t.h).min(g.h) - 1] {
+                    out.put_pixel(x as u32, y as u32, image::Rgb([255, 0, 0]));
+                }
+            }
+            for y in t.y0..(t.y0 + t.h).min(g.h) {
+                for x in [t.x0, (t.x0 + t.w).min(g.w) - 1] {
+                    out.put_pixel(x as u32, y as u32, image::Rgb([255, 0, 0]));
+                }
+            }
+        }
+        out.save(path).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_scene_cache() {
+        let bin = std::env::var("SCENE_BIN").expect("SCENE_BIN");
+        let dir = std::path::PathBuf::from(std::env::var("SCENE_DIAG_DIR").unwrap_or_else(|_| "scene-diag".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = from_bytes(&std::fs::read(&bin).unwrap()).expect("not a scene cache");
+        eprintln!("model {} {}x{} near {:.2} m far {:.2} m detail {:?}", s.model, s.w, s.h, s.d_near, s.d_far, s.detail.as_ref().map(|d| (d.w, d.h)));
+        save(&dir.join("control_model.png"), &s.control, 1.0, &[]);
+        if let Some(d) = &s.detail {
+            let global = crate::hq::resample(&s.control, d.w, d.h);
+            for (name, q) in [("standard", Quality::Standard), ("high", Quality::High)] {
+                // The plan as `detail` makes it (the grid is the refined size; the picture's width is
+                // not stored, so the window is the model's side over a 6000 px wide photo, roughly).
+                let pw: usize = std::env::var("PHOTO_W").ok().and_then(|v| v.parse().ok()).unwrap_or(6000);
+                let side = ((tile_side(q) as f32 * d.w as f32 / pw as f32).round() as usize).max(8);
+                let tiles = crate::fusion::plan(d.w, d.h, side, TILE_MAX);
+                eprintln!("{name}: side {side}, {} windows: {:?}", tiles.len(), tiles.iter().map(|t| (t.x0, t.y0, t.w, t.h)).collect::<Vec<_>>());
+                save(&dir.join(format!("detail_{name}_windows.png")), d, 1.0, &tiles);
+            }
+            save(&dir.join("detail.png"), d, 1.0, &[]);
+            let diff = Grid { w: d.w, h: d.h, data: d.data.iter().zip(&global.data).map(|(a, b)| 0.5 + (a - b)).collect() };
+            save(&dir.join("detail_minus_model_x8.png"), &Grid { data: diff.data.iter().map(|v| 0.5 + (v - 0.5) * 8.0).collect(), ..diff.clone() }, 1.0, &[]);
+        }
+        if let Some(Some(e)) = s.edges.get() {
+            save(&dir.join("edges_near.png"), &Grid { w: e.w, h: e.h, data: e.near.clone() }, 1.0, &[]);
+            save(&dir.join("edges_far.png"), &Grid { w: e.w, h: e.h, data: e.far.clone() }, 1.0, &[]);
+            save(&dir.join("edges_alpha.png"), &Grid { w: e.w, h: e.h, data: e.alpha.clone() }, 1.0, &[]);
+        }
+    }
+}

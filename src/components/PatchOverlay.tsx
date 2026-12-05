@@ -3,19 +3,23 @@ import { Lasso, Trash2 } from "lucide-react";
 import type { Patch } from "../api";
 import { BarGrip, useFloatingBar } from "../floatingBar";
 import HSlider from "./HSlider";
+import { affineAt, apply, invert, place, type PhotoFrame } from "../photoFrame";
 
 type Pt = [number, number];
 
 interface Props {
-  /** The displayed photo (uncropped, upright, no keystone while patching). */
+  /** The displayed photo, as edited (cropped, turned, keystoned). */
   image: HTMLImageElement | null;
+  /** How the whole upright photo (where the patches live) lands on it; null: it is the photo. */
+  frame?: PhotoFrame | null;
   /** The photo's patches, each with its place in the photo's removals list. */
   patches: { index: number; patch: Patch }[];
   /** Heal or Clone: for new patches, and the switch shows it. */
   mode: Patch["mode"];
   onMode: (mode: Patch["mode"]) => void;
   onAdd: (patch: Patch) => void;
-  onChange: (index: number, patch: Patch) => void;
+  /** `key`: one undo step for a run of changes with the same key (a Feather drag). */
+  onChange: (index: number, patch: Patch, key?: string) => void;
   onDelete: (index: number) => void;
   onDone: () => void;
 }
@@ -31,7 +35,7 @@ const CLONE_FEATHER = 0.15;
  * pick it, drag its orange outline (where it copies from) somewhere else, change a Clone's feather,
  * or delete it (Delete); its mode stays as drawn. Esc: drops a picked patch or a drawn outline, else done.
  */
-export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onChange, onDelete, onDone }: Props) {
+export default function PatchOverlay({ image, frame, patches, mode, onMode, onAdd, onChange, onDelete, onDone }: Props) {
   const layer = useRef<HTMLDivElement>(null);
   const bar = useFloatingBar("patch");
   // The outline being drawn, then (drawn) waiting to be dragged onto its source.
@@ -45,16 +49,14 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
   const [cursor, setCursor] = useState<string>("crosshair");
   const [, setTick] = useState(0);
   const pickedPatch = patches.find((p) => p.index === picked)?.patch ?? null;
-  // Clone's feather: for new patches, or (moved while one is picked) that patch's; it's sent when
-  // the slider is let go, so the photo renders once, not on every step.
+  // Clone's feather: for new patches, or (moved while one is picked) that patch's, live on the photo
+  // as the slider moves, as the masks' Feather does (Chris, 29 Nov); one undo step per drag.
   const [newFeather, setNewFeather] = useState(CLONE_FEATHER);
-  const [featherDraft, setFeatherDraft] = useState<number | null>(null);
   const shownMode = pickedPatch?.mode ?? mode;
-  const feather = featherDraft ?? (pickedPatch ? (pickedPatch.feather || CLONE_FEATHER) : newFeather);
-  const commitFeather = (v: number) => {
-    if (pickedPatch && picked !== null) onChange(picked, { ...pickedPatch, feather: v });
+  const feather = pickedPatch ? (pickedPatch.feather || CLONE_FEATHER) : newFeather;
+  const setFeatherLive = (v: number) => {
+    if (pickedPatch && picked !== null) onChange(picked, { ...pickedPatch, feather: v }, `patch:${picked}:feather`);
     else setNewFeather(v);
-    setFeatherDraft(null);
   };
 
   // Redrawn when the photo moves or resizes (zoom, window).
@@ -73,18 +75,10 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
     if (picked !== null && !patches.some((p) => p.index === picked)) setPicked(null);
   }, [patches, picked]);
 
-  const photoRect = () => {
-    if (!image || !layer.current) return null;
-    const r = image.getBoundingClientRect();
-    const l = layer.current.getBoundingClientRect();
-    return { left: r.left - l.left, top: r.top - l.top, width: r.width, height: r.height };
-  };
-  const toFraction = (clientX: number, clientY: number): Pt | null => {
-    const p = photoRect();
-    const l = layer.current?.getBoundingClientRect();
-    if (!p || !l) return null;
-    return [(clientX - l.left - p.left) / p.width, (clientY - l.top - p.top) / p.height];
-  };
+  // The whole photo's space in this layer (photoFrame.ts): sized, placed, turned and warped over
+  // the picture as shown. The outlines are drawn in it.
+  const photoRect = () => place(image, layer.current, frame);
+  const toFraction = (clientX: number, clientY: number): Pt | null => photoRect()?.toFraction(clientX, clientY) ?? null;
   const inside = (poly: Pt[], [x, y]: Pt) => {
     let hit = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -125,7 +119,7 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
 
   const p = photoRect();
   const toPath = (poly: Pt[]) =>
-    p ? poly.map(([x, y], i) => `${i ? "L" : "M"}${(p.left + x * p.width).toFixed(1)},${(p.top + y * p.height).toFixed(1)}`).join(" ") + " Z" : "";
+    p ? poly.map(([x, y], i) => `${i ? "L" : "M"}${(x * p.width).toFixed(1)},${(y * p.height).toFixed(1)}`).join(" ") + " Z" : "";
   const dragOffset = (): Pt => (drag ? [drag.now[0] - drag.from[0], drag.now[1] - drag.from[1]] : [0, 0]);
   // While dragging: the area shows what it will take (the picture on screen, shifted by where it
   // copies from, clipped to the area), as Photoshop's Patch does. Exactly the result for Clone; for
@@ -198,6 +192,7 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
       }}
     >
       {p && (
+        <div className="photo-space" style={p.style}>
         <svg className="patch-svg" width="100%" height="100%">
           {preview && image && (
             <>
@@ -207,21 +202,31 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
                 </clipPath>
               </defs>
               {(() => {
-                // The picture to preview from: the image itself, or, handed the loupe's stand-in for the
-                // whole photo (a cropped photo, Viewer), the cropped picture it carries, placed over the
-                // crop's part of the whole photo (outside the crop there's nothing to show).
-                const src = image.dataset.picture ?? (image.currentSrc || image.src);
-                const [x0, y0, x1, y1] = (image.dataset.window ?? "0,0,1,1").split(",").map(Number);
+                // The picture as shown (cropped, turned), placed back onto the whole photo, shifted by
+                // where it copies from. A keystone isn't a flat turn, so it's placed as the warp is
+                // round the area's middle: exact without one, very close with one (the render after
+                // the drag is exact either way).
+                const src = image.currentSrc || image.src;
+                // The shown picture's point the area's middle copies from, and the warp round it.
+                const [cx, cy] = centre(preview.area);
+                const s0 = apply(invert(p.shownToSpace), (cx + preview.offset[0]) * p.width, (cy + preview.offset[1]) * p.height);
+                const [aa, ab, ac, ad, ae, af] = affineAt(p.shownToSpace, s0[0], s0[1]);
+                // Drawn at its own pixel size (not a 1 x 1 box scaled up, which a web view may draw blurred).
+                const [nw, nh] = [image.naturalWidth || 1, image.naturalHeight || 1];
+                const a = [aa / nw, ab / nw, ac / nh, ad / nh, ae, af];
+                // The clip on the group (its own space is the photo's); the picture inside it placed and shifted.
                 return (
-                  <image
-                    href={src}
-                    x={p.left + (x0 - preview.offset[0]) * p.width}
-                    y={p.top + (y0 - preview.offset[1]) * p.height}
-                    width={(x1 - x0) * p.width}
-                    height={(y1 - y0) * p.height}
-                    preserveAspectRatio="none"
-                    clipPath="url(#patch-preview-clip)"
-                  />
+                  <g clipPath="url(#patch-preview-clip)">
+                    <image
+                      href={src}
+                      x={0}
+                      y={0}
+                      width={nw}
+                      height={nh}
+                      preserveAspectRatio="none"
+                      transform={`translate(${(-preview.offset[0] * p.width).toFixed(2)} ${(-preview.offset[1] * p.height).toFixed(2)}) matrix(${a.map((v) => +v.toFixed(8)).join(" ")})`}
+                    />
+                  </g>
                 );
               })()}
             </>
@@ -236,13 +241,14 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
               <g key={index}>
                 {on && <path d={toPath(patch.polygon)} className="patch-area patch-area--on" />}
                 {on && <path d={toPath(moved(patch.polygon, offset))} className="patch-source" />}
-                <circle cx={p.left + cx * p.width} cy={p.top + cy * p.height} r={on ? 6 : 4.5} className={`patch-pin${on ? " patch-pin--on" : ""}`} />
+                <circle cx={cx * p.width} cy={cy * p.height} r={on ? 6 : 4.5} className={`patch-pin${on ? " patch-pin--on" : ""}`} />
               </g>
             );
           })}
           {drawn && <path d={toPath(drawn)} className="patch-area patch-area--on" />}
           {drawn && drag?.what === "new" && <path d={toPath(moved(drawn, dragOffset()))} className="patch-source" />}
         </svg>
+        </div>
       )}
       <div ref={bar.ref} style={bar.style} className="cropbar removebar" onPointerDown={(e) => e.stopPropagation()}>
         <BarGrip bar={bar} />
@@ -275,8 +281,7 @@ export default function PatchOverlay({ image, patches, mode, onMode, onAdd, onCh
               reset={CLONE_FEATHER}
               width={90}
               aria-label="Feather"
-              onChange={setFeatherDraft}
-              onCommit={commitFeather}
+              onChange={setFeatherLive}
             />
             <span className="patchbar__value">{Math.round(feather * 100)}%</span>
           </label>

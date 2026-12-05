@@ -3216,14 +3216,6 @@ button:not(:disabled):hover {
 
 /* The whole photo's stand-in for Masks, Patch and Erase over a cropped picture (Viewer): never seen,
    only measured. */
-.viewer__proxy {
-  position: absolute;
-  max-width: none;
-  max-height: none;
-  opacity: 0;
-  pointer-events: none;
-}
-
 /* Export: the button and the Selected | All slide switch beside it. */
 .exportbar {
   display: inline-flex;
@@ -6125,11 +6117,46 @@ button.btn-redock:hover,
 }
 
 /* ---- RapidOne Streaming: the interface in the other device's browser (html.streaming, remote/shim.js) ---- */
-/* The window's own buttons (minimise, maximise, close) mean nothing in a browser tab; Cull and
-   Retouch aren't streamed (Edit only, for now). */
-.streaming .titlebar__controls,
-.streaming .topbar .modeswitch:not(.panel-switch) {
+/* The window's own buttons (minimise, maximise, close) mean nothing in a browser tab. */
+.streaming .titlebar__controls {
   visibility: hidden;
+}
+/* Cull | Edit (Chris, 4 Dec): Retouch isn't streamed, so the switch has two places. */
+.streaming .topbar .modeswitch:not(.panel-switch) {
+  grid-template-columns: repeat(2, 84px);
+}
+.streaming .topbar .modeswitch:not(.panel-switch) .modeswitch__slider {
+  width: calc((100% - 6px) / 2);
+}
+.streaming .topbar .modeswitch:not(.panel-switch) button.modeswitch__option:nth-of-type(3) {
+  display: none;
+}
+/* Cull, streamed: no moving files (Organise), no phone page or app, and no other folders on the
+   computer (Favourites / Recent); the computer doesn't answer those calls either (remote.rs). */
+.streaming .rapidculling .cull-bar__phone,
+.streaming .rapidculling .folders,
+.streaming .rapidculling .organise-confirm,
+.streaming .rapidculling .cull-bar__btn:has(> .lucide-folder-input) {
+  display: none !important;
+}
+/* Cull's big photo takes the phone page's gestures (remote/shim.js): the browser doesn't scroll or
+   zoom the page for them. The zoomed copy sits over the module's own photo. */
+.streaming .rapidculling .loupe__main {
+  position: relative;
+  touch-action: none;
+}
+.streaming .rapidculling .stream-cull-zoom {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  background: #101010;
+}
+.streaming .rapidculling .stream-cull-zoom img {
+  position: absolute;
+  object-fit: contain;
+  transform-origin: 0 0;
+  cursor: default;
 }
 /* A tablet's browser: 100vh is its height with its own address and tool bars hidden, so with them
    showing the bottom of the app (the sliders) went off the screen (iPad Safari, 27 Nov). dvh is
