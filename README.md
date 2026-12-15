@@ -18,6 +18,8 @@ Part of a family of apps by Chris Cork Photography: RapidOne brings
 
 **New to RapidOne? Watch the videos:**
 
+[![RapidOne: Top 10 Features (Linux, Mac & Windows)](docs/video-thumbnail-top10.jpg)](https://youtu.be/G77bl5J13ZE)
+
 [![I Built a Free Lightroom Alternative for the Future (Linux, Mac & Windows)](docs/video-thumbnail.jpg)](https://www.youtube.com/watch?v=-kDEFfUwWlI&list=PLC5lWfy1MHI8)
 
 <details>
