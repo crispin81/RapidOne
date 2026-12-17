@@ -259,13 +259,23 @@ pub fn build(job: &Job) -> (Params, Vec<f32>) {
     w.put("R_VIG_ROUND", d.vig_round);
     w.put("R_VIG_HIGHLIGHTS", d.vig_highlights);
     w.put("R_ASPECT", d.aspect);
+    w.put("R_VIG_FRAME", [d.vig_frame.is_some() as u8 as f32]);
+    w.put("R_VIG_FRAME_M", d.vig_frame.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
     let map = d.vig_map.as_ref().map(|m| (m.w, m.h, add(&mut lut, &m.data)));
     w.put("R_VIG_MAP", [map.map_or(1.0, |m| m.0 as f32), map.map_or(1.0, |m| m.1 as f32), map.map_or(0.0, |m| m.2 as f32), map.is_some() as u8 as f32]);
+    // The Adaptive vignette's post-crop frame (subject::VignetteMap::frame).
+    let map_frame = d.vig_map.as_ref().and_then(|m| m.frame);
+    w.put("R_VIG_MAP_FRAME", [map_frame.is_some() as u8 as f32]);
+    w.put("R_VIG_MAP_FRAME_M", map_frame.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
 
     // Masks and gradients (gradient::Prepared): each mask's record in `lut`.
     let grads = job.grads.map(|g| gradients(&mut lut, g));
     w.put("R_GRADS", [grads.is_some() as u8 as f32, grads.map_or(0.0, |g| g.0 as f32), grads.map_or(0.0, |g| g.1 as f32), job.grads.and_then(|g| g.masks.first()).map_or(1.0, |m| m.aspect)]);
+    // gradient::key_lab's factor, and whether any mask reads it.
+    w.put("R_GRADS_KEY", [job.grads.map_or(1.0, |g| g.gain), job.grads.is_some_and(|g| g.keyed) as u8 as f32]);
     w.put("K_RADIAL_FADE", crate::gradient::RADIAL_FADE);
+    w.put("K_COLOUR_LIGHT", crate::gradient::COLOUR_LIGHT);
+    w.put("K_COLOUR_RADIUS", crate::gradient::COLOUR_RADIUS);
     w.put("K_LOCAL_WB", crate::gradient::LOCAL_WB);
     w.put("K_LOCAL_CONTRAST", crate::gradient::LOCAL_CONTRAST);
     w.put("K_LOCAL_HIGHLIGHTS", crate::gradient::LOCAL_HIGHLIGHTS);
@@ -288,12 +298,13 @@ const COMP_SIZE: usize = 16;
 /// Returns how many masks and where the first starts.
 fn gradients(lut: &mut Vec<f32>, g: &crate::gradient::Prepared) -> (usize, usize) {
     use crate::gradient::{Comp, Kind};
-    // The grids first (subject masks, brush strokes), then the records.
+    // The grids first (subject masks, brush strokes) and the colour masks' colours, then the records.
     let mut grid_at = Vec::new();
     for m in &g.masks {
         for c in std::iter::once(&m.base).chain(m.parts.iter().map(|p| &p.2)) {
             grid_at.push(match c {
                 Comp::Map(grid) => Some((grid.w, grid.h, add(lut, &grid.data))),
+                Comp::Range(r) if r.kind == Kind::Colour => Some((r.colours.len(), 0, add(lut, &r.colours.concat()))),
                 _ => None,
             });
         }
@@ -319,6 +330,15 @@ fn gradients(lut: &mut Vec<f32>, g: &crate::gradient::Prepared) -> (usize, usize
                     rec[3..13].copy_from_slice(&[f.full[0], f.full[1], f.zero[0], f.zero[1], f.centre[0], f.centre[1], f.rx, f.ry, f.angle, f.feather]);
                 }
                 Comp::Map(_) => rec[0] = 3.0,
+                // Luminosity: near, far, fade. Colour: range, and its colours' count and place.
+                Comp::Range(r) if r.kind == Kind::Luminosity => {
+                    rec[0] = 4.0;
+                    rec[3..6].copy_from_slice(&[r.near, r.far, r.fade]);
+                }
+                Comp::Range(r) => {
+                    rec[0] = 5.0;
+                    rec[3] = r.range;
+                }
                 Comp::Nothing => {}
             }
             if let Some((gw, gh, at)) = grids.next().flatten() {

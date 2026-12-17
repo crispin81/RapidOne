@@ -193,6 +193,9 @@
       if (name === "folder_lists") return Promise.resolve({ favourites: [], recent: [] });
       if (name === "phone_app_paired") return Promise.resolve(false);
       if (name === "phone_app_status") return Promise.resolve(null);
+      // The magnifier's picture: the photo's own full-size JPEG (remote.rs, /rcfull/), sent as a file
+      // rather than base64, instead of the module's 2,400 px (1,920 for a Lumix RW2) full preview.
+      if (name === "get_full_preview" && args.path) return cullFullPicture(args.path, cmd, args);
       // The rest go to the computer, which answers only Cull's allowed calls (remote.rs CULL_ALLOWED).
       return rpc(cmd, args);
     }
@@ -275,13 +278,13 @@
 
   // ---- Cull on a touch screen: the phone page's gestures on the big photo (Chris, 4 Dec 2026) ----
   // Swipe left / right: the next / previous shot in the group; swipe up / down: the next / previous
-  // group; double tap: pick it or take the pick off (zoomed in: back out); pinch: zoom in on the full
-  // preview to check focus, one finger then moves it. The same sizes and timings as the phone page
+  // group; double tap: pick it or take the pick off. The same sizes and timings as the phone page
   // (RapidCulling plugin/phone/index.html). Each gesture presses Cull's own key (arrows, P), so it
   // does exactly what the key does on the computer.
+  // Checking focus (Chris, 5 Dec): touch and hold, then drag, and the finger is the mouse for Cull's
+  // own magnifier; lift to close it. No pinch zoom: one way to look closer, less to go wrong.
   var cullTouch = null;
   var cullLastTap = 0;
-  var cullZoom = null; // { box, img, path, s, x, y }
   function cullKey(key) {
     var code = key.length === 1 ? "Key" + key.toUpperCase() : key;
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, bubbles: true, cancelable: true }));
@@ -292,108 +295,72 @@
     return el && el.closest(".rapidculling") ? el : null;
   }
   function cullPhoto(stage) {
-    return stage.querySelector(":scope > img");
+    return stage ? stage.querySelector(":scope > img") : null;
   }
-  /** The photo's path, from its preview's address (`/rcthumb/<path>?v=`). */
-  function cullPathOf(img) {
-    var m = /\/rcthumb\/([^?]*)/.exec(img ? img.getAttribute("src") || "" : "");
-    try {
-      return m ? decodeURIComponent(m[1]) : null;
-    } catch (e) {
-      return null;
-    }
+  /** The magnifier's picture: the photo's own full-size JPEG (remote.rs, /rcfull/), as a file. */
+  function cullFullPicture(path, cmd, args) {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () {
+        resolve({ path: path, imageBase64: img.src, width: img.naturalWidth, height: img.naturalHeight });
+      };
+      img.onerror = function () {
+        resolve(rpc(cmd, args));
+      };
+      img.src = "/rcfull/" + encodeURIComponent(path);
+    });
   }
-  function cullUnzoom() {
-    if (cullZoom) cullZoom.box.remove();
-    cullZoom = null;
+  // The module opens its magnifier from the mouse (enter, move, leave on its photo), so the finger
+  // is passed on as those. A quick swipe moves before the hold, so it still changes photo.
+  var CULL_HOLD_MS = 250;
+  var cullMag = null; // { img, timer, on, x, y }
+  function cullMouse(type, img, x, y) {
+    img.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
   }
-  // Zooming in: a copy of the photo over it (the module's own picture is left as it is), sharpened
-  // with the full preview as soon as the computer sends it.
-  function cullStartZoom(stage) {
-    var photo = cullPhoto(stage);
-    if (!photo) return null;
-    var path = cullPathOf(photo);
-    var box = document.createElement("div");
-    box.className = "stream-cull-zoom";
-    var img = document.createElement("img");
-    img.alt = "";
-    img.draggable = false;
-    img.src = photo.currentSrc || photo.src;
-    var s = stage.getBoundingClientRect();
-    var r = photo.getBoundingClientRect();
-    img.style.left = r.left - s.left + "px";
-    img.style.top = r.top - s.top + "px";
-    img.style.width = r.width + "px";
-    img.style.height = r.height + "px";
-    box.appendChild(img);
-    stage.appendChild(box);
-    cullZoom = { box: box, img: img, path: path, s: 1, x: 0, y: 0 };
-    if (path) {
-      var zoom = cullZoom;
-      rpc("plugin:rapidculling|get_full_preview", { path: path }).then(
-        function (full) {
-          if (cullZoom === zoom && full && full.imageBase64) img.src = full.imageBase64;
-        },
-        function () {}
-      );
-    }
-    return cullZoom;
-  }
-  function cullApply() {
-    if (cullZoom) cullZoom.img.style.transform = "translate(" + cullZoom.x + "px, " + cullZoom.y + "px) scale(" + cullZoom.s + ")";
-  }
-  /** Scale `s` about the point (cx, cy) on the screen, as the phone page. */
-  function cullZoomAt(s, cx, cy) {
-    if (!cullZoom) return;
-    var r = cullZoom.box.getBoundingClientRect();
-    var px = cx - r.left - parseFloat(cullZoom.img.style.left);
-    var py = cy - r.top - parseFloat(cullZoom.img.style.top);
-    var ns = Math.min(6, Math.max(1, s));
-    cullZoom.x = px - (px - cullZoom.x) * (ns / cullZoom.s);
-    cullZoom.y = py - (py - cullZoom.y) * (ns / cullZoom.s);
-    cullZoom.s = ns;
-    if (ns === 1) {
-      cullZoom.x = 0;
-      cullZoom.y = 0;
-    }
-    cullApply();
+  function cullMagEnd() {
+    if (!cullMag) return;
+    clearTimeout(cullMag.timer);
+    if (cullMag.on) cullMouse("mouseout", cullMag.img, 0, 0);
+    cullMag = null;
   }
   document.addEventListener(
     "touchstart",
     function (e) {
       var stage = cullStage(e.target);
       if (!stage) return;
-      // The photo changed since (a key, a thumbnail): the zoom was on the last one.
-      if (cullZoom && (!cullZoom.box.isConnected || cullZoom.path !== cullPathOf(cullPhoto(stage)))) cullUnzoom();
       var t = e.touches;
-      if (t.length === 2) {
-        if (!cullZoom) cullStartZoom(stage);
-        cullTouch = {
-          pinch: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY),
-          s: cullZoom ? cullZoom.s : 1,
-          cx: (t[0].clientX + t[1].clientX) / 2,
-          cy: (t[0].clientY + t[1].clientY) / 2,
-        };
-      } else if (t.length === 1) {
-        cullTouch = { x: t[0].clientX, y: t[0].clientY, zx: cullZoom ? cullZoom.x : 0, zy: cullZoom ? cullZoom.y : 0, time: Date.now() };
+      cullMagEnd();
+      if (t.length !== 1) {
+        cullTouch = null;
+        return;
       }
+      cullTouch = { x: t[0].clientX, y: t[0].clientY, time: Date.now() };
+      var photo = cullPhoto(stage);
+      if (!photo) return;
+      var mag = (cullMag = { img: photo, on: false, x: t[0].clientX, y: t[0].clientY });
+      mag.timer = setTimeout(function () {
+        if (cullMag !== mag || !mag.img.isConnected) return;
+        mag.on = true;
+        cullMouse("mouseover", mag.img, mag.x, mag.y);
+        cullMouse("mousemove", mag.img, mag.x, mag.y);
+      }, CULL_HOLD_MS);
     },
     { passive: true }
   );
   document.addEventListener(
     "touchmove",
     function (e) {
-      if (!cullTouch || !cullStage(e.target)) return;
+      if (!cullTouch || !cullMag || !cullStage(e.target)) return;
       var t = e.touches;
-      if (cullTouch.pinch && t.length === 2) {
+      if (t.length !== 1) return;
+      cullMag.x = t[0].clientX;
+      cullMag.y = t[0].clientY;
+      if (cullMag.on) {
         e.preventDefault();
-        var d = Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-        cullZoomAt(cullTouch.s * (d / cullTouch.pinch), cullTouch.cx, cullTouch.cy);
-      } else if (!cullTouch.pinch && t.length === 1 && cullZoom) {
-        e.preventDefault();
-        cullZoom.x = cullTouch.zx + (t[0].clientX - cullTouch.x);
-        cullZoom.y = cullTouch.zy + (t[0].clientY - cullTouch.y);
-        cullApply();
+        cullMouse("mousemove", cullMag.img, cullMag.x, cullMag.y);
+      } else if (Math.abs(cullMag.x - cullTouch.x) > 10 || Math.abs(cullMag.y - cullTouch.y) > 10) {
+        // Moved before the hold: a swipe, not the magnifier.
+        cullMagEnd();
       }
     },
     { passive: false }
@@ -402,37 +369,39 @@
     "touchend",
     function (e) {
       if (!cullTouch || !cullStage(e.target)) return;
-      // No mouse events made up from the touch: they'd open the computer's hover magnifier, and a
-      // double tap would also be a double-click (a second pick).
+      // No mouse events made up from the touch: they'd open the computer's hover magnifier and leave
+      // it open (5 Dec), and a double tap would also be a double-click (a second pick).
       e.preventDefault();
-      if (cullTouch.pinch) {
-        if (e.touches.length === 0) {
-          cullTouch = null;
-          // Pinched all the way back out: the module's own photo again.
-          if (cullZoom && cullZoom.s === 1) cullUnzoom();
-        }
+      var held = cullMag && cullMag.on;
+      cullMagEnd();
+      // Whatever the gesture, no magnifier left open by a made-up mouse event that got through.
+      var shown = cullPhoto(cullStage(e.target));
+      if (shown) cullMouse("mouseout", shown, 0, 0);
+      var start = cullTouch;
+      cullTouch = null;
+      if (held) {
+        cullLastTap = 0;
         return;
       }
       var c = e.changedTouches[0];
-      var dx = c.clientX - cullTouch.x;
-      var dy = c.clientY - cullTouch.y;
-      var quick = Date.now() - cullTouch.time < 600;
-      if (!cullZoom && quick && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) cullKey(dx < 0 ? "ArrowRight" : "ArrowLeft");
+      var dx = c.clientX - start.x;
+      var dy = c.clientY - start.y;
+      var quick = Date.now() - start.time < 600;
+      if (quick && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) cullKey(dx < 0 ? "ArrowRight" : "ArrowLeft");
       // Swipe up: the next group; down: the one before.
-      else if (!cullZoom && quick && Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.3) cullKey(dy < 0 ? "ArrowDown" : "ArrowUp");
+      else if (quick && Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.3) cullKey(dy < 0 ? "ArrowDown" : "ArrowUp");
       else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
         var now = Date.now();
         if (now - cullLastTap < 300) {
-          if (cullZoom) cullUnzoom();
-          else cullKey("p");
+          cullKey("p");
           cullLastTap = 0;
         } else cullLastTap = now;
       }
-      cullTouch = null;
     },
     { passive: false }
   );
   document.addEventListener("touchcancel", function () {
+    cullMagEnd();
     cullTouch = null;
   });
   // A long press on the photo is the right-click (Cull: the next photo) on some tablets: not by touch.
@@ -451,14 +420,6 @@
         e.preventDefault();
         e.stopPropagation();
       }
-    },
-    true
-  );
-  // A key (a laptop's keyboard) moves to another photo: the zoom was on this one.
-  window.addEventListener(
-    "keydown",
-    function () {
-      if (cullZoom) cullUnzoom();
     },
     true
   );

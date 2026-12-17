@@ -274,6 +274,9 @@ impl Measured {
 pub struct Region {
     pub frame: Frame,
     pub measured: std::sync::Arc<Measured>,
+    /// The shown photo's crop and keystone (the part itself is rendered without them), for the
+    /// post-crop vignette.
+    pub geometry: (crate::crop::Crop, crate::keystone::Keystone),
 }
 
 /// Settings the engine applies. Grows as more sliders move into the engine.
@@ -282,6 +285,11 @@ pub struct Region {
 pub struct RenderSettings {
     /// Stops, applied as a linear gain on scene light.
     pub exposure: f32,
+    /// Astro's Cast (Chris, 8 Dec), -100..100, 0 off: up removes a green cast (green capped at the average of red
+    /// and blue, the standard way), down a magenta one (green raised to it). On the finished picture, before the
+    /// crop. Only astro mode sends it.
+    #[serde(default)]
+    pub cast: f32,
     /// Objects removed (`removal`), blended into the scene before everything else.
     #[serde(default)]
     pub removals: Vec<crate::removal::Spot>,
@@ -2441,17 +2449,29 @@ fn render_core_q<T: Copy + Send + 'static>(
     // what was measured on the whole photo.
     let region = settings.region.clone();
     let frame = region.as_ref().map(|r| r.frame);
-    display_tools.aspect = match &frame {
-        Some(f) => f.full_w / f.full_h.max(1.0),
-        None => scene.width as f32 / scene.height.max(1) as f32,
+    let (full_w, full_h) = match &frame {
+        Some(f) => (f.full_w, f.full_h),
+        None => (scene.width as f32, scene.height as f32),
     };
+    // Post-crop vignette: the legacy vignette's oval on the finished picture (turned, keystoned,
+    // straightened and cut), for a part too (its settings carry the shown photo's geometry). An edit
+    // saved before then keeps it on the whole photo (`vignette_whole_frame`).
+    let (crop, keystone) = region.as_ref().map_or((settings.crop, settings.keystone), |r| r.geometry);
+    let post_crop = (settings.tools.vignette_whole_frame <= 0.5).then(|| crate::crop::vignette_frame(&crop, &keystone, full_w, full_h)).flatten();
+    match post_crop {
+        Some((m, aspect)) => {
+            display_tools.vig_frame = Some(m);
+            display_tools.aspect = aspect;
+        }
+        None => display_tools.aspect = full_w / full_h.max(1.0),
+    }
     // Mixer Hue and Saturation before the tone controls, as Lightroom (see
     // `ToolTuning::mix_before_tone`); Luminance stays on the shown colour.
     let mix_scene = tuning.tools.mix_before_tone > 0.5;
     let (w, h) = (scene.width, scene.height);
     let grads = match &frame {
-        Some(f) => crate::gradient::Prepared::new(&settings.gradients, f.full_w.round() as usize, f.full_h.round() as usize, settings.subject_mask.as_deref(), settings.depth_map.as_deref()),
-        None => crate::gradient::Prepared::new(&settings.gradients, w, h, settings.subject_mask.as_deref(), settings.depth_map.as_deref()),
+        Some(f) => crate::gradient::Prepared::new(&settings.gradients, f.full_w.round() as usize, f.full_h.round() as usize, settings.subject_mask.as_deref(), settings.depth_map.as_deref(), gain),
+        None => crate::gradient::Prepared::new(&settings.gradients, w, h, settings.subject_mask.as_deref(), settings.depth_map.as_deref(), gain),
     };
     // Pixel i as fractions of the whole photo.
     let frac = |i: usize| match &frame {
@@ -2586,7 +2606,7 @@ fn render_core_q<T: Copy + Send + 'static>(
     // Everything up to the rendered colour, for one pixel.
     let tone = |i: usize, p: [f32; 3]| {
         // Gradients' Exposure and white balance, on the scene light.
-        let p = match &grads { Some(g) => { let (fx, fy) = frac(i); g.at_frac(fx, fy).scene(p) } None => p };
+        let p = match &grads { Some(g) => { let (fx, fy) = frac(i); g.at_px(fx, fy, p).scene(p) } None => p };
         let mut shown = tone_base(i, p);
         if let (Some(t), Some(st)) = (table, &stats) {
             // New lightness from the table, colour scaled with it; then the
@@ -2611,7 +2631,7 @@ fn render_core_q<T: Copy + Send + 'static>(
     let finish = |i: usize, mut toned: [f32; 3]| {
         if let Some(g) = &grads {
             let (fx, fy) = frac(i);
-            toned = g.at_frac(fx, fy).display(toned);
+            toned = g.at_px(fx, fy, scene.px[i]).display(toned);
         }
         if !display_tools.is_identity() {
             // Position relative to the frame: -1..1 across each axis, so a
@@ -2729,7 +2749,7 @@ fn render_core_q<T: Copy + Send + 'static>(
         // Each measures on the whole photo once, as the sliders' tools do: a slider drag or a
         // zoomed-in part reuses that (`DefinitionMeasured::masks`).
         if let Some(g) = grads.as_ref().filter(|g| g.has_definition()) {
-            let amounts: Vec<[f32; 3]> = (0..toned.len()).into_par_iter().map(|i| { let (fx, fy) = frac(i); g.at_frac(fx, fy).definition }).collect();
+            let amounts: Vec<[f32; 3]> = (0..toned.len()).into_par_iter().map(|i| { let (fx, fy) = frac(i); g.at_px(fx, fy, scene.px[i]).definition }).collect();
             let mut mask_measured = Vec::new();
             for tool in 0..3 {
                 for (way, sign) in [1.0f32, -1.0].into_iter().enumerate() {
@@ -2798,6 +2818,48 @@ pub fn render_dynamic(scene: &SceneImage, settings: &RenderSettings, baseline: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vignette is post-crop: a flat photo cut, straightened, turned and keystoned shows the
+    /// same vignette as a flat photo the cut's size with no geometry (the oval on the cut's edges,
+    /// not the whole photo's).
+    #[test]
+    fn the_vignette_follows_the_crop() {
+        crate::gpu::set_thread_mode(Some(crate::gpu::RenderMode::Cpu));
+        let flat = |w: usize, h: usize| SceneImage { width: w, height: h, px: vec![[0.3, 0.28, 0.25]; w * h], source_long: 6000 };
+        let (w, h) = (600usize, 400usize);
+        let cases = [
+            (crate::crop::Crop { x0: 0.0, y0: 0.0, x1: 0.5, y1: 1.0, ..Default::default() }, crate::keystone::Keystone::default()),
+            (crate::crop::Crop { angle: 8.0, x0: 0.15, y0: 0.2, x1: 0.85, y1: 0.75, ..Default::default() }, crate::keystone::Keystone::default()),
+            (crate::crop::Crop { quarter: 1, angle: -5.0, x0: 0.15, y0: 0.1, x1: 0.8, y1: 0.9, ..Default::default() }, crate::keystone::Keystone { vertical: 30.0, horizontal: 10.0, rotate: 2.0, scale: 130.0 }),
+        ];
+        for (crop, keystone) in cases {
+            for round in [0.0, 70.0, -60.0] {
+                let mut s = RenderSettings::default();
+                s.tools.vignette = -70.0;
+                s.tools.vignette_roundness = round;
+                let whole = image::DynamicImage::ImageRgb8(render(&flat(w, h), &RenderSettings { crop, keystone, ..s.clone() }, 0.0, None)).to_rgb8();
+                let shown = crate::crop::apply(whole, &crop, &keystone);
+                let (sw, sh) = (shown.width() as usize, shown.height() as usize);
+                let alone = render(&flat(sw, sh), &s, 0.0, None);
+                let mut worst = 0i32;
+                for y in 2..sh - 2 {
+                    for x in 2..sw - 2 {
+                        let (a, b) = (shown.get_pixel(x as u32, y as u32), alone.get_pixel(x as u32, y as u32));
+                        worst = worst.max((0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).max().unwrap());
+                    }
+                }
+                assert!(worst <= 3, "{crop:?} {keystone:?} roundness {round}: {worst} levels apart");
+                // An edit saved before (vignette_whole_frame): its vignette stays on the whole photo,
+                // exactly as rendered then.
+                let mut old = s.clone();
+                old.tools.vignette_whole_frame = 1.0;
+                let kept = render(&flat(w, h), &RenderSettings { crop, keystone, ..old }, 0.0, None);
+                let whole = render(&flat(w, h), &s, 0.0, None);
+                assert!(kept.as_raw() == whole.as_raw(), "an old edit's vignette moved");
+            }
+        }
+        crate::gpu::set_thread_mode(None);
+    }
 
     #[test]
     fn mid_grey_lands_on_target() {

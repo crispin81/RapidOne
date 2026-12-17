@@ -1,0 +1,26 @@
+rapidone-ffmpeg: the video encoder bundled with RapidOne for astro Edit's 3D Fly-through
+==========================================================================================
+
+RapidOne bundles a small build of FFmpeg 8.0.1 with the x264 H.264 encoder, as a separate program
+(`rapidone-ffmpeg`, beside RapidOne). RapidOne starts it to turn the fly-through's frames into MP4 videos.
+
+Licence: this FFmpeg build is configured with --enable-gpl --enable-libx264, so the program as a whole is
+distributed under the GNU General Public License, version 2 or (at your option) any later version.
+  - COPYING.GPLv2        the GNU GPL version 2
+  - FFMPEG-LICENSE.md    FFmpeg's own licence notes
+  - X264-COPYING         x264's licence (GNU GPL version 2 or later)
+
+
+Source code: the exact sources this build is made from are attached to every RapidOne release that carries it
+(rapidone-ffmpeg-source_ffmpeg-8.0.1.tar.xz and rapidone-ffmpeg-source_x264-0480cb0.tar.xz), and the build script
+is scripts/build-ffmpeg.sh in RapidOne's source. They are Ubuntu's copies of:
+  - FFmpeg 8.0.1 (https://ffmpeg.org/), SHA-256 05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41
+  - x264 git 0480cb0, 10 Sep 2025 (https://www.videolan.org/developers/x264.html),
+    SHA-256 de68ca43d0c6e09baeb86a38ed5cde86b0a84a21d6babcc569804201dc9df133
+
+Configured with only what the fly-through uses:
+  --enable-gpl --enable-libx264 --disable-autodetect --disable-everything --disable-doc --disable-debug
+  --disable-network --disable-ffplay --disable-ffprobe --enable-ffmpeg --enable-protocol=file,pipe,fd
+  --enable-demuxer=rawvideo,concat,mov --enable-muxer=mp4 --enable-encoder=libx264 --enable-decoder=rawvideo
+  --enable-parser=h264 --enable-bsf=h264_mp4toannexb --enable-filter=scale,format,null --enable-swscale
+No changes were made to either source.

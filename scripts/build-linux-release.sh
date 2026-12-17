@@ -16,6 +16,13 @@ scripts/prepare-release.sh x86_64-unknown-linux-gnu
 # Everything private is fetched here, with this machine's GitHub login: the module
 # crates (Cargo) and packages (npm). The container then builds offline from them.
 (cd src-tauri && cargo fetch --locked)
+# seiza (astro Stack's engine) is built in the container too: its source and crates are fetched here.
+seiza_src="$here/release/.cache/seiza-src"
+rev="$(sed -n 's/^SEIZA_REV="\([^"]*\)".*/\1/p' scripts/build-seiza.sh)"
+[ -d "$seiza_src/.git" ] || git clone https://github.com/theatrus/seiza.git "$seiza_src"
+git -C "$seiza_src" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$seiza_src" fetch --quiet origin
+git -C "$seiza_src" checkout --quiet "$rev"
+(cd "$seiza_src" && cargo fetch)
 [ -d node_modules/rapidretouch ] || npm install --no-audit --no-fund
 mkdir -p release/.cache/rustup release/.cache/cargo-bin release/.cache/tauri release/.cache/ort release/linux
 
@@ -56,6 +63,11 @@ podman run --rm \
     # ONNX Runtime'"'"'s WebGPU library (libwebgpu_dawn.so, AI denoise on the graphics card) is a
     # file of its own the app loads from beside itself ($ORIGIN) or, installed from the .deb,
     # from /usr/lib/RapidOne. Built first, then the library put where packaging finds it.
+    # The fly-through'"'"'s ffmpeg, built here so it needs no newer glibc than the app (build-ffmpeg.sh).
+    command -v nasm >/dev/null || (apt-get update && apt-get install -y --no-install-recommends nasm xz-utils)
+    scripts/build-ffmpeg.sh x86_64-unknown-linux-gnu
+    # Astro Stack'"'"'s seiza (Apache-2.0, pinned, unmodified), beside the app (externalBin), same glibc.
+    SEIZA_SRC=/src/release/.cache/seiza-src scripts/build-seiza.sh x86_64-unknown-linux-gnu
     export RUSTFLAGS="-C link-arg=-Wl,-rpath,\$ORIGIN/../lib/RapidOne"
     npx tauri build --verbose --no-bundle --config src-tauri/tauri.release.conf.json
     mkdir -p src-tauri/linux-lib

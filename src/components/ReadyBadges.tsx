@@ -1,4 +1,4 @@
-import { Building2, Palette, Ruler, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Building2, Key, Palette, Ruler, SlidersHorizontal, Sparkles } from "lucide-react";
 import type { PhotoLook } from "../sidecar";
 import DenoiseIcon from "./DenoiseIcon";
 
@@ -16,16 +16,24 @@ export default function ReadyBadges({
   level,
   denoised = false,
   look,
+  keyframe = false,
 }: {
+  /** Timelapse: this frame is a keyframe (Chris, 16 Dec: a key icon, first). */
+  keyframe?: boolean;
   edited: boolean;
   ready: boolean;
   level: number;
   denoised?: boolean;
   look?: PhotoLook;
 }) {
-  if (!edited && !ready) return null;
+  if (!edited && !ready && !keyframe) return null;
   return (
     <span className="thumb__badges">
+      {keyframe && (
+        <span className="thumb__ready thumb__ready--keyframe" title="Keyframe">
+          <Key size={10} />
+        </span>
+      )}
       {edited && (
         <span className="thumb__ready thumb__ready--edited" title="Edited">
           <SlidersHorizontal size={10} />

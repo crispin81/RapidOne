@@ -10,6 +10,11 @@
 //! `.rpd` has one. Every change of stars/pick is written straight to the
 //! `.rpd` (`set_flags`, from Edit or Cull), so the file is the truth for
 //! them: writing an edit (`write_edit`) keeps what the file says.
+//!
+//! The colour label (`label`: "Red", "Yellow", "Green", "Blue", "Purple", or
+//! "" for none) follows the same rule (`set_label`, Chris 7 Dec 2026): written
+//! straight to the `.rpd`, kept by `write_edit`, and read from the photo's
+//! `.xmp` (`xmp:Label`) until the `.rpd` has one.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +37,20 @@ pub fn flags(photo: &Path) -> Option<(i8, bool)> {
     let v: serde_json::Value = serde_json::from_str(&read(photo)?).ok()?;
     let rating = v.get("rating")?.as_i64()?.clamp(-1, 5) as i8;
     Some((rating, v.get("pick").and_then(serde_json::Value::as_bool).unwrap_or(false)))
+}
+
+/// The colour labels a photo can have, as the standard `xmp:Label` writes them.
+pub const LABELS: [&str; 5] = ["Red", "Yellow", "Green", "Blue", "Purple"];
+
+/// A label as RapidOne keeps it: one of `LABELS` (any case in), else "" (none).
+pub fn normalise_label(label: &str) -> &'static str {
+    LABELS.iter().find(|l| l.eq_ignore_ascii_case(label.trim())).copied().unwrap_or("")
+}
+
+/// The colour label in the photo's `.rpd` ("" = none), if the file has one set.
+pub fn label(photo: &Path) -> Option<&'static str> {
+    let v: serde_json::Value = serde_json::from_str(&read(photo)?).ok()?;
+    Some(normalise_label(v.get("label")?.as_str()?))
 }
 
 /// Whether the photo's `.rpd` holds an edit (any slider, curve, crop, mask...), not just stars and
@@ -133,15 +152,42 @@ pub fn set_flags(photo: &Path, rating: i8, pick: bool) -> Result<(), String> {
     write(photo, &text)
 }
 
+/// Sets the colour label in the photo's `.rpd` ("" takes it off), made if need be as `set_flags`
+/// does, keeping everything else.
+pub fn set_label(photo: &Path, label: &str) -> Result<(), String> {
+    let mut obj = read(photo)
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_else(|| {
+            let mut m = serde_json::Map::new();
+            m.insert("format".into(), "rapidone-sidecar".into());
+            m.insert("version".into(), 1.into());
+            m.insert("origin".into(), "rapidone".into());
+            m
+        });
+    obj.insert("label".into(), normalise_label(label).into());
+    obj.insert("updated".into(), chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into());
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(|e| e.to_string())? + "\n";
+    write(photo, &text)
+}
+
 /// Writes the app's edit for the photo (its whole `.rpd` text), keeping the
-/// stars and pick the file already has: they're changed only through
-/// `set_flags`, so another tab's newer rating is never overwritten by an
-/// older copy.
+/// stars, pick and colour label the file already has: they're changed only
+/// through `set_flags` / `set_label`, so another tab's newer rating is never
+/// overwritten by an older copy.
 pub fn write_edit(photo: &Path, contents: &str) -> Result<(), String> {
-    let Some((rating, pick)) = flags(photo) else { return write(photo, contents) };
+    let (flags, label) = (flags(photo), label(photo));
+    if flags.is_none() && label.is_none() {
+        return write(photo, contents);
+    }
     let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str::<serde_json::Value>(contents) else { return write(photo, contents) };
-    obj.insert("rating".into(), rating.into());
-    obj.insert("pick".into(), pick.into());
+    if let Some((rating, pick)) = flags {
+        obj.insert("rating".into(), rating.into());
+        obj.insert("pick".into(), pick.into());
+    }
+    if let Some(label) = label {
+        obj.insert("label".into(), label.into());
+    }
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(|e| e.to_string())? + "\n";
     write(photo, &text)
 }
@@ -216,6 +262,36 @@ mod tests {
         let new = r#"{"format":"rapidone-sidecar","version":1,"origin":"rapidone","edit":{"sliders":{},"creative":{"bokeh":{"enabled":true}}}}"#;
         write(&photo, new).unwrap();
         assert!(has_edit(&photo));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_label_survives_rating_and_an_edit_save() {
+        let dir = std::env::temp_dir().join(format!("rapidone-label-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("IMG_0002.CR3");
+        assert_eq!(label(&photo), None);
+        set_label(&photo, "red").unwrap();
+        assert_eq!(label(&photo), Some("Red"));
+        // Stars after it keep it, and it keeps the stars.
+        set_flags(&photo, 3, false).unwrap();
+        assert_eq!(label(&photo), Some("Red"));
+        set_label(&photo, "Blue").unwrap();
+        assert_eq!(flags(&photo), Some((3, false)));
+        // An edit saved without a label (the app's copy) keeps the file's.
+        write_edit(&photo, r#"{"format":"rapidone-sidecar","version":1,"origin":"rapidone","edit":{"sliders":{"exposure":0.5}}}"#).unwrap();
+        assert_eq!(label(&photo), Some("Blue"));
+        assert_eq!(flags(&photo), Some((3, false)));
+        // Taken off: "" (none), which still counts as set (the .xmp's isn't read again).
+        set_label(&photo, "").unwrap();
+        assert_eq!(label(&photo), Some(""));
+        // A label with no stars yet survives an edit save too.
+        let other = dir.join("IMG_0003.CR3");
+        set_label(&other, "Purple").unwrap();
+        write_edit(&other, r#"{"edit":{}}"#).unwrap();
+        assert_eq!(label(&other), Some("Purple"));
+        assert_eq!(normalise_label("Orange"), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

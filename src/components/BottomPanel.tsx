@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Building2, Pipette, Ruler } from "lucide-react";
-import { PANEL_ORDER, panelKey, SLIDER_GROUPS, type Adjustments, type SliderGroup } from "../adjustments";
+import { ASTRO_SLIDERS, PANEL_ORDER, panelKey, SLIDER_GROUPS, type Adjustments, type SliderGroup } from "../adjustments";
 import type { Curves } from "../curves";
 import type { Grade } from "../grade";
 import type { Histogram } from "../histogram";
@@ -30,9 +30,9 @@ const LIGHTROOM_NAMES: Record<string, string> = {
   Sharpen: "Detail",
 };
 
-export function PanelTitle({ name }: { name: string }) {
+export function PanelTitle({ name, letter }: { name: string; letter?: string }) {
   const lightroom = LIGHTROOM_NAMES[name];
-  const key = panelKey(name);
+  const key = letter ?? panelKey(name);
   // Gold, underlined letter = the group's key (its first).
   const at = Math.max(0, name.toUpperCase().indexOf(key));
   return (
@@ -109,8 +109,14 @@ interface Props {
   onPickWhiteBalance?: () => void;
   /** A right-click on a group (its name): its menu (Reset its settings). */
   onGroupMenu?: (name: string, x: number, y: number) => void;
+  /** Astro mode: its own sliders (Cast) show; photography never sees them (Chris, 8 Dec). */
+  astro?: boolean;
+  /** Timelapse only: the Ramp group (its own settings, not the photo's), first in the panel. */
+  ramp?: { name: string; letter: string; sliders: SliderDef[]; values: Record<string, number>; onChange: (id: string, value: number) => void };
   /** The photo has a subject mask: the People Mask group (its Exposure and Contrast) shows. */
   showSubject?: boolean;
+  /** Astro mode's Edit: no RAW | Creative switch (RAW panels only). */
+  noCreative?: boolean;
   /** Edit is in library (grid) view: the Names and D65 Glow tick boxes don't apply there, so they hide. */
   library?: boolean;
   mask?: {
@@ -162,7 +168,10 @@ export default function BottomPanel({
   mask,
   library = false,
   showSubject = false,
+  noCreative = false,
   onGroupMenu,
+  astro = false,
+  ramp,
   wbPicking = false,
   onPickWhiteBalance,
 }: Props) {
@@ -239,7 +248,7 @@ export default function BottomPanel({
     <div className={`panel${(mode === "creative" ? creativeFocus : lit) ? " panel--focus" : ""}`}>
       {/* RAW | Creative, a narrow column right beside the first panel (reading bottom to top). */}
       <div className="panel-switch-col">
-      <div className="modeswitch panel-switch" role="tablist" aria-label="RAW or Creative panels">
+      <div className="modeswitch panel-switch" role="tablist" aria-label="RAW or Creative panels" hidden={noCreative}>
         <span className="modeswitch__slider" style={{ transform: `translateY(${mode === "creative" ? 100 : 0}%)` }} aria-hidden="true" />
         {PANEL_MODES.map((m) => (
           <button
@@ -262,6 +271,25 @@ export default function BottomPanel({
       {tabletLink}
       </div>
       <div className="panel__set" hidden={mode === "creative"}>
+      {ramp && (
+        // Timelapse's Ramp group, laid out as every other group (underlined letter, Shift + it selects it).
+        <section className={groupClass(ramp.name)} data-group={ramp.name} onPointerDown={(e) => pick(ramp.name, e)}>
+          <PanelTitle name={ramp.name} letter={ramp.letter} />
+          <div className="panel__sliders">
+            {ramp.sliders.map((def) => (
+              <VSlider
+                key={def.id}
+                def={def}
+                value={ramp.values[def.id]}
+                neutral={def.neutral}
+                active={activeSliderId === def.id}
+                showName={showNames}
+                onChange={(v) => ramp.onChange(def.id, v)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
       {PANEL_ORDER.map((name) => {
         if (special[name]) {
           return (
@@ -392,7 +420,10 @@ export default function BottomPanel({
                   : group.name === "Sharpen" && picks.legacyNoise
                     ? [...group.sliders, ...GROUPS_BY_NAME["Legacy noise"].sliders]
                     : group.sliders
-                ).map((def) => {
+                )
+                  // Astro-only sliders: hidden (never greyed) outside astro and while a mask tool is open.
+                  .filter((def) => (astro && !mask) || !ASTRO_SLIDERS.has(def.id))
+                  .map((def) => {
                   // A mask tool open: the mask's version of the slider, or greyed out.
                   const md = mask ? (mask.picked ? mask.defOf(def) : null) : def;
                   return md ? (

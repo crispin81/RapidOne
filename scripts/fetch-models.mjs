@@ -26,6 +26,9 @@ const FILES = [
   ["grounding-dino-tokenizer.json", hf("onnx-community/grounding-dino-tiny-ONNX", "tokenizer.json"), "Grounding DINO tokenizer (BERT uncased vocabulary), Apache-2.0"],
   // Subject mask (BiRefNet lite, MIT; identical to the official release's export).
   ["birefnet-lite.onnx", hf("onnx-community/BiRefNet_lite-ONNX", "onnx/model.onnx"), "BiRefNet lite (Zheng Peng et al.), MIT, ONNX by onnx-community"],
+  // Upscale (RealPLKSR 2x, MIT; ONNX by darktable, pinned to the commit checked 12 Dec 2026). The app also
+  // downloads it on first use when it isn't bundled (upscale.rs MODEL, same file and checksum).
+  ["realplksr-x2.onnx", "https://huggingface.co/darktable-org/upscale-realplksr-onnx/resolve/0bb636eeeed5fffd256571c3cc440d9fdf62467e/onnx/model_x2.onnx", "RealPLKSR 2x (Dongheon Lee, dslisleedh/PLKSR), MIT; ONNX by darktable-org"],
   // Depth mask (Depth Anything V2 Small, Apache-2.0). Base / Large are CC-BY-NC: never use them.
   ["depth-anything-v2-small.onnx", hf("onnx-community/depth-anything-v2-small", "onnx/model.onnx"), "Depth Anything V2 Small (Yang et al.), Apache-2.0, ONNX by onnx-community"],
   // Optional High quality depth (Depth Anything 3 Mono-Large, Apache-2.0; ONNX by Jens-Duttke,
@@ -56,6 +59,10 @@ for (const [name, url, licence] of FILES) {
   renameSync(part, dest);
   console.log("done");
 }
+// Models committed to the repo rather than downloaded, listed with the others.
+notes.push(
+  "selfie-multiclass-256.onnx: MediaPipe Multi-class Selfie Segmentation (Google), Apache-2.0; converted to ONNX by RapidOne (scripts/convert-selfie-parts.py), in the repo\n  https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter",
+);
 writeFileSync(join(models, "MODELS-LICENCES.txt"), notes.join("\n") + "\n");
 // MoGe-2's backbone is DINOv2, whose Apache-2.0 licence asks for its notice wherever the weights go:
 // shipped beside the models (tauri.release.conf.json bundles it).

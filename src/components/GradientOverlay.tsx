@@ -1,14 +1,16 @@
-import { lazy, Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
-import { Contrast, Cuboid, Eye, EyeOff, Minus, Mountain, Paintbrush, Pipette, Plus, Trash2, UserRound, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import { BoxSelect, Cloud, Contrast, Cuboid, Eye, EyeOff, Minus, Mountain, Paintbrush, Palette, PersonStanding, Pipette, Plus, SunMedium, Trash2, UserRound, X } from "lucide-react";
 import { LinearGradientIcon, RadialGradientIcon } from "./GradientIcons";
 import { BRUSH_PX_MAX, BRUSH_PX_MIN, BRUSH_SIZE_PX, stepSize, useBracketKeys, useSpacePan } from "../brushKeys";
 import HSlider from "./HSlider";
 import { BarGrip, useFloatingBar } from "../floatingBar";
 import DepthQualityPick from "./DepthQualityPick";
+import "../picker.css";
 import { listen } from "@tauri-apps/api/event";
-import { BRUSH_FEATHER, DEPTH_FADE, DEPTH_FAR, DEPTH_NEAR, hasSubject, newGradient, SUBJECT_FEATHER, type Gradient, type GradientKind, type MaskPart, type Stroke } from "../gradients";
+import { BRUSH_FEATHER, COLOUR_RANGE, DEPTH_FADE, DEPTH_FAR, DEPTH_NEAR, hasSubject, isRange, LUM_DARK, LUM_BRIGHT, LUM_FADE, newGradient, PEOPLE_PARTS, SUBJECT_FEATHER, type Gradient, type GradientKind, type MaskPart, type Stroke } from "../gradients";
 import type { DepthAt, SceneInfo } from "../api";
 import { place, type PhotoFrame } from "../photoFrame";
+import { ROTATE_CURSORS } from "./CropOverlay";
 
 /** The Depth Scope, in its own chunk: it's only fetched the first time the 3D button is used. */
 const DepthScope = lazy(() => import("./DepthScope"));
@@ -30,6 +32,19 @@ interface Props {
   /** The photo's depth at a fraction of the photo (0..1, 1 = nearest, and the metres it stands
    *  for): the depth bar's Pick. */
   depthAt?: (x: number, y: number) => Promise<DepthAt>;
+  /** The photo's colour at a fraction of the photo, as the luminosity and colour masks read it
+   *  (OKLab: lightness 0..1, a, b): their Pick. */
+  rangeAt?: (x: number, y: number) => Promise<[number, number, number]>;
+  /** The object painted round or over (`strokes`), found on the photo: a PNG (base64) over the
+   *  whole photo, null if nothing's there. Rejects with a reason (the finder not installed). */
+  objectMask?: (strokes: Stroke[]) => Promise<string | null>;
+  /** People parts (PEOPLE_PARTS ids) found on the photo: a PNG (base64) over the whole photo. */
+  partsMask?: (parts: string[], people?: number[]) => Promise<string | null>;
+  /** The people on the photo one by one, left to right: each one's head box (fractions of the
+   *  photo), for Person 1, 2, ... on a People or Parts mask. */
+  peopleOn?: () => Promise<[number, number, number, number][]>;
+  /** The subject of just the people `people` (indices into `peopleOn`): a PNG (base64). */
+  peopleSubject?: (people: number[]) => Promise<string | null>;
   /** The photo's camera and distance facts, for the depth bar's metre labels; null without the
    *  scene geometry (Depth Anything's fallback has no metres). */
   sceneInfo?: () => Promise<SceneInfo | null>;
@@ -39,6 +54,22 @@ interface Props {
   showMask: boolean;
   /** Show mask on / off (its switch in the layers panel's header). */
   onShowMask?: () => void;
+  /** Where a mask's pin goes: the point deepest inside it (fractions of the photo), null when the
+   *  mask is nowhere over half. */
+  maskPin?: (mask: Gradient) => Promise<[number, number] | null>;
+  /** Close the Masks tool: a click off the photo, or on it with nothing picked (Chris, 8 Dec). */
+  onClose?: () => void;
+}
+
+/** The masks whose pin goes inside what they mask (Chris, 8 Dec), not in a corner or on a stroke. */
+const INSIDE_PIN_KINDS: ReadonlySet<GradientKind> = new Set<GradientKind>(["subject", "depth", "luminosity", "colour", "sky", "parts", "object"]);
+
+/** A short fingerprint of a mask (a frozen picture can be megabytes), to know when its pin is stale. */
+function maskKey(g: Gradient): string {
+  const s = JSON.stringify(g);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return `${s.length}:${(h >>> 0).toString(36)}`;
 }
 
 
@@ -54,8 +85,14 @@ type Drag =
   | { what: "part-move"; part: number; start: Pt; orig: Gradient }
   | { what: "part-handle"; part: number; handle: "full" | "zero" | "rx" | "ry" | "rotate" | "feather" | "mid"; start: Pt; orig: Gradient }
   | { what: "paint"; index: number; stroke: Stroke }
+  // An object being painted round or over: a new object layer, an object part (Add / Subtract),
+  // or the picked object mask found again.
+  | { what: "object"; target: "new" | "part" | "again"; stroke: Stroke }
   | { what: "move" | "mid"; start: Pt; orig: Gradient }
   | { what: "draw-radial"; start: Pt; orig: Gradient }
+  // A radial (the picked mask, or its picked part when `part` is set) turned by a drag that
+  // starts outside its oval (Chris, 16 Dec): it turns by as much as the pointer goes round its centre.
+  | { what: "spin"; part: number | null; start: Pt; orig: Gradient }
   | { what: "full" | "zero" | "rx" | "ry" | "rotate" | "feather"; orig: Gradient };
 
 const MIN_PX = 6;
@@ -68,11 +105,24 @@ const SVG_MARGIN_WARPED = 400;
 function kindName(g: Gradient): string {
   if (g.kind === "subject") return g.invert ? "Background" : "Subject";
   if (g.kind === "depth") return "Depth";
+  if (g.kind === "luminosity") return "Luminosity";
+  if (g.kind === "colour") return "Colour";
+  if (g.kind === "object") return "Object";
+  if (g.kind === "sky") return "Sky";
+  if (g.kind === "parts") {
+    const names = (g.peopleParts ?? []).map((id) => PEOPLE_PARTS.find((p) => p.id === id)?.label ?? id);
+    return names.length ? names.join(", ") : "People parts";
+  }
   return g.kind === "brush" ? "Brush" : g.kind === "linear" ? "Linear" : "Radial";
 }
 function kindIcon(kind: GradientKind) {
   if (kind === "subject") return <UserRound size={12} />;
   if (kind === "depth") return <Mountain size={12} />;
+  if (kind === "luminosity") return <SunMedium size={12} />;
+  if (kind === "colour") return <Palette size={12} />;
+  if (kind === "object") return <BoxSelect size={12} />;
+  if (kind === "sky") return <Cloud size={12} />;
+  if (kind === "parts") return <PersonStanding size={12} />;
   if (kind === "brush") return <Paintbrush size={12} />;
   return kind === "linear" ? <LinearGradientIcon size={12} /> : <RadialGradientIcon size={12} />;
 }
@@ -139,6 +189,83 @@ function DepthRangeBar({ near, far, onChange }: { near: number; far: number; onC
   );
 }
 
+/**
+ * The luminosity band bar: dark on the left, bright on the right, the band between the two
+ * handles (the engine's `far` is its dark end, `near` its bright end). Dragging either end moves
+ * that end (it can't cross the other); clicking the bar picks up the nearer end. As the depth bar.
+ */
+function LuminosityBar({ bright, dark, onChange }: { bright: number; dark: number; onChange: (bright: number, dark: number, key: string | null) => void }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<"bright" | "dark" | null>(null);
+  const valueAt = (clientX: number): number | null => {
+    const r = track.current?.getBoundingClientRect();
+    if (!r || r.width <= 0) return null;
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  };
+  const toBand = (which: "bright" | "dark", v: number, key: string | null) =>
+    which === "bright" ? onChange(Math.max(v, dark), dark, key) : onChange(bright, Math.min(v, bright), key);
+  return (
+    <div
+      className="depthbar depthbar--luminosity"
+      ref={track}
+      title="Brightness band: the photo's darkest tones on the left, brightest on the right. Drag an end to move it"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        const v = valueAt(e.clientX);
+        if (v === null) return;
+        const which = Math.abs(v - bright) <= Math.abs(v - dark) ? "bright" : "dark";
+        setDrag(which);
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        toBand(which, v, null);
+      }}
+      onPointerMove={(e) => {
+        if (!drag) return;
+        const v = valueAt(e.clientX);
+        if (v !== null) toBand(drag, v, `luminosity:${drag}`);
+      }}
+      onPointerUp={() => setDrag(null)}
+      onPointerCancel={() => setDrag(null)}
+    >
+      <div className="depthbar__band" style={{ left: `${dark * 100}%`, width: `${((bright - dark) * 100).toFixed(2)}%` }} />
+      <div className={`depthbar__handle${drag === "dark" ? " is-on" : ""}`} style={{ left: `${dark * 100}%` }} title="Dark end" />
+      <div className={`depthbar__handle${drag === "bright" ? " is-on" : ""}`} style={{ left: `${bright * 100}%` }} title="Bright end" />
+    </div>
+  );
+}
+
+/** A band (`near` its top end, `far` its bottom, 0..1) moved to take in `d`: a Pick's click. Shift
+ *  (`widen`): widened to include it, the other end kept. Alt (`edge`): the end nearest it moves to
+ *  it. Else the band's width kept, centred on it (moved back inside 0..1 at an end). */
+function bandPicked(near: number, far: number, d: number, widen: boolean, edge: boolean): [number, number] {
+  if (widen) return [Math.max(near, d), Math.min(far, d)];
+  if (edge) return Math.abs(d - near) <= Math.abs(d - far) ? [Math.max(d, far), far] : [near, Math.min(d, near)];
+  const width = Math.max(0.005, near - far);
+  let n = d + width / 2;
+  let f = d - width / 2;
+  if (n > 1) {
+    n = 1;
+    f = 1 - width;
+  }
+  if (f < 0) {
+    f = 0;
+    n = width;
+  }
+  return [n, f];
+}
+
+/** An OKLab colour (as the engine reads the photo) as a CSS colour, for a colour mask's swatches. */
+function labCss([L, a, b]: [number, number, number]): string {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+  const enc = (v: number) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)));
+  return `rgb(${enc(lin[0])}, ${enc(lin[1])}, ${enc(lin[2])})`;
+}
+
+/** How far apart two picked colours are (OKLab), to find the one an Alt-click takes off. */
+const labDistance = (p: [number, number, number], q: [number, number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+
 /** A gradient's handle dragged to `f` (fractions of a photo `aspect` wide): its new shape. */
 function reshaped(g: Gradient, handle: "full" | "zero" | "rx" | "ry" | "rotate" | "feather" | "mid", f: Pt, aspect: number, start: Pt = f): Gradient {
   if (handle === "full") return { ...g, full: [f.x, f.y] };
@@ -175,6 +302,25 @@ function reshaped(g: Gradient, handle: "full" | "zero" | "rx" | "ry" | "rotate" 
   return { ...g, angle: Math.round((Math.atan2(py, px) * 180) / Math.PI) };
 }
 
+/** Whether `f` (fractions of a photo `aspect` wide) is outside a radial's oval. */
+function outsideOval(g: Gradient, f: Pt, aspect: number): boolean {
+  const a = (g.angle * Math.PI) / 180;
+  const px = (f.x - g.centre[0]) * aspect, py = f.y - g.centre[1];
+  const u = px * Math.cos(a) + py * Math.sin(a);
+  const v = -px * Math.sin(a) + py * Math.cos(a);
+  return Math.hypot(u / (g.rx * aspect), v / g.ry) > 1;
+}
+
+/** A radial turned by a drag from `start` to `f` round its centre (the angle the pointer went
+ *  round, added to the one it had), in -180..180 as the rotate handle gives. */
+function spun(g: Gradient, start: Pt, f: Pt, aspect: number): Gradient {
+  const from = Math.atan2(start.y - g.centre[1], (start.x - g.centre[0]) * aspect);
+  const to = Math.atan2(f.y - g.centre[1], (f.x - g.centre[0]) * aspect);
+  let angle = Math.round(g.angle + ((to - from) * 180) / Math.PI);
+  angle = ((((angle + 180) % 360) + 360) % 360) - 180;
+  return { ...g, angle };
+}
+
 /** A gradient moved by (dx, dy). */
 function moved(g: Gradient, dx: number, dy: number): Gradient {
   return g.kind === "linear"
@@ -192,11 +338,39 @@ function moved(g: Gradient, dx: number, dy: number): Gradient {
  * is set on the bar or picked on the photo. Delete removes the picked one, Esc /
  * Done closes.
  */
-export default function GradientOverlay({ image, frame, path, gradients, onChange, maskOverlay, depthOverlay, depthAt, sceneInfo, onPicked, showMask, onShowMask }: Props) {
+export default function GradientOverlay({ image, frame, path, gradients, onChange, maskOverlay, depthOverlay, depthAt, rangeAt, objectMask, partsMask, peopleOn, peopleSubject, sceneInfo, onPicked, showMask, onShowMask, maskPin, onClose }: Props) {
   const layersBox = useFloatingBar("masks");
   const maskBar = useFloatingBar("masks-bar");
   const layer = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<number>(gradients.length - 1);
+  // Each mask's pin inside what it masks (by its fingerprint), found in the background: a moment
+  // after it changes, so a slider drag asks once.
+  const [pins, setPins] = useState<Record<string, [number, number] | null>>({});
+  const asked = useRef(new Set<string>());
+  const pinPath = useRef(path);
+  useEffect(() => {
+    pinPath.current = path;
+    asked.current.clear();
+    setPins({});
+  }, [path]);
+  useEffect(() => {
+    if (!maskPin) return;
+    const t = window.setTimeout(() => {
+      for (const g of gradients) {
+        if (!INSIDE_PIN_KINDS.has(g.kind)) continue;
+        const k = maskKey(g);
+        if (asked.current.has(k)) continue;
+        asked.current.add(k);
+        const from = pinPath.current;
+        // An answer for a photo no longer open is dropped.
+        maskPin(g).then(
+          (at) => from === pinPath.current && setPins((prev) => ({ ...prev, [k]: at })),
+          () => from === pinPath.current && setPins((prev) => ({ ...prev, [k]: null })),
+        );
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [gradients, maskPin]);
   // The type picked in the layers panel for a new layer (null: none; the photo then only picks).
   // Subject starts its layer straight away; the others when drawn (or painted).
   const [tool, setTool] = useState<GradientKind | null>(null);
@@ -280,6 +454,16 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     onChange([...gradients, newGradient("depth", { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 })], null);
     setPicked(gradients.length);
   };
+  // A luminosity or colour mask: no shape either, read from the photo's own tones or colours. Both
+  // start with Pick (the eyedropper) on (Chris, 8 Dec: luminosity too), a colour mask as it has no
+  // colour yet.
+  const addRange = (kind: "luminosity" | "colour") => {
+    onChange([...gradients, newGradient(kind, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 })], null);
+    setPicked(gradients.length);
+    pickOnNext.current = true;
+  };
+  // Pick switched on once the new mask (or part) is picked (picking a layer switches it off).
+  const pickOnNext = useRef(false);
   /** Done (or Esc): nothing picked, no new layer waiting; the masks stay open (the Masks button closes them). */
   const finish = () => {
     setTool(null);
@@ -303,6 +487,18 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
       addDepth();
       return;
     }
+    if (isRange(kind)) {
+      setTool(null);
+      addRange(kind);
+      return;
+    }
+    if (kind === "sky" || kind === "parts") {
+      // No shape: the sky found for it; people parts picked on the bar.
+      setTool(null);
+      onChange([...gradients, newGradient(kind, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 })], null);
+      setPicked(gradients.length);
+      return;
+    }
     setTool((t) => (t === kind ? null : kind));
   };
 
@@ -313,6 +509,10 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
   const [brushFeather, setBrushFeather] = useState(BRUSH_FEATHER);
   const [brushErase, setBrushErase] = useState(false);
   const [cursor, setCursor] = useState<Pt | null>(null);
+  /** The pointer is where a drag would turn the picked radial (outside its oval, on the photo), or
+   *  one is turning it: Crop's rotate cursor shows, bulging away from the corner the pointer is
+   *  nearest, as Crop's does (Chris, 16 Dec: "use same arrows from rotate box"). */
+  const [spinCursor, setSpinCursor] = useState<string | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   useEffect(() => {
     const on = (e: KeyboardEvent) => setAltHeld(e.altKey);
@@ -329,7 +529,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
   // mask (its parts added and subtracted, Feather and Invert), so it's exactly what's applied.
   const [overlay, setOverlay] = useState<string | null>(null);
   const shapeKey = sel
-    ? JSON.stringify([sel.kind, sel.full, sel.zero, sel.centre, sel.rx, sel.ry, sel.angle, sel.feather, sel.invert, sel.strokes, sel.parts, sel.frozen?.length, sel.near, sel.far, sel.fade])
+    ? JSON.stringify([sel.kind, sel.full, sel.zero, sel.centre, sel.rx, sel.ry, sel.angle, sel.feather, sel.invert, sel.strokes, sel.parts, sel.frozen?.length, sel.near, sel.far, sel.fade, sel.colours, sel.range, sel.peopleParts])
     : null;
   const selRef = useRef(sel);
   selRef.current = sel;
@@ -462,38 +662,15 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
   // A new layer picked: not picking, not showing depth, unless it's a depth mask still picked.
   useEffect(() => {
     if (sel?.kind !== "depth") {
-      setPicking(false);
       setShowDepth(false);
       setScopeOpen(false);
     }
   }, [picked, sel?.kind]);
-  /** The band moved to include `d` (0..1): Pick's clicks. */
+  /** The band moved to include `d` (0..1): Pick's clicks (Shift: widen; Alt: the nearer end). */
   const pickDepth = (d: number, widen: boolean, edge: boolean) => {
     if (!sel || sel.kind !== "depth") return;
-    const near = sel.near ?? DEPTH_NEAR;
-    const far = sel.far ?? DEPTH_FAR;
-    if (widen) {
-      // Shift: widen the band, keeping the other end where it is.
-      update(picked, { ...sel, near: Math.max(near, d), far: Math.min(far, d) }, "depth:pick");
-    } else if (edge) {
-      // Alt: the end nearest the click moves to it.
-      if (Math.abs(d - near) <= Math.abs(d - far)) update(picked, { ...sel, near: Math.max(d, far) }, "depth:pick");
-      else update(picked, { ...sel, far: Math.min(d, near) }, "depth:pick");
-    } else {
-      // The band's width kept, centred on the click (moved back inside 0..1 at an end).
-      const width = Math.max(0.005, near - far);
-      let n = d + width / 2;
-      let f = d - width / 2;
-      if (n > 1) {
-        n = 1;
-        f = 1 - width;
-      }
-      if (f < 0) {
-        f = 0;
-        n = width;
-      }
-      update(picked, { ...sel, near: n, far: f }, "depth:pick");
-    }
+    const [near, far] = bandPicked(sel.near ?? DEPTH_NEAR, sel.far ?? DEPTH_FAR, d, widen, edge);
+    update(picked, { ...sel, near, far }, "depth:pick");
   };
 
   // Add / Subtract: the next shape drawn (or the subject) becomes a part of the picked mask.
@@ -503,8 +680,174 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
   const brushPart = useRef<number | null>(null);
   // The part picked (its pin clicked, or just drawn): its handles show.
   const [selPart, setSelPart] = useState<number | null>(null);
+  // The luminosity or colour shape whose settings the bar shows: the picked part's, if it's one
+  // (a part's band and colours are set after it's added), else the picked mask's own.
+  const partShape = selPart !== null ? sel?.parts?.[selPart]?.shape : undefined;
+  const rangeShape: Gradient | null = partShape ? (isRange(partShape.kind) ? partShape : null) : sel && isRange(sel.kind) ? sel : null;
+  const rangeShapeRef = useRef(rangeShape);
+  rangeShapeRef.current = rangeShape;
+  const updateRange = (g: Gradient, key: string | null) => {
+    if (!sel) return;
+    if (partShape && selPart !== null) setParts((sel.parts ?? []).map((q, j) => (j === selPart ? { ...q, shape: g } : q)), key);
+    else update(picked, g, key);
+  };
+  // Pick stays on only for a depth mask or a luminosity / colour shape; a new one starts with it on.
+  const rangeKind = rangeShape?.kind ?? null;
+  useEffect(() => {
+    if (pickOnNext.current && rangeKind) {
+      pickOnNext.current = false;
+      setPicking(true);
+      return;
+    }
+    if (sel?.kind !== "depth") setPicking(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked, selPart, sel?.kind, rangeKind]);
+  /** A Pick's click on a luminosity or colour shape: the photo's colour there (`lab`). Luminosity:
+   *  its band, as the depth bar's Pick. Colour: that colour alone, Shift adds it, Alt takes off the
+   *  picked colour nearest it. */
+  const pickRange = (g: Gradient, lab: [number, number, number], widen: boolean, edge: boolean) => {
+    if (g.kind === "luminosity") {
+      const [near, far] = bandPicked(g.near ?? LUM_BRIGHT, g.far ?? LUM_DARK, Math.min(1, Math.max(0, lab[0])), widen, edge);
+      updateRange({ ...g, near, far }, null);
+    } else if (g.kind === "colour") {
+      const now = g.colours ?? [];
+      if (edge) {
+        if (!now.length) return;
+        let k = 0;
+        now.forEach((c, j) => {
+          if (labDistance(c, lab) < labDistance(now[k], lab)) k = j;
+        });
+        updateRange({ ...g, colours: now.filter((_, j) => j !== k) }, null);
+      } else {
+        updateRange({ ...g, colours: widen ? [...now, lab] : [lab] }, null);
+      }
+    }
+  };
+  // A Parts mask (or part) picked: its people parts ticked on the bar, found on the photo.
+  const peopleShape: Gradient | null = partShape ? (partShape.kind === "parts" ? partShape : null) : sel?.kind === "parts" ? sel : null;
+  const [partsNote, setPartsNote] = useState<string | null>(null);
+  /** A people part ticked or unticked: the shape's parts, then found again on the photo (the mask
+   *  or part it was ticked on, whatever's picked by the time it's found). */
+  const tickPart = (id: string) => {
+    if (!peopleShape || !sel) return;
+    const now = peopleShape.peopleParts ?? [];
+    const next = now.includes(id) ? now.filter((p) => p !== id) : [...now, id];
+    const index = picked;
+    const part = partShape ? selPart : null;
+    const put = (shape: Gradient) => {
+      const list = gradientsRef.current;
+      const g = list[index];
+      if (!g) return;
+      const out = part === null ? { ...g, peopleParts: shape.peopleParts, frozen: shape.frozen } : { ...g, parts: (g.parts ?? []).map((q, j) => (j === part ? { ...q, shape: { ...q.shape, peopleParts: shape.peopleParts, frozen: shape.frozen } } : q)) };
+      onChange(list.map((o, j) => (j === index ? out : o)), null);
+    };
+    if (!next.length) {
+      put({ ...peopleShape, peopleParts: next, frozen: undefined });
+      return;
+    }
+    if (!partsMask) return;
+    put({ ...peopleShape, peopleParts: next });
+    setPartsNote("Finding the parts…");
+    partsMask(next, peopleShape.people)
+      .then((png) => {
+        setPartsNote(png ? null : "No people parts found on this photo.");
+        put({ ...peopleShape, peopleParts: next, frozen: png ?? undefined });
+      })
+      .catch((e) => setPartsNote(typeof e === "string" ? e : "The parts couldn't be found."));
+  };
+  // People one by one (Chris, 8 Dec: "person 1 person 2"): a People or Parts mask (or part) picked
+  // shows a number on each person's head and a tick per person on the bar; none ticked: everyone.
+  const whoShape: Gradient | null = partShape
+    ? partShape.kind === "parts" || partShape.kind === "subject" ? partShape : null
+    : sel?.kind === "parts" || sel?.kind === "subject" ? sel : null;
+  const [heads, setHeads] = useState<[number, number, number, number][] | null>(null);
+  const headsFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!whoShape || !peopleOn || headsFor.current === path) return;
+    headsFor.current = path;
+    setHeads(null);
+    const asked = path;
+    peopleOn()
+      .then((h) => headsFor.current === asked && setHeads(h))
+      .catch(() => headsFor.current === asked && setHeads([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(whoShape), path, peopleOn]);
+  const [whoNote, setWhoNote] = useState<string | null>(null);
+  /** Person `k` ticked or unticked (null: everyone again): the shape found again for the people now
+   *  ticked (the mask or part it was ticked on, whatever's picked by the time it's found). */
+  const tickPerson = (k: number | null) => {
+    if (!whoShape || !sel) return;
+    const now = whoShape.people ?? [];
+    const next = k === null ? [] : now.includes(k) ? now.filter((p) => p !== k) : [...now, k].sort((a, b) => a - b);
+    const index = picked;
+    const part = partShape ? selPart : null;
+    const put = (patch: Partial<Gradient>) => {
+      const list = gradientsRef.current;
+      const g = list[index];
+      if (!g) return;
+      const out = part === null ? { ...g, ...patch } : { ...g, parts: (g.parts ?? []).map((q, j) => (j === part ? { ...q, shape: { ...q.shape, ...patch } } : q)) };
+      onChange(list.map((o, j) => (j === index ? out : o)), null);
+    };
+    const find =
+      whoShape.kind === "parts"
+        ? (whoShape.peopleParts?.length ?? 0) > 0 && partsMask
+          ? () => partsMask(whoShape.peopleParts ?? [], next)
+          : null
+        : next.length && peopleSubject
+          ? () => peopleSubject(next)
+          : null;
+    // A People mask of everyone is the photo's own subject again (it adapts, as before).
+    if (!find) {
+      put({ people: next, ...(whoShape.kind === "subject" ? { frozen: undefined } : {}) });
+      return;
+    }
+    put({ people: next });
+    setWhoNote("Finding them…");
+    find()
+      .then((png) => {
+        setWhoNote(png ? null : "Nobody found on this photo.");
+        put({ people: next, frozen: png ?? undefined });
+      })
+      .catch((e) => setWhoNote(typeof e === "string" ? e : "They couldn't be found."));
+  };
+  // An object mask: painted round or over, then found. A new object layer, an object part, or the
+  // picked object mask (its own shape, not a part) painted again.
+  const painting = tool === "object" || partMode?.kind === "object" || (tool === null && !partMode && selPart === null && sel?.kind === "object");
+  const [objectNote, setObjectNote] = useState<string | null>(null);
+  const gradientsRef = useRef(gradients);
+  gradientsRef.current = gradients;
+  /** The object painted (`stroke`) found, and put where it was painted for. */
+  const findObject = (target: "new" | "part" | "again", stroke: Stroke) => {
+    if (!objectMask) return;
+    const index = picked;
+    const subtract = partMode?.subtract ?? false;
+    setObjectNote("Finding the object…");
+    objectMask([stroke])
+      .then((png) => {
+        if (!png) {
+          setObjectNote("Nothing found where you painted. Paint round the object, or over it.");
+          return;
+        }
+        setObjectNote(null);
+        const now = gradientsRef.current;
+        const shape: Gradient = { ...newGradient("object", { x: stroke.points[0][0], y: stroke.points[0][1] }, { x: 0.5, y: 0.5 }), strokes: [stroke], frozen: png };
+        if (target === "new") {
+          onChange([...now, shape], null);
+          setPicked(now.length);
+        } else {
+          const g = now[index];
+          if (!g) return;
+          if (target === "part") {
+            onChange(now.map((o, j) => (j === index ? { ...g, parts: [...(g.parts ?? []), { subtract, shape }] } : o)), null);
+          } else {
+            onChange(now.map((o, j) => (j === index ? { ...g, strokes: [stroke], frozen: png } : o)), null);
+          }
+        }
+      })
+      .catch((e) => setObjectNote(typeof e === "string" ? e : "The object couldn't be found."));
+  };
   // Painting: a new brush layer, the picked brush layer, or a brush + / − shape.
-  const brushing = tool === "brush" || (tool === null && !partMode && sel?.kind === "brush") || partMode?.kind === "brush";
+  const brushing = tool === "brush" || (tool === null && !partMode && sel?.kind === "brush") || partMode?.kind === "brush" || painting;
   // Feather on the picked brush mask: its strokes take it too, live (the brush rule, brushKeys.ts).
   const setFeatherLive = (v: number) => {
     setBrushFeather(v);
@@ -565,6 +908,24 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
       setPartMode(null);
       return;
     }
+    if (kind === "sky" || kind === "parts") {
+      // The sky, or people parts (picked, its parts ticked on the bar): added straight away.
+      const at = (sel.parts ?? []).length;
+      setParts([...(sel.parts ?? []), { subtract, shape: newGradient(kind, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }) }], null);
+      setPartMode(null);
+      if (kind === "parts") setSelPart(at);
+      return;
+    }
+    if (isRange(kind)) {
+      // A luminosity or colour part: added straight away and picked, its band or colours set on
+      // the bar, with Pick (the eyedropper) on.
+      const at = (sel.parts ?? []).length;
+      setParts([...(sel.parts ?? []), { subtract, shape: newGradient(kind, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }) }], null);
+      setPartMode(null);
+      setSelPart(at);
+      pickOnNext.current = true;
+      return;
+    }
     setTool(null);
     setPartMode({ subtract, kind });
   };
@@ -604,8 +965,22 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     return () => window.removeEventListener("keydown", onKey, true);
   });
 
+  /** Whether a pointer is over the photo as shown (not the grey round it). */
+  const onPhoto = (e: { clientX: number; clientY: number }) => {
+    const r = rect();
+    const l = layer.current?.getBoundingClientRect();
+    if (!r || !l) return true;
+    const b = r.placed.shown;
+    const x = e.clientX - l.left, y = e.clientY - l.top;
+    return x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height;
+  };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
+    // A click on the grey round the photo closes the Masks tool, as a click off the panel does.
+    if (onClose && !onPhoto(e)) {
+      onClose();
+      return;
+    }
     // A depth mask being picked: a click on the photo sets its band (Shift: widen, Alt: one end).
     if (picking && sel?.kind === "depth" && depthAt) {
       const f = toFraction(e);
@@ -625,6 +1000,31 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
           }
         })
         .catch(() => null);
+      return;
+    }
+    // A luminosity or colour shape being picked: a click on the photo reads its colour there.
+    if (picking && rangeShape && rangeAt) {
+      const f = toFraction(e);
+      if (!f) return;
+      const target = rangeShape;
+      rangeAt(f.x, f.y)
+        .then((lab) => {
+          // The same shape still picked, not changed meanwhile by the bar.
+          if (rangeShapeRef.current !== target) return;
+          pickRange(target, lab, e.shiftKey, e.altKey);
+        })
+        .catch(() => null);
+      return;
+    }
+    // An object painted round or over (found when the stroke's done).
+    if (painting) {
+      const f = toFraction(e);
+      if (!f) return;
+      const target = tool === "object" ? "new" : partMode?.kind === "object" ? "part" : "again";
+      drag.current = { what: "object", target, stroke: { points: [[f.x, f.y]], size: brushFrac(), feather: 0, erase: false } };
+      setObjectNote(null);
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      redraw((n) => n + 1);
       return;
     }
     // A part of the picked mask (Add / Subtract): painted or drawn.
@@ -691,7 +1091,31 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     const f = toFraction(e);
     if (brushing) setCursor(f);
     if (scopeOpen) setPhotoHoverAt(f);
+    if (!d || d.what === "spin") {
+      // The rotate cursor: only where a press-and-drag would turn the picked radial (as onPointerDown
+      // and the "new" drag below decide it: no new layer or part waiting, on the photo, outside the
+      // oval), and all through a turn.
+      const target = d?.what === "spin" ? d.orig : selPart !== null ? sel?.parts?.[selPart]?.shape : sel;
+      const spin = !!(f && r && target?.kind === "radial" && (d?.what === "spin" || (!tool && !partMode && onPhoto(e) && outsideOval(target, f, r.width / r.height))));
+      const c = spin && target ? clientOf({ x: target.centre[0], y: target.centre[1] }) : null;
+      const next = c ? ROTATE_CURSORS[e.clientY > c.y ? (e.clientX > c.x ? 1 : 2) : e.clientX > c.x ? 0 : 3] : null;
+      if (next !== spinCursor) setSpinCursor(next);
+    }
     if (!d || !f || !r) return;
+    if (d.what === "spin") {
+      const shape = spun(d.orig, d.start, f, r.width / r.height);
+      if (d.part === null) {
+        update(picked, shape, `gradient:${picked}:rotate`);
+        return;
+      }
+      if (!sel) return;
+      const parts = [...(sel.parts ?? [])];
+      const part = parts[d.part];
+      if (!part) return;
+      parts[d.part] = { ...part, shape };
+      setParts(parts, `gradient:${picked}:part:${d.part}:rotate`);
+      return;
+    }
     if (d.what === "part-move" || d.what === "part-handle") {
       if (!sel) return;
       const parts = [...(sel.parts ?? [])];
@@ -747,6 +1171,13 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
       setParts(parts, `gradient:${picked}:part-draw`);
       return;
     }
+    if (d.what === "object") {
+      const last = d.stroke.points[d.stroke.points.length - 1];
+      if (Math.hypot((f.x - last[0]) * r.width, (f.y - last[1]) * r.height) < 2) return;
+      d.stroke = { ...d.stroke, points: [...d.stroke.points, [f.x, f.y]] };
+      redraw((n) => n + 1);
+      return;
+    }
     if (d.what === "paint") {
       // The stroke grows as the pointer moves (points at least ~2 px apart), one undo step per stroke.
       const last = d.stroke.points[d.stroke.points.length - 1];
@@ -763,7 +1194,22 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     if (d.what === "new") {
       const px = Math.hypot((f.x - d.start.x) * r.width, (f.y - d.start.y) * r.height);
       if (px < MIN_PX) return;
-      if (!tool) return;
+      if (!tool) {
+        // No new layer waiting: a drag that starts outside the picked radial (or the picked radial
+        // part) turns it, as its rotate handle does. A plain click still lets it go (onPointerUp).
+        const target = selPart !== null ? sel?.parts?.[selPart]?.shape : sel;
+        if (target?.kind === "radial" && outsideOval(target, d.start, aspect)) {
+          drag.current = { what: "spin", part: selPart, start: d.start, orig: target };
+          const shape = spun(target, d.start, f, aspect);
+          if (selPart === null) update(picked, shape, `gradient:${picked}:rotate`);
+          else if (sel) {
+            const parts = [...(sel.parts ?? [])];
+            parts[selPart] = { ...parts[selPart], shape };
+            setParts(parts, `gradient:${picked}:part:${selPart}:rotate`);
+          }
+        }
+        return;
+      }
       const g = newGradient(tool, d.start, tool === "linear" ? linearEnd(e, d.start) ?? f : f);
       setTool(null);
       onChange([...gradients, g], null);
@@ -810,11 +1256,22 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     // A part is done when the mouse is let go (a brush part after its stroke), so + / − can be
     // clicked straight away for the next.
     const w = drag.current?.what;
+    const d0 = drag.current;
+    if (d0?.what === "object") {
+      drag.current = null;
+      if (d0.target === "new") setTool(null);
+      if (d0.target === "part") setPartMode(null);
+      findObject(d0.target, d0.stroke);
+      redraw((n) => n + 1);
+      return;
+    }
     if (w === "new") {
       // A click on the photo, not a drag: the picked part let go, else the picked mask (the
-      // other pins come back).
+      // other pins come back); with nothing picked, the Masks tool closes (Chris, 8 Dec).
       if (selPart !== null) setSelPart(null);
-      else setPicked(-1);
+      else if (sel) setPicked(-1);
+      // (Not while a new layer's type waits for its first drag.)
+      else if (!tool) onClose?.();
     }
     if (w === "draw-part" || w === "paint-part") {
       setPartMode(null);
@@ -859,6 +1316,21 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
   /** A pin by a bottom corner of the photo as shown (dx from the left edge, or from the right when
    *  negative; dy up from the bottom), in the photo space's pixels: on the picture even when it's
    *  cropped or turned. */
+  // The masks' pins inside what they mask, in the layer's units (null: not known yet, or nothing
+  // masked, and the pin stays where it was); one on top of another moves aside.
+  const pw = p?.width ?? 0, ph = p?.height ?? 0;
+  const keys = useMemo(() => gradients.map((g) => (INSIDE_PIN_KINDS.has(g.kind) ? maskKey(g) : null)), [gradients]);
+  const insidePins = useMemo(() => {
+    const taken: [number, number][] = [];
+    return keys.map((k) => {
+      const at = k ? pins[k] : null;
+      if (!at || !pw) return null;
+      let [x, y] = [at[0] * pw, at[1] * ph];
+      for (let n = 0; n < 20 && taken.some(([tx, ty]) => Math.hypot(tx - x, ty - y) < 20); n++) x += 22;
+      taken.push([x, y]);
+      return [x, y] as [number, number];
+    });
+  }, [keys, pins, pw, ph]);
   const pinAt = (dx: number, dy: number): [number, number] => {
     if (!p) return [0, 0];
     const b = p.placed.shown;
@@ -869,8 +1341,10 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
     if (!p) return null;
     const on = i === picked;
     const W = p.width, H = p.height;
-    if (g.kind === "brush") {
-      const first = g.strokes?.[0]?.points[0] ?? [0.5, 0.5];
+    if (g.kind === "brush" || g.kind === "object") {
+      const stroke0 = g.strokes?.[0]?.points[0] ?? [0.5, 0.5];
+      // An object's pin on the object found (its strokes can be a ring round it).
+      const first: [number, number] = insidePins[i] ? [insidePins[i]![0] / W, insidePins[i]![1] / H] : [stroke0[0], stroke0[1]];
       // The picked brush mask shows where it's painted (red), as Lightroom's overlay; erasing in grey.
       return (
         <g key={i} className={on ? "gradient-shape gradient-shape--on" : "gradient-shape"}>
@@ -887,11 +1361,12 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
         </g>
       );
     }
-    if (g.kind === "depth") {
-      // A depth mask has no shape to draw either: a pin along the bottom left for each, to pick it
-      // (the subject's pins are along the bottom right, the layers top right, the zoom top left).
-      const n = gradients.slice(0, i).filter((o) => o.kind === "depth").length;
-      const [x, y] = pinAt(18 + n * 26, -18);
+    if (g.kind === "depth" || isRange(g.kind) || g.kind === "sky" || g.kind === "parts") {
+      // A depth, luminosity or colour mask has no shape to draw either: a pin along the bottom left
+      // for each (D, L, C), to pick it (the subject's pins are along the bottom right, the layers
+      // top right, the zoom top left).
+      const n = gradients.slice(0, i).filter((o) => o.kind === "depth" || isRange(o.kind) || o.kind === "sky" || o.kind === "parts").length;
+      const [x, y] = insidePins[i] ?? pinAt(18 + n * 26, -18);
       return (
         <g key={i} className={on ? "gradient-shape gradient-shape--on" : "gradient-shape"}>
           <circle
@@ -905,7 +1380,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
             }}
           />
           <text className="gradient-pin__label" x={x} y={y + 4} textAnchor="middle">
-            D
+            {g.kind === "luminosity" ? "L" : g.kind === "colour" ? "C" : g.kind === "sky" ? "☁" : g.kind === "parts" ? "P" : "D"}
           </text>
         </g>
       );
@@ -914,7 +1389,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
       // No shape: a pin along the bottom right of the photo for each subject mask, to pick it
       // (S: on the subject, B: inverted, on the background). The zoom buttons are top left, the layers top right.
       const n = gradients.slice(0, i).filter((o) => o.kind === "subject").length;
-      const [x, y] = pinAt(-18 - n * 26, -18);
+      const [x, y] = insidePins[i] ?? pinAt(-18 - n * 26, -18);
       return (
         <g key={i} className={on ? "gradient-shape gradient-shape--on" : "gradient-shape"}>
           <circle
@@ -982,14 +1457,15 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
 
   return (
     <div
-      className={`remove-layer gradient-layer${brushing ? " gradient-layer--brush" : ""}`}
-      style={spaceHeld ? { cursor: "grab", pointerEvents: "none" } : undefined}
+      className={`remove-layer gradient-layer${brushing ? " gradient-layer--brush" : ""}${picking && (rangeShape || sel?.kind === "depth") ? " gradient-layer--pick" : ""}`}
+      style={spaceHeld ? { cursor: "grab", pointerEvents: "none" } : spinCursor && !brushing ? { cursor: spinCursor } : undefined}
       ref={layer}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerLeave={() => {
         setCursor(null);
+        if (spinCursor && drag.current?.what !== "spin") setSpinCursor(null);
         if (scopeOpen) setPhotoHoverAt(null);
       }}
     >
@@ -1013,12 +1489,34 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
         >
           {/* A mask picked: only its pins (the others come back when it's let go). */}
           {gradients.map((g, i) => (sel && i !== picked ? null : shape(g, i)))}
+          {/* People one by one: a number over each person's head while a People or Parts mask is
+              picked (lit: in the mask); a click ticks them, as the bar's numbers do. */}
+          {whoShape &&
+            heads &&
+            heads.length > 1 &&
+            heads.map((b, k) => {
+              const on = whoShape.people?.includes(k) ?? false;
+              const [x, y] = [((b[0] + b[2]) / 2) * p.width, Math.max(12, b[1] * p.height - 14)];
+              return (
+                <g key={`who${k}`} className={on ? "gradient-person gradient-person--on" : "gradient-person"} style={{ pointerEvents: "auto", cursor: "pointer" }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    tickPerson(k);
+                  }}
+                >
+                  <circle cx={x} cy={y} r={11} />
+                  <text x={x} y={y + 4} textAnchor="middle">
+                    {k + 1}
+                  </text>
+                </g>
+              );
+            })}
           {/* The picked mask's linear and radial parts, dashed (cyan added, orange taken away). */}
           {/* The stroke being painted, in red (grey erasing) at the brush's size, until it's let go: the
               engine's exact overlay is worked out only once the brush stops, so it showed nothing meanwhile. */}
           {(() => {
             const d = drag.current;
-            if (!d || (d.what !== "paint" && d.what !== "paint-part")) return null;
+            if (!d || (d.what !== "paint" && d.what !== "paint-part" && d.what !== "object")) return null;
             const pts = d.stroke.points;
             const width = d.stroke.size * 2 * p.width;
             return (
@@ -1120,7 +1618,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
       )}
       {/* The layers: each mask, its own shape and the shapes added (+) or taken away (−). */}
       {(
-        <div ref={layersBox.ref} style={spaceHeld ? { ...layersBox.style, pointerEvents: "auto" } : layersBox.style} className="masklayers" onPointerDown={(e) => e.stopPropagation()}>
+        <div ref={layersBox.ref} style={spaceHeld ? { ...layersBox.style, pointerEvents: "auto" } : layersBox.style} className="masklayers masklayers--masks" onPointerDown={(e) => e.stopPropagation()}>
           <div className="masklayers__title">
             <span className="masklayers__name">
               <BarGrip bar={layersBox} />
@@ -1140,6 +1638,21 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
             </button>
             <button type="button" onClick={() => startLayer("depth")} title="New depth layer: everything between a near and a far distance, found for you (Pick on the bar calibrates it)">
               <Mountain size={14} />
+            </button>
+            <button type="button" onClick={() => startLayer("luminosity")} title="New luminosity layer: everything between a dark and a bright tone (Pick a tone on the photo, or drag the band's ends)">
+              <SunMedium size={14} />
+            </button>
+            <button type="button" onClick={() => startLayer("colour")} title="New colour layer: everything near a colour you click on the photo (Shift-click: add a colour; Alt-click: take one off)">
+              <Palette size={14} />
+            </button>
+            <button type="button" onClick={() => startLayer("parts")} title="New people parts layer: face skin, body skin, hair, clothes or the whole person, found for you (tick them on the bar)">
+              <PersonStanding size={14} />
+            </button>
+            <button type="button" onClick={() => startLayer("sky")} title="New sky layer: the sky, found for you (pasted onto other photos, each finds its own)">
+              <Cloud size={14} />
+            </button>
+            <button type="button" className={tool === "object" ? "is-on" : undefined} onClick={() => startLayer("object")} title="New object layer: paint round an object, or right over it, and it's found for you">
+              <BoxSelect size={14} />
             </button>
             <button type="button" className={tool === "brush" ? "is-on" : undefined} onClick={() => startLayer("brush")} title="New brush layer: paint on the photo (Alt: erase)">
               <Paintbrush size={14} />
@@ -1225,6 +1738,23 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
                         <Mountain size={12} /> Depth
                       </button>
                     )}
+                    <button type="button" onClick={() => choosePart("parts")}>
+                      <PersonStanding size={12} /> People parts
+                    </button>
+                    {!(g.kind === "sky" || g.parts?.some((p) => p.shape.kind === "sky")) && (
+                      <button type="button" onClick={() => choosePart("sky")}>
+                        <Cloud size={12} /> Sky
+                      </button>
+                    )}
+                    <button type="button" onClick={() => choosePart("object")}>
+                      <BoxSelect size={12} /> Object
+                    </button>
+                    <button type="button" onClick={() => choosePart("luminosity")}>
+                      <SunMedium size={12} /> Luminosity
+                    </button>
+                    <button type="button" onClick={() => choosePart("colour")}>
+                      <Palette size={12} /> Colour
+                    </button>
                     <button type="button" onClick={() => choosePart("brush")}>
                       <Paintbrush size={12} /> Brush
                     </button>
@@ -1290,6 +1820,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
         <Suspense fallback={null}>
           <DepthScope
             path={path}
+            depthColours
             planes={{
               near: sel.near ?? DEPTH_NEAR,
               far: sel.far ?? DEPTH_FAR,
@@ -1315,6 +1846,8 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
               <HSlider min={BRUSH_PX_MIN} max={BRUSH_PX_MAX} step={1} value={brushSize} reset={BRUSH_SIZE_PX} onChange={(v) => setBrushSize(Math.round(v))} aria-label="Brush size" />
               <span className="gradientbar__value">{brushSize}</span>
             </label>
+{!painting && (
+              <>
             <label className="gradientbar__slider" title="Brush feather: how soft its edge is, also on the strokes painted ( Shift+[ harder, Shift+] softer )">
               <span>Feather</span>
               <HSlider min={0} max={100} step={1} value={brushFeather} reset={BRUSH_FEATHER} onChange={setFeatherLive} aria-label="Brush feather" />
@@ -1324,11 +1857,14 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
               <input type="checkbox" checked={brushErase} onChange={() => setBrushErase((v) => !v)} />
               Erase
             </label>
+              </>
+            )}
           </>
         )}
+        {objectNote && <span className="removebar__keys">{objectNote}</span>}
         {tool ? (
           <span className="removebar__keys">
-            {tool === "brush" ? "New brush layer: paint on the photo (Alt: erase)" : tool === "linear" ? "New linear layer: drag from full effect to none (Shift: keep it straight)" : "New radial layer: drag from the centre out"}
+            {tool === "object" ? "New object layer: paint round an object, or right over it" : tool === "brush" ? "New brush layer: paint on the photo (Alt: erase)" : tool === "linear" ? "New linear layer: drag from full effect to none (Shift: keep it straight)" : "New radial layer: drag from the centre out"}
           </span>
         ) : sel ? (
           <>
@@ -1400,6 +1936,139 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
                 </label>
               </>
             )}
+            {rangeShape && (
+              <>
+                <button
+                  type="button"
+                  className={picking ? "is-on" : undefined}
+                  onClick={() => setPicking((v) => !v)}
+                  disabled={!rangeAt}
+                  title={
+                    rangeShape.kind === "luminosity"
+                      ? "Pick: click the photo to put the band at that tone, its width kept (Shift-click: widen it to include the click; Alt-click: move the end nearer the click; Esc: done)"
+                      : "Pick: click the photo to pick that colour (Shift-click: add another colour; Alt-click: take off the picked colour nearest the click; Esc: done)"
+                  }
+                >
+                  <Pipette size={13} /> Pick
+                </button>
+                {rangeShape.kind === "luminosity" ? (
+                  <>
+                    <label className="gradientbar__slider gradientbar__slider--depth" title="The band: dark tones on the left, bright on the right. Drag either end">
+                      <span>Dark</span>
+                      <LuminosityBar
+                        bright={rangeShape.near ?? LUM_BRIGHT}
+                        dark={rangeShape.far ?? LUM_DARK}
+                        onChange={(b, d, key) => updateRange({ ...rangeShape, near: b, far: d }, key)}
+                      />
+                      <span>Bright</span>
+                      <span className="gradientbar__value">
+                        {Math.round((rangeShape.far ?? LUM_DARK) * 100)}–{Math.round((rangeShape.near ?? LUM_BRIGHT) * 100)}
+                      </span>
+                    </label>
+                    <label className="gradientbar__slider" title="Fade: how gradually the band eases off beyond its ends (double-click: back to the start)">
+                      <span>Fade</span>
+                      <HSlider
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round((rangeShape.fade ?? LUM_FADE) * 100)}
+                        reset={Math.round(LUM_FADE * 100)}
+                        onChange={(v) => updateRange({ ...rangeShape, fade: v / 100 }, `gradient:${picked}:${selPart ?? "own"}:fade`)}
+                        aria-label="Fade"
+                      />
+                      <span className="gradientbar__value">{Math.round((rangeShape.fade ?? LUM_FADE) * 100)}</span>
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <span className="gradientbar__swatches" title="The colours picked (click one to take it off)">
+                      {(rangeShape.colours ?? []).length === 0 && <span className="removebar__keys">Click a colour on the photo</span>}
+                      {(rangeShape.colours ?? []).map((c, k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className="gradientbar__swatch"
+                          style={{ background: labCss(c) }}
+                          title="Take this colour off"
+                          onClick={() => updateRange({ ...rangeShape, colours: (rangeShape.colours ?? []).filter((_, j) => j !== k) }, null)}
+                        />
+                      ))}
+                    </span>
+                    <label className="gradientbar__slider" title="Range: how close a colour has to be to a picked one to be in the mask (double-click: back to the start)">
+                      <span>Range</span>
+                      <HSlider
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round(rangeShape.range ?? COLOUR_RANGE)}
+                        reset={COLOUR_RANGE}
+                        onChange={(v) => updateRange({ ...rangeShape, range: v }, `gradient:${picked}:${selPart ?? "own"}:range`)}
+                        aria-label="Range"
+                      />
+                      <span className="gradientbar__value">{Math.round(rangeShape.range ?? COLOUR_RANGE)}</span>
+                    </label>
+                  </>
+                )}
+              </>
+            )}
+            {peopleShape && (
+              <>
+                {PEOPLE_PARTS.map((pp) => (
+                  <label key={pp.id} className="check" title={`Include ${pp.label.toLowerCase()} in the mask`}>
+                    <input type="checkbox" checked={(peopleShape.peopleParts ?? []).includes(pp.id)} onChange={() => tickPart(pp.id)} disabled={!partsMask} />
+                    {pp.label}
+                  </label>
+                ))}
+                {partsNote && <span className="removebar__keys">{partsNote}</span>}
+              </>
+            )}
+            {whoShape && heads && heads.length > 1 && (
+              <span className="gradientbar__people" title="Which people: tick one or more (the numbers are on their heads); All: everyone">
+                <span>People</span>
+                <button type="button" className={(whoShape.people?.length ?? 0) === 0 ? "is-on" : undefined} onClick={() => tickPerson(null)}>
+                  All
+                </button>
+                {heads.map((_, k) => (
+                  <button key={k} type="button" className={whoShape.people?.includes(k) ? "is-on" : undefined} onClick={() => tickPerson(k)} title={`Person ${k + 1}`}>
+                    {k + 1}
+                  </button>
+                ))}
+                {whoNote && <span className="removebar__keys">{whoNote}</span>}
+              </span>
+            )}
+            {(sel.kind === "sky" || sel.kind === "parts") && selPart === null && (
+              <label className="gradientbar__slider" title="Feather: how soft the mask's edge is (double-click: none)">
+                <span>Feather</span>
+                <HSlider
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={sel.feather}
+                  reset={0}
+                  onChange={(v) => update(picked, { ...sel, feather: v }, `gradient:${picked}:feather`)}
+                  aria-label="Feather"
+                />
+                <span className="gradientbar__value">{Math.round(sel.feather)}</span>
+              </label>
+            )}
+            {sel.kind === "object" && selPart === null && (
+              <>
+                <label className="gradientbar__slider" title="Feather: how soft the object's edge is (double-click: none)">
+                  <span>Feather</span>
+                  <HSlider
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={sel.feather}
+                    reset={0}
+                    onChange={(v) => update(picked, { ...sel, feather: v }, `gradient:${picked}:feather`)}
+                    aria-label="Feather"
+                  />
+                  <span className="gradientbar__value">{Math.round(sel.feather)}</span>
+                </label>
+                <span className="removebar__keys">Paint again to find a different object</span>
+              </>
+            )}
             {sel.kind === "subject" && (
               <>
                 <label className="gradientbar__slider" title="Feather: how soft the mask's edge is (0: the model's own edge; double-click: back to the start)">
@@ -1430,7 +2099,7 @@ export default function GradientOverlay({ image, frame, path, gradients, onChang
             {partMode && (
               <span className="removebar__keys">
                 {partMode.subtract ? "Subtracting" : "Adding"}:{" "}
-                {partMode.kind === "brush" ? "paint on the photo" : partMode.kind === "linear" ? "drag from full to none (Shift: keep it straight)" : "drag from the centre out"}
+                {partMode.kind === "object" ? "paint round an object, or right over it" : partMode.kind === "brush" ? "paint on the photo" : partMode.kind === "linear" ? "drag from full to none (Shift: keep it straight)" : "drag from the centre out"}
               </span>
             )}
             <button

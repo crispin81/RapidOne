@@ -28,6 +28,7 @@ fn kind(path: &Path) -> Option<&'static str> {
     match ext.as_str() {
         "tif" | "tiff" => Some("TIFF"),
         "jpg" | "jpeg" => Some("JPEG"),
+        "fit" | "fits" | "fts" => Some("FITS"),
         _ => None,
     }
 }
@@ -76,11 +77,21 @@ fn scene_image(width: usize, height: usize, rgb: impl Fn(usize) -> [f32; 3] + Sy
 /// Opens a TIFF or JPEG as a scene, at most `max_dim` on the long edge, upright.
 pub fn develop_scene(path: &Path, max_dim: usize) -> Result<crate::develop::Scene, String> {
     let started = Instant::now();
-    let name = kind(path).ok_or("not a TIFF or JPEG")?;
-    let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-    // Photos of the user's own: a 100 MP 16-bit frame is far over the default memory guard.
-    reader.no_limits();
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    // Astro's layered TIFF (layertiff.rs): one layer, or the finished picture, read in 32-bit float.
+    // Any other file goes on below exactly as before.
+    if let Some(scene) = layered_scene(path, max_dim, started)? {
+        return Ok(scene);
+    }
+    let name = kind(path).ok_or("not a TIFF, JPEG or FITS")?;
+    // A FITS stack (astro): Stretch's default look, as a 16-bit picture.
+    let img = if name == "FITS" {
+        crate::stretch::fits_display(path)?
+    } else {
+        let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+        // Photos of the user's own: a 100 MP 16-bit frame is far over the default memory guard.
+        reader.no_limits();
+        reader.decode().map_err(|e| e.to_string())?
+    };
     let decode_ms = started.elapsed().as_millis();
     let started = Instant::now();
     let sixteen = matches!(
@@ -118,6 +129,84 @@ pub fn develop_scene(path: &Path, max_dim: usize) -> Result<crate::develop::Scen
         denoised: std::sync::OnceLock::new(),
         colour_cleaned: Default::default(),
     })
+}
+
+/// A layer of astro's layered TIFF (its layer path), or the file's finished picture, as a scene;
+/// None for every other path (a JPEG or FITS isn't even opened to check). 32-bit float throughout,
+/// so nothing is cut to 8 bits or clipped on the way in.
+fn layered_scene(path: &Path, max_dim: usize, started: Instant) -> Result<Option<crate::develop::Scene>, String> {
+    let (file, layer) = match path.to_str().and_then(crate::layertiff::split_layer_path) {
+        Some((file, layer)) => (Path::new(file), Some(layer)),
+        None if kind(path) == Some("TIFF") && crate::layertiff::is_layered(path) => (path, None),
+        None => return Ok(None),
+    };
+    // The Both entry (layertiff.rs): not a page, the layers as Edit last put them together.
+    if let Some(name) = layer.filter(|n| crate::layertiff::is_both(n)) {
+        let kept = path.to_str().and_then(crate::layertiff::both_largest).ok_or_else(|| format!("the {} picture isn't made yet", name.split('#').next().unwrap_or(name)))?;
+        let mut image = kept.image.downscaled(max_dim);
+        image.source_long = kept.image.source_long;
+        return Ok(Some(rendered_scene(image, decode_ms_of(started))));
+    }
+    let (w, h, rgb) = crate::layertiff::read_page(file, layer)?;
+    let decode_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let (w, h) = (w as usize, h as usize);
+    let upright = scene_image(w, h, |i| [rgb[i * 3].clamp(0.0, 1.0), rgb[i * 3 + 1].clamp(0.0, 1.0), rgb[i * 3 + 2].clamp(0.0, 1.0)], 1.0);
+    let mut image = upright.downscaled(max_dim);
+    image.source_long = w.max(h);
+    Ok(Some(crate::develop::Scene {
+        image,
+        camera: "TIFF".to_string(),
+        make: String::new(),
+        wb: None,
+        exposure_offset: 0.0,
+        display_referred: true,
+        lens: None,
+        decode_ms,
+        develop_ms: started.elapsed().as_millis(),
+        subject_mask: std::sync::OnceLock::new(),
+        subject_refined: std::sync::OnceLock::new(),
+        depth_map: std::sync::OnceLock::new(),
+        scene3d: std::sync::OnceLock::new(),
+        scene_refined: std::sync::OnceLock::new(),
+        denoised: std::sync::OnceLock::new(),
+        colour_cleaned: Default::default(),
+    }))
+}
+
+fn decode_ms_of(started: Instant) -> u128 {
+    started.elapsed().as_millis()
+}
+
+/// A picture already rendered (display values 0-1) as a scene, as a layer of astro's layered TIFF
+/// opens: the Both entry's (layertiff.rs). `source_long` is the layers' own full size.
+pub(crate) fn rendered_picture_scene(img: &image::Rgb32FImage, source_long: usize) -> crate::develop::Scene {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let data = img.as_raw();
+    let mut image = scene_image(w, h, |i| [data[i * 3].clamp(0.0, 1.0), data[i * 3 + 1].clamp(0.0, 1.0), data[i * 3 + 2].clamp(0.0, 1.0)], 1.0);
+    image.source_long = source_long;
+    rendered_scene(image, 0)
+}
+
+fn rendered_scene(image: SceneImage, decode_ms: u128) -> crate::develop::Scene {
+    crate::develop::Scene {
+        image,
+        camera: "TIFF".to_string(),
+        make: String::new(),
+        wb: None,
+        exposure_offset: 0.0,
+        display_referred: true,
+        lens: None,
+        decode_ms,
+        develop_ms: 0,
+        subject_mask: std::sync::OnceLock::new(),
+        subject_refined: std::sync::OnceLock::new(),
+        depth_map: std::sync::OnceLock::new(),
+        scene3d: std::sync::OnceLock::new(),
+        scene_refined: std::sync::OnceLock::new(),
+        denoised: std::sync::OnceLock::new(),
+        colour_cleaned: Default::default(),
+    }
 }
 
 #[cfg(test)]

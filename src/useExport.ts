@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import type { ExportFormat, ExportNaming, ExportPresets, ExportRow, ExportSize } from "rapidretouch/ui";
-import { exportPhoto, exportWorkers, exportPlan, type PlannedExport, type RenderSettings } from "./api";
+import { exportPhoto, exportWorkers, exportPlan, type LayerRender, type PlannedExport, type RenderSettings } from "./api";
 import type { PhotoInfo } from "./types";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -48,6 +48,7 @@ export function useExport({
   photoOf,
   ensureEdit,
   settingsFor,
+  layersFor,
   onFinished,
   startFolder,
 }: {
@@ -56,6 +57,8 @@ export function useExport({
   ensureEdit: (path: string) => Promise<void>;
   /** The engine settings for the photo's loaded edit. */
   settingsFor: (path: string) => RenderSettings;
+  /** Astro's layered TIFF: its layers, each with its own edit (null for any other photo). */
+  layersFor?: (path: string) => Promise<LayerRender[] | null>;
   onFinished: (message: string) => void;
   /** Where the folder chooser starts. */
   startFolder: string | null;
@@ -184,7 +187,8 @@ export function useExport({
         try {
           await ensureEdit(item.path);
           update(item.path, { fraction: 0.15, message: "Reading the RAW…" });
-          const written = await exportPhoto(item.path, settingsFor(item.path), item.out, format, longEdge);
+          const layers = layersFor ? await layersFor(item.path) : null;
+          const written = await exportPhoto(item.path, settingsFor(item.path), item.out, format, longEdge, layers);
           finished.add(item.path);
           update(item.path, { state: "done", fraction: 1, message: written });
           done++;
@@ -206,7 +210,7 @@ export function useExport({
         ? `Export stopped: ${done} exported${failed ? `, ${failed} failed` : ""}.`
         : `${done} photo${done === 1 ? "" : "s"} exported${failed ? `, ${failed} failed` : ""}.`,
     );
-  }, [plan, format, size, ensureEdit, settingsFor, onFinished]);
+  }, [plan, format, size, ensureEdit, settingsFor, layersFor, onFinished]);
 
   const first = plan[0] ? baseName(plan[0].out) : null;
   const savedAs = plan.length

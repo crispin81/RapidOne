@@ -449,6 +449,69 @@ pub fn outline(picture: &Path, bbox: [f32; 4]) -> Result<Option<(GrayImage, [f32
     Ok(Some((mask, [x0 as f32, y0 as f32, (x1 + 1) as f32, (y1 + 1) as f32])))
 }
 
+/// An Object mask's object (Edit's masks): what's in `bbox` (pixels of `picture`), with
+/// `points` on it if the object was painted over (MobileSAM's positive points): a white-on-black
+/// mask the picture's size, or None if nothing's there. Of MobileSAM's outlines, the surest that
+/// stays in the box (people are objects here too: no subject kept out, unlike Remove's `outline`).
+pub fn object_outline(picture: &Path, bbox: [f32; 4], points: &[[f32; 2]]) -> Result<Option<GrayImage>, String> {
+    let ((w, h), s, emb) = embedding(picture)?;
+    let sam = sam().ok_or("the object finder (MobileSAM) isn't installed")?;
+    let mut sam = sam.lock().map_err(|_| "busy")?;
+    let t = |shape: Vec<usize>, v: Vec<f32>| ort::value::Tensor::from_array((shape, v.into_boxed_slice())).map_err(|e| e.to_string());
+    // Points on it (label 1), then the box as its two corners (labels 2 and 3).
+    let mut coords: Vec<f32> = points.iter().flat_map(|p| [p[0] * s, p[1] * s]).collect();
+    coords.extend_from_slice(&[bbox[0] * s, bbox[1] * s, bbox[2] * s, bbox[3] * s]);
+    let mut labels = vec![1.0f32; points.len()];
+    labels.extend_from_slice(&[2.0, 3.0]);
+    let k = labels.len();
+    let out = sam
+        .1
+        .run(ort::inputs![
+            "image_embeddings" => t(vec![1, 256, 64, 64], emb)?,
+            "point_coords" => t(vec![1, k, 2], coords)?,
+            "point_labels" => t(vec![1, k], labels)?,
+            "mask_input" => t(vec![1, 1, 256, 256], vec![0.0; 256 * 256])?,
+            "has_mask_input" => t(vec![1], vec![0.0])?,
+            "orig_im_size" => t(vec![2], vec![h as f32, w as f32])?,
+        ])
+        .map_err(|e| e.to_string())?;
+    let m = out["masks"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1.to_vec();
+    let iou = out["iou_predictions"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1.to_vec();
+    drop(out);
+    drop(sam);
+    let n = (w * h) as usize;
+    let count = m.len() / n.max(1);
+    if count == 0 {
+        return Err("MobileSAM gave an odd mask".into());
+    }
+    let (bx0, by0, bx1, by1) = (bbox[0].max(0.0) as u32, bbox[1].max(0.0) as u32, (bbox[2].max(0.0) as u32).min(w), (bbox[3].max(0.0) as u32).min(h));
+    let box_area = ((bx1.saturating_sub(bx0)) * (by1.saturating_sub(by0))).max(1) as f32;
+    // Each outline: how sure MobileSAM is, how much of it is in the box, how much of the box it fills.
+    let stats: Vec<(f32, f32, f32)> = (0..count)
+        .map(|k| {
+            let (mut total, mut inside) = (0usize, 0usize);
+            for (i, &v) in m[k * n..(k + 1) * n].iter().enumerate() {
+                if v > 0.0 {
+                    total += 1;
+                    let (x, y) = (i as u32 % w, i as u32 / w);
+                    if x >= bx0 && x < bx1 && y >= by0 && y < by1 {
+                        inside += 1;
+                    }
+                }
+            }
+            (iou.get(k).copied().unwrap_or(0.0), inside as f32 / total.max(1) as f32, inside as f32 / box_area)
+        })
+        .collect();
+    let fits: Vec<usize> = (0..count).filter(|&k| stats[k].1 >= 0.85 && stats[k].2 > 0.0).collect();
+    let pool: Vec<usize> = if fits.is_empty() { (0..count).collect() } else { fits };
+    let pick = pool.into_iter().max_by(|&a, &b| (stats[a].0 + 0.2 * stats[a].2).total_cmp(&(stats[b].0 + 0.2 * stats[b].2))).unwrap_or(0);
+    if stats[pick].2 <= 0.0 {
+        return Ok(None);
+    }
+    let mk = &m[pick * n..(pick + 1) * n];
+    Ok(Some(GrayImage::from_fn(w, h, |x, y| Luma([if mk[(y * w + x) as usize] > 0.0 { 255 } else { 0 }]))))
+}
+
 /// LaMa fills `hole` (true = remove) in `picture`; everything outside the
 /// hole is kept exactly, the fill blended in over a few pixels at its edge.
 /// `seed` varies the result (Try again): the hole grown a little more each time.

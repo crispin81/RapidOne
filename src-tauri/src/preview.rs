@@ -71,6 +71,10 @@ fn extract_from_raw(path: &Path) -> Result<ExtractedImage, String> {
 }
 
 fn extract_from_jpeg(path: &Path) -> Result<ExtractedImage, String> {
+    // A FITS stack: Stretch's default look (it has no EXIF).
+    if crate::stretch::is_fits_file(path) {
+        return Ok(ExtractedImage { image: crate::stretch::fits_display(path)?, timestamp_ms: 0, orientation: 1 });
+    }
     // Also used for TIFFs (a 16-bit 40 MP one is over the library's default
     // memory guard): the user's own photos, so no limit.
     let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;

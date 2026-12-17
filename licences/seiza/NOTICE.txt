@@ -1,0 +1,37 @@
+seiza: the stacking engine behind astro mode's Stack
+====================================================
+
+RapidOne runs seiza as a separate helper program (the `seiza` executable).
+
+  Project:   seiza, https://github.com/theatrus/seiza
+  Copyright: Yann Ramin and the seiza contributors
+  Licence:   Apache License, Version 2.0 (full text: LICENSE-Apache-2.0.txt)
+  Version:   commit b6dfb16aad1ed77389e4bfb6f35e486f0b406c3f (30 Nov 2026),
+             pinned in scripts/build-seiza.sh
+  Changes:   none. RapidOne builds seiza's own seiza-cli unmodified from that
+             commit; RapidOne's code only starts the program and reads its output.
+
+seiza has no NOTICE file of its own. Parts of seiza carry their own copyright
+lines in their source files (for example the flat-response code, "Copyright the
+PSF Guard contributors; Apache-2.0"); those stay as they are in seiza's source.
+
+The seiza program also carries, inside the executable:
+
+  Inter typeface
+    Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+    SIL Open Font License, Version 1.1 (full text: LICENSE-Inter-OFL-1.1.txt)
+
+  Constellation Lines dataset
+    Constellation Lines dataset, copyright (c) 2005-2023 Marc van der Sluys,
+    hemel.waarnemen.com, DOI 10.5281/zenodo.10397192, CC BY 4.0
+    (https://creativecommons.org/licenses/by/4.0/). Unmodified.
+    (full text: LICENSE-ConstellationLines-CC-BY-4.0.txt)
+
+The licence texts in this folder are copied unmodified from seiza at the commit
+above (LICENSE, seiza-cli/fonts/LICENSE-Inter.txt and
+seiza/data/constellation-lines/LICENSE).
+
+Unless required by applicable law or agreed to in writing, seiza is distributed
+on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+or implied. See the Apache License for the specific language governing
+permissions and limitations under the License.

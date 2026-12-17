@@ -88,6 +88,12 @@ interface Props {
   onOpenFolder: () => void;
   /** The home screen: the start prompt with the folder's name, over the current photo. */
   home: boolean;
+  /** Astro mode's Edit tab with no photo yet: a plain "open a folder" prompt, not the home screen's. */
+  emptyEdit?: boolean;
+  /** The empty screen's title (Stretch: "STRETCH // bring out the faint"); Edit's by default. */
+  emptyTitle?: string;
+  /** The empty screen's one choice, and what it runs (Stretch: its Working file picker); "open working folder" by default. */
+  emptyOpen?: { text: string; run: () => void };
   folderName: string | null;
   /** The folder being read, while no photo is ready yet (shown in the start screen's prompt). */
   progress?: { done: number; total: number } | null;
@@ -96,6 +102,11 @@ interface Props {
   resumeSession?: { name: string; run: () => void } | null;
   /** The start screen's picture: the last photo worked on (Storr if none). */
   startImage?: string;
+  /**
+   * Given (astro mode): the home screen's picture whatever photo is open, `src` (undefined: Storr).
+   * Left out (photography): the open photo, else `startImage`.
+   */
+  tunnelImage?: { src?: string };
   /** A slider is being adjusted (its key held, or dragged): the wheel is the slider's, not zoom's. */
   still?: boolean;
   /** The alignment grid over the photo (while levelling or keystoning). */
@@ -289,11 +300,15 @@ export default function Viewer({
   total,
   onOpenFolder,
   home,
+  emptyEdit = false,
+  emptyTitle = "EDIT // finish the look",
+  emptyOpen,
   folderName,
   progress,
   onResume,
   resumeSession,
   startImage,
+  tunnelImage,
   still,
   grid,
   onMenu,
@@ -1159,10 +1174,21 @@ export default function Viewer({
           // offers to resume when a folder is open, else to open one.
           <div className="viewer__empty">
             <GridScene
-              image={photo ? (preview?.path === photo.path ? preview.imageBase64 : photo.thumbBase64) : startImage}
+              image={tunnelImage ? tunnelImage.src : photo ? (preview?.path === photo.path ? preview.imageBase64 : photo.thumbBase64) : startImage}
               bottomInset={bottomInset}
             />
-            {photo ? (
+            {!photo && emptyEdit && !home ? (
+              <div className="terminal" role="group" aria-label="Edit">
+                <div className="terminal__line terminal__line--title">{emptyTitle}</div>
+                {folderName && progress && progress.done < progress.total ? (
+                  <div className="terminal__line terminal__line--later">{`reading ${folderName}  ${progress.done}/${progress.total}`}</div>
+                ) : (
+                  <button type="button" className="terminal__line terminal__alt" onClick={emptyOpen?.run ?? onOpenFolder} autoFocus>
+                    {emptyOpen?.text ?? "> open working folder"}
+                  </button>
+                )}
+              </div>
+            ) : photo ? (
               <TerminalPrompt folderName={folderName} onPrompt={onResume} onOpenFolder={onOpenFolder} />
             ) : (
               <TerminalPrompt

@@ -54,8 +54,9 @@ export default function VSlider({ def, value, neutral, active, showName, onChang
 
   const fraction = toFraction(def, value);
   const neutralFraction = toFraction(def, neutral);
-  const fillLow = Math.min(fraction, neutralFraction);
-  const fillHigh = Math.max(fraction, neutralFraction);
+  const fillFraction = def.fillFrom === undefined ? neutralFraction : toFraction(def, def.fillFrom);
+  const fillLow = Math.min(fraction, fillFraction);
+  const fillHigh = Math.max(fraction, fillFraction);
 
   /** Rounds to what the readout shows (0.01 EV for exposure, whole numbers otherwise). */
   function toDisplayPrecision(v: number): number {
@@ -139,7 +140,8 @@ export default function VSlider({ def, value, neutral, active, showName, onChang
 
   const changed = value !== neutral;
   // Short name ("High"), or just its first two letters in the narrow layout.
-  const name = showName ? shortName(def.label) : shortName(def.label).slice(0, 2);
+  const short = def.fullName ? def.label : shortName(def.label);
+  const name = showName ? short : short.slice(0, 2);
 
   return (
     <div
@@ -208,9 +210,10 @@ export default function VSlider({ def, value, neutral, active, showName, onChang
             })}
             {/* Colour-scale tracks (Temperature, Tint) show the scale instead of a gold fill, as in RapidRetouch. */}
             {!def.trackGradient && (
-              // Raised above its neutral: neon orange; lowered: cyan.
+              // Raised above its neutral: neon orange; lowered: cyan. A bar that fills from elsewhere (`fillFrom`:
+              // Stretch's Stars) shows its strength as Edit's 0..100 sliders do: orange above that point.
               <div
-                className={`vslider__fill${fraction > neutralFraction ? " vslider__fill--plus" : ""}`}
+                className={`vslider__fill${fraction > fillFraction ? " vslider__fill--plus" : ""}`}
                 style={{ bottom: `${fillLow * 100}%`, height: `${(fillHigh - fillLow) * 100}%` }}
               />
             )}

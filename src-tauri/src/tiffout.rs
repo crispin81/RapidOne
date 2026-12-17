@@ -377,6 +377,12 @@ pub fn software() -> String {
 
 /// Writes `img` (16-bit sRGB, as the engine renders) to `path` as described at the top.
 pub fn write(path: &Path, img: &image::ImageBuffer<image::Rgb<u16>, Vec<u16>>, meta: &Meta) -> Result<(), String> {
+    write_as(path, img, meta, None, 1)
+}
+
+/// As `write`, with the original's colour profile (`icc`; None = sRGB, as `write`) and orientation
+/// tag (1 = upright, as `write`): Upscale (`upscale.rs`) keeps a TIFF's pixels as they were stored.
+pub fn write_as(path: &Path, img: &image::ImageBuffer<image::Rgb<u16>, Vec<u16>>, meta: &Meta, icc: Option<&[u8]>, orientation: u16) -> Result<(), String> {
     let (w, h) = img.dimensions();
     let pixel_bytes = w as u64 * h as u64 * 6;
     let sw = software();
@@ -388,7 +394,7 @@ pub fn write(path: &Path, img: &image::ImageBuffer<image::Rgb<u16>, Vec<u16>>, m
         (259, Value::Short(vec![1])), // no compression
         (262, Value::Short(vec![2])), // RGB
         (273, Value::Long(vec![0])),  // the strip's offset, filled in below
-        (274, Value::Short(vec![1])), // the right way up
+        (274, Value::Short(vec![orientation])), // 1: the right way up
         (277, Value::Short(vec![3])),
         (278, Value::Long(vec![h])), // one strip
         (279, Value::Long(vec![pixel_bytes.min(u32::MAX as u64) as u32])),
@@ -399,7 +405,7 @@ pub fn write(path: &Path, img: &image::ImageBuffer<image::Rgb<u16>, Vec<u16>>, m
         (305, Value::Ascii(sw.clone())),
         (306, Value::Ascii(now.format("%Y:%m:%d %H:%M:%S").to_string())),
         (700, Value::Byte(xmp(meta, &sw, &now).into_bytes())),
-        (34675, Value::Undefined(srgb_icc())),
+        (34675, Value::Undefined(icc.map_or_else(srgb_icc, <[u8]>::to_vec))),
     ];
     main.extend(meta.main.iter().cloned());
     let mut exif = vec![(36864, Value::Undefined(b"0232".to_vec())), (40961, Value::Short(vec![1]))]; // version; sRGB

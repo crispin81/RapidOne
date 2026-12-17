@@ -1,0 +1,28 @@
+# RapidOne's bug report relay (Cloudflare Worker). The app's Reporting form posts here; the Worker
+# files the issue on the public crispin81/RapidOne repo with a token only it holds.
+# Setup steps: README.md next to this file.
+name = "rapidone-bug-report"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+REPO = "crispin81/RapidOne"
+
+# Burst limits (per Cloudflare location; period must be 10 or 60 seconds).
+# Per sender: 3 reports a minute.
+[[ratelimits]]
+name = "PER_SENDER"
+namespace_id = "41001"
+
+  [ratelimits.simple]
+  limit = 3
+  period = 60
+
+# Everyone together: 20 reports a minute, so a flood can't bury the issues page.
+[[ratelimits]]
+name = "ALL_SENDERS"
+namespace_id = "41002"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60

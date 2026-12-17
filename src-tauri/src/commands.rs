@@ -36,22 +36,37 @@ pub async fn scan_folder(app: tauri::AppHandle, folder: String, scan: u64) -> Re
     tauri_plugin_rapidculling::phone_app::note_recent(Path::new(&folder));
 
     // Two cores left free, so the rest of the computer (and the app's own window) stays quick while a folder is read.
-    let thread_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1);
-    let chunk_size = found.len().div_ceil(thread_count).max(1);
+    let by_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1);
+    // And no more than half the free memory holds, at 512 MB a reader. Measured 15 Dec: 30 readers
+    // on 1149 JPEGs (335 of them 102 MP) took the app to 15.3 GB as the folder opened (about 0.5 GB
+    // a reader); 24 MP RAWs about 65 MB a reader.
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let thread_count = by_cores.min(scan_readers_for_memory(sys.available_memory()));
+    // One shared line: each reader takes the next photo, so any one of them can finish the folder
+    // (with fixed shares, a reader left alone stopped at the end of its own share).
+    let next = AtomicUsize::new(0);
     let progress = Arc::new(AtomicUsize::new(0));
     let failed_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
     std::thread::scope(|scope| {
-        for chunk in found.chunks(chunk_size) {
+        for reader in 0..thread_count.min(found.len()) {
             let app = app.clone();
             let progress = progress.clone();
             let failed_paths = failed_paths.clone();
+            let (next, found) = (&next, &found);
             scope.spawn(move || {
                 tauri_plugin_rapidculling::priority::background();
-                for photo in chunk {
+                loop {
+                    // Memory low (memguard.rs): every reader but the first waits, so the read
+                    // carries on slowly instead of filling memory.
+                    while reader > 0 && crate::memguard::is_low() && CURRENT_SCAN.load(Ordering::Relaxed) == scan {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
                     if CURRENT_SCAN.load(Ordering::Relaxed) != scan {
                         break;
                     }
+                    let Some(photo) = found.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
                     match process_photo(&photo.raw_path, photo.jpeg_path.as_deref()) {
                         Ok(info) => {
                             let _ = app.emit("photo-ready", ScanPhoto { scan, info });
@@ -71,6 +86,11 @@ pub async fn scan_folder(app: tauri::AppHandle, folder: String, scan: u64) -> Re
     // Cull's entries kept during this read are on disk before Cull reads the folder.
     tauri_plugin_rapidculling::cache::flush();
     Ok(Arc::try_unwrap(failed_paths).unwrap().into_inner().unwrap())
+}
+
+/// Folder readers that half of `free_bytes` holds at 512 MB each, at least one.
+pub fn scan_readers_for_memory(free_bytes: u64) -> usize {
+    ((free_bytes / 2) / (512 << 20)).max(1) as usize
 }
 
 fn process_photo(raw_path: &Path, jpeg_path: Option<&Path>) -> Result<PhotoInfo, String> {
@@ -115,6 +135,7 @@ fn process_photo(raw_path: &Path, jpeg_path: Option<&Path>) -> Result<PhotoInfo,
         thumb_base64,
         rating: flags.rating,
         pick: flags.pick,
+        label: label_of(raw_path).to_string(),
         rendered: crate::diskcache::preview_current(raw_path),
         edited: photo_edited(raw_path),
         look: crate::sidecar::look(raw_path).or_else(|| {
@@ -261,8 +282,81 @@ pub async fn add_photo(path: String) -> Result<PhotoInfo, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The camera pictures being decoded now and the one asked for last, so fast stepping can't start
+/// a full decode for every photo passed (a 102 MP JPEG decodes whole: measured 15 Dec, with the
+/// develops limited, 59 fast presses on GFX100S JPEGs still reached 11 GB). As `DEVELOPS_AT_ONCE`.
+static CAMERA_DECODING: Mutex<usize> = Mutex::new(0);
+static CAMERA_DECODED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The photo open in the viewer (the page says, `set_open_photo`), and a count raised each time it
+/// changes, so work waiting for its turn can tell the viewer has moved on since it was asked.
+/// Set by the page only: a late request for a photo already left used to set it back and made the
+/// landed photo's own develop give up (15 Dec test, the camera picture stayed up for good).
+static OPEN_PHOTO: Mutex<String> = Mutex::new(String::new());
+static OPEN_COUNT: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub fn set_open_photo(path: String) {
+    let mut open = OPEN_PHOTO.lock().unwrap_or_else(|e| e.into_inner());
+    if *open != path {
+        *open = path;
+        OPEN_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Starting the viewer's work for `path` while another photo is open: asked for before the viewer
+/// moved on, and only reaching its turn now. Measured 15 Dec (653567f, 820 fast presses through
+/// 1149 JPEGs): such requests started up to two minutes after the presses ended, found a free slot
+/// and developed in full (1,024 of 1,396), and the landed photo's own waited behind them (31 s, once
+/// over 2 minutes). Up to 50 ms is allowed for the page's `set_open_photo` to arrive first.
+fn left_already(path: &str) -> bool {
+    for _ in 0..10 {
+        {
+            let open = OPEN_PHOTO.lock().unwrap_or_else(|e| e.into_inner());
+            if open.is_empty() || *open == path {
+                return false;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
+/// Asked at `count` (OPEN_COUNT then) for `path`: the viewer has opened another photo since.
+fn moved_on_from(path: &str, count: u64) -> bool {
+    OPEN_COUNT.load(Ordering::SeqCst) != count && *OPEN_PHOTO.lock().unwrap_or_else(|e| e.into_inner()) != path
+}
+
+/// A place to decode `path`'s camera picture in, at most `DEVELOPS_AT_ONCE` at once; None if the
+/// viewer opened another photo while it waited.
+fn camera_slot(path: &str) -> Option<impl Drop> {
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *CAMERA_DECODING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            CAMERA_DECODED.notify_all();
+        }
+    }
+    if left_already(path) {
+        return None;
+    }
+    let count = OPEN_COUNT.load(Ordering::SeqCst);
+    let mut n = CAMERA_DECODING.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if *n < DEVELOPS_AT_ONCE {
+            *n += 1;
+            return Some(Slot);
+        }
+        if moved_on_from(path, count) {
+            return None;
+        }
+        n = CAMERA_DECODED.wait_timeout(n, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
 #[tauri::command]
 pub async fn get_full_preview(path: String) -> Result<FullPreview, String> {
+    let Some(_slot) = camera_slot(&path) else { return Err(MOVED_ON.into()) };
     let raw_path = PathBuf::from(&path);
     let jpeg_candidate = picture_file(&raw_path);
 
@@ -312,6 +406,17 @@ pub async fn set_rating_and_pick(path: String, rating: i8, pick: bool) -> Result
         f.rating = rating;
         f.pick = pick;
     })
+}
+
+/// A photo's colour label: its `.rpd`'s, else (not labelled in RapidOne yet) its `.xmp`'s `xmp:Label`.
+pub fn label_of(photo: &Path) -> &'static str {
+    crate::sidecar::label(photo).unwrap_or_else(|| xmp::read_label(&xmp::sidecar_path_for(photo)))
+}
+
+/// Sets a photo's colour label in its `.rpd` ("" takes it off).
+#[tauri::command]
+pub async fn set_label(path: String, label: String) -> Result<(), String> {
+    crate::sidecar::set_label(&PathBuf::from(path), &label)
 }
 
 /// Measures how much to rotate and keystone-correct a photo (see
@@ -394,6 +499,32 @@ pub struct SceneCache {
     /// Smaller copies (by photo and long side), for renders while a slider
     /// moves on a screen showing the photo smaller than the preview.
     small: Mutex<Vec<((String, usize), Arc<crate::develop::Scene>)>>,
+    /// Photos being developed now (at most `DEVELOPS_AT_ONCE`), and the bell rung when one finishes.
+    developing: Mutex<Vec<String>>,
+    finished: std::sync::Condvar,
+}
+
+/// Photos developed at once, at most. Measured 15 Dec (a Linux PC, a 60-photo JPEG folder with
+/// 11 Fujifilm GFX100S 102 MP photos): about 20 arrow presses a second started a develop for every
+/// photo passed, all at once, and the app went from 3 GB to 38 GB in 2 s (10 GB on 24 MP RAWs).
+/// More wait their turn; one the viewer has moved on from gives up.
+const DEVELOPS_AT_ONCE: usize = 2;
+
+/// The answer when the viewer has moved on to another photo before this one's turn came.
+pub const MOVED_ON: &str = "moved on to another photo";
+
+/// A develop's place among `DEVELOPS_AT_ONCE` (its photo), given back when dropped.
+struct DevelopSlot<'a>(&'a SceneCache, String);
+
+impl Drop for DevelopSlot<'_> {
+    fn drop(&mut self) {
+        let mut developing = self.0.developing.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = developing.iter().position(|p| *p == self.1) {
+            developing.remove(i);
+        }
+        drop(developing);
+        self.0.finished.notify_all();
+    }
 }
 
 /// The current photo and its neighbours either side (prefetched), with room
@@ -401,6 +532,16 @@ pub struct SceneCache {
 const SCENE_CACHE_SIZE: usize = 6;
 
 impl SceneCache {
+    /// Memory low (memguard.rs): only the three most recently used photos kept (the open one and,
+    /// usually, its prefetched neighbours: which one is open isn't known here), no small copies.
+    pub fn shrink(&self) {
+        let mut entries = self.entries.lock().unwrap();
+        let keep = entries.len().saturating_sub(3);
+        entries.drain(..keep);
+        drop(entries);
+        self.small.lock().unwrap().clear();
+    }
+
     /// The photo's scene if it's in the cache already (never develops it).
     fn peek(&self, path: &str) -> Option<Arc<crate::develop::Scene>> {
         self.entries.lock().unwrap().iter().find(|(p, _)| p == path).map(|(_, s)| s.clone())
@@ -450,16 +591,67 @@ impl SceneCache {
         Ok(small)
     }
 
-    fn get_or_develop(&self, path: &str) -> Result<Arc<crate::develop::Scene>, String> {
-        {
-            // A hit moves to the back, so the least recently used goes first.
-            let mut entries = self.entries.lock().unwrap();
-            if let Some(i) = entries.iter().position(|(p, _)| p == path) {
-                let hit = entries.remove(i);
-                let scene = hit.1.clone();
-                entries.push(hit);
-                return Ok(scene);
+    /// A cached scene, moved to the back (so the least recently used goes first).
+    fn hit(&self, path: &str) -> Option<Arc<crate::develop::Scene>> {
+        let mut entries = self.entries.lock().unwrap();
+        let i = entries.iter().position(|(p, _)| p == path)?;
+        let hit = entries.remove(i);
+        let scene = hit.1.clone();
+        entries.push(hit);
+        Some(scene)
+    }
+
+    /// A place to develop `path` in, waiting while `DEVELOPS_AT_ONCE` are under way or this photo
+    /// is being developed already (a neighbour made ahead that the viewer then opened: it's waited
+    /// for, not developed twice); None if `give_up` says so first (asked again whenever one
+    /// finishes, and every 100 ms).
+    fn slot(&self, path: &str, give_up: &dyn Fn() -> bool) -> Option<DevelopSlot<'_>> {
+        let mut developing = self.developing.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if developing.len() < DEVELOPS_AT_ONCE && !developing.iter().any(|p| p == path) {
+                developing.push(path.to_string());
+                return Some(DevelopSlot(self, path.to_string()));
             }
+            if give_up() {
+                return None;
+            }
+            developing = self.finished.wait_timeout(developing, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// The viewer's photo (`develop_preview`, `render_preview`): given up while waiting for its
+    /// turn if the viewer has opened another photo since it was asked (`set_open_photo`).
+    pub fn get_for_view(&self, path: &str) -> Result<Arc<crate::develop::Scene>, String> {
+        // Cached: no work, whatever is open (Before, a slider frame).
+        if let Some(scene) = self.hit(path) {
+            return Ok(scene);
+        }
+        if left_already(path) {
+            return Err(MOVED_ON.into());
+        }
+        let count = OPEN_COUNT.load(Ordering::SeqCst);
+        self.develop_unless(path, &|| moved_on_from(path, count))
+    }
+
+    /// Made ahead (the neighbours, their noise, their background render): given up while
+    /// waiting if the viewer has opened any other photo since it was asked.
+    pub fn get_ahead(&self, path: &str) -> Result<Arc<crate::develop::Scene>, String> {
+        let count = OPEN_COUNT.load(Ordering::SeqCst);
+        self.develop_unless(path, &|| OPEN_COUNT.load(Ordering::SeqCst) != count)
+    }
+
+    fn get_or_develop(&self, path: &str) -> Result<Arc<crate::develop::Scene>, String> {
+        self.develop_unless(path, &|| false)
+    }
+
+    fn develop_unless(&self, path: &str, give_up: &dyn Fn() -> bool) -> Result<Arc<crate::develop::Scene>, String> {
+        if let Some(scene) = self.hit(path) {
+            return Ok(scene);
+        }
+        let Some(_slot) = self.slot(path, give_up) else { return Err(MOVED_ON.into()) };
+        // Developed by another request while this one waited (the same photo's included).
+        if let Some(scene) = self.hit(path) {
+            return Ok(scene);
         }
         let scene = Arc::new(crate::develop::develop_scene(Path::new(path), FULL_PREVIEW_MAX_DIM as usize)?);
         // Its subject mask, if found before (kept in the folder's cache), so subject masks render at once.
@@ -581,6 +773,33 @@ fn load_known_depth(scene: &crate::develop::Scene, path: &str) {
     }
 }
 
+/// Cast removal on 8- or 16-bit RGB (`amount` -100..100): green above the average of red and blue is pulled down
+/// to it (up), or green below it raised to it, which takes magenta out (down); blended by the amount.
+fn remove_cast<T: Copy + Into<f32> + FromF32>(px: &mut [T], amount: f32, max: f32) {
+    let a = (amount.abs() / 100.0).clamp(0.0, 1.0);
+    let green = amount > 0.0;
+    for p in px.chunks_exact_mut(3) {
+        let (r, g, b): (f32, f32, f32) = (p[0].into(), p[1].into(), p[2].into());
+        let m = (r + b) * 0.5;
+        let target = if green { g.min(m) } else { g.max(m) };
+        p[1] = T::from_f32((g + (target - g) * a).round().clamp(0.0, max));
+    }
+}
+
+trait FromF32 {
+    fn from_f32(v: f32) -> Self;
+}
+impl FromF32 for u8 {
+    fn from_f32(v: f32) -> Self {
+        v as u8
+    }
+}
+impl FromF32 for u16 {
+    fn from_f32(v: f32) -> Self {
+        v as u16
+    }
+}
+
 fn render_image_depth(scene: &crate::develop::Scene, settings: &crate::pipeline::RenderSettings, sixteen: bool) -> image::DynamicImage {
     use image::DynamicImage::{ImageRgb16, ImageRgb8};
     // Subject-aware vignette: the subject mask (found once per photo, kept with
@@ -589,7 +808,9 @@ fn render_image_depth(scene: &crate::develop::Scene, settings: &crate::pipeline:
     let settings = if settings.tools.adaptive_vignette != 0.0 && settings.tools.vignette_map.is_none() {
         let mask = scene.subject_mask.get_or_init(|| crate::mask::subject(&scene.image).map(Arc::new));
         let mut s = settings.clone();
-        s.tools.vignette_map = mask.as_ref().and_then(|m| crate::subject::from_mask(m, scene.image.width, scene.image.height)).map(Arc::new);
+        // On the finished picture (post-crop), as the Legacy vignette (`subject::frame_for`).
+        let frame = crate::subject::frame_for(settings, scene.image.width, scene.image.height);
+        s.tools.vignette_map = mask.as_ref().and_then(|m| crate::subject::from_mask_framed(m, scene.image.width, scene.image.height, frame)).map(Arc::new);
         with_map = s;
         &with_map
     } else {
@@ -678,6 +899,21 @@ fn render_image_depth(scene: &crate::develop::Scene, settings: &crate::pipeline:
             }
         };
     }
+    // Astro's Cast (8 Dec): a green or magenta cast taken out of the finished picture. 0 (every photography
+    // render) leaves it untouched.
+    if settings.cast != 0.0 {
+        img = match img {
+            ImageRgb16(mut rgb) => {
+                remove_cast(rgb.as_mut(), settings.cast, 65535.0);
+                ImageRgb16(rgb)
+            }
+            other => {
+                let mut rgb = other.to_rgb8();
+                remove_cast(rgb.as_mut(), settings.cast, 255.0);
+                ImageRgb8(rgb)
+            }
+        };
+    }
     // Crop, straighten and quarter turns last, so the preview is cut as the export is.
     if !settings.crop.is_none() || !settings.keystone.is_none() {
         let _p = crate::prof::span("crop / straighten");
@@ -711,7 +947,10 @@ pub struct LensInfo {
 
 #[tauri::command]
 pub async fn lens_info(cache: tauri::State<'_, SceneCache>, path: String, lens_id: Option<f64>) -> Result<(LensInfo, Option<String>), String> {
-    let scene = cache.get_or_develop(&path)?;
+    // As the viewer's develop: asked on every photo change (LensMenu, for the lens button), so it
+    // gives up for a photo already left. Measured 15 Dec: after 820 fast presses, 488 lens_info
+    // develops for photos passed ran first and the landed photo showed after 52 s.
+    let scene = cache.get_for_view(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
         let model = scene.camera.strip_prefix(&scene.make).unwrap_or(&scene.camera).trim().to_string();
         let info = LensInfo {
@@ -829,6 +1068,15 @@ impl std::fmt::Debug for FullCreative {
 }
 
 static FULL_CREATIVE: std::sync::Mutex<Option<Arc<FullCreative>>> = std::sync::Mutex::new(None);
+
+/// Memory low (memguard.rs): the Creative results and astro layers' full-size copies dropped (made
+/// again when next needed).
+pub fn drop_side_caches() {
+    *CREATIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CREATIVE_PART_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *FULL_CREATIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    LAYER_FULL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 /// The key being made now (0: none), so one is made at a time and not twice.
 static FULL_CREATIVE_BUSY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1204,7 +1452,7 @@ pub fn adobe_color_available() -> bool {
 /// Develops a RAW with RapidOne's engine (cached) and renders it neutral.
 #[tauri::command]
 pub async fn develop_preview(cache: tauri::State<'_, SceneCache>, path: String) -> Result<DevelopedPreview, String> {
-    let scene = cache.get_or_develop(&path)?;
+    let scene = cache.get_for_view(&path)?;
     render_scene(path, &scene, &crate::pipeline::RenderSettings::default())
 }
 
@@ -1212,14 +1460,14 @@ pub async fn develop_preview(cache: tauri::State<'_, SceneCache>, path: String) 
 /// on screen), so stepping to it skips the RAW decode.
 #[tauri::command]
 pub async fn prefetch_scene(cache: tauri::State<'_, SceneCache>, path: String) -> Result<(), String> {
-    cache.get_or_develop(&path).map(|_| ())
+    cache.get_ahead(&path).map(|_| ())
 }
 
 /// Cleans a cached photo's noise ahead of time (a neighbour with Noise on),
 /// so stepping to it shows at once; kept with its scene as when rendered.
 #[tauri::command]
 pub async fn prepare_noise(cache: tauri::State<'_, SceneCache>, path: String) -> Result<(), String> {
-    let scene = cache.get_or_develop(&path)?;
+    let scene = cache.get_ahead(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _ = scene.denoised.get_or_init(|| crate::denoise::scene(&scene.image).map(Arc::new));
     })
@@ -1323,10 +1571,10 @@ pub struct FolderViews {
     pub unrated: bool,
 }
 
-/// The stars and pick of these photos as their sidecars now say (after
-/// rating in another tab), as [path, rating, pick].
+/// The stars, pick and colour label of these photos as their sidecars now say (after
+/// rating in another tab), as [path, rating, pick, label].
 #[tauri::command]
-pub fn read_flags(paths: Vec<String>) -> Vec<(String, i8, bool)> {
+pub fn read_flags(paths: Vec<String>) -> Vec<(String, i8, bool, String)> {
     paths
         .into_iter()
         .map(|p| {
@@ -1335,7 +1583,8 @@ pub fn read_flags(paths: Vec<String>) -> Vec<(String, i8, bool)> {
                 let f = xmp::read(&xmp::sidecar_path_for(&path));
                 (f.rating, f.pick)
             });
-            (p, rating, pick)
+            let label = label_of(&path).to_string();
+            (p, rating, pick, label)
         })
         .collect()
 }
@@ -1509,7 +1758,7 @@ fn scene_of(scene: &crate::develop::Scene, path: &str) -> Option<Arc<crate::scen
 /// it acts (as Lightroom's overlay), as a PNG data URL over the whole frame, 1024 pixels on
 /// its long side. The photo's subject mask is found for it if it needs one.
 #[tauri::command]
-pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mask: crate::gradient::Gradient, long: Option<u32>) -> Result<Option<String>, String> {
+pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mask: crate::gradient::Gradient, long: Option<u32>, settings: Option<crate::pipeline::RenderSettings>) -> Result<Option<String>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let scene = cache.get_or_develop(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1523,6 +1772,9 @@ pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mas
         let aspect = iw / ih;
         let depth = if crate::gradient::needs_depth(&mask) { depth_of(&scene, &path) } else { None };
         let shape = crate::gradient::MaskShape::new(&mask, aspect, subject.as_deref(), depth.as_deref());
+        // A luminosity or colour shape: each overlay pixel's colour, read as the render reads it.
+        let keyed = shape.keyed().then(|| (key_gain(&scene, settings.as_ref()), crate::pipeline::Oklab::new()));
+        let img = &scene.image;
         // As big as the photo is on screen (zoomed in, a 1024 px overlay stretched over it showed
         // its pixels as steps round a hard edge, 29 Nov), 1024..4096 px and never past the photo.
         let side = long.unwrap_or(1024).clamp(1024, 4096).min(scene.image.width.max(scene.image.height).max(1024) as u32) as f32;
@@ -1532,7 +1784,13 @@ pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mas
             .into_par_iter()
             .flat_map_iter(|i| {
                 let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
-                let m = shape.at((x + 0.5) / w as f32, (y + 0.5) / h as f32).clamp(0.0, 1.0);
+                let (fx, fy) = ((x + 0.5) / w as f32, (y + 0.5) / h as f32);
+                let lab = keyed.as_ref().map(|(gain, ok)| {
+                    let px = ((fx * img.width as f32) as usize).min(img.width.max(1) - 1);
+                    let py = ((fy * img.height as f32) as usize).min(img.height.max(1) - 1);
+                    crate::gradient::key_lab(img.px[py * img.width + px], *gain, ok)
+                });
+                let m = shape.at_lab(fx, fy, lab).clamp(0.0, 1.0);
                 [255u8, 40, 40, (m * 150.0).round() as u8]
             })
             .collect();
@@ -1548,6 +1806,101 @@ pub async fn mask_overlay(cache: tauri::State<'_, SceneCache>, path: String, mas
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Where a mask's pin goes on the photo (Chris, 8 Dec: "the mask point within the masked area,
+/// it gets a bit lost in the corner"): the point deepest inside where the mask (its parts and
+/// Invert included) is over half, as fractions of the photo; None when it's nowhere over half.
+#[tauri::command]
+pub async fn mask_pin(cache: tauri::State<'_, SceneCache>, path: String, mask: crate::gradient::Gradient, settings: Option<crate::pipeline::RenderSettings>) -> Result<Option<[f32; 2]>, String> {
+    let scene = cache.get_or_develop(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let subject = if crate::gradient::needs_subject(&mask) {
+            subject_mask_of(&scene, &path);
+            scene.subject_refined()
+        } else {
+            None
+        };
+        let (iw, ih) = (scene.image.width.max(1) as f32, scene.image.height.max(1) as f32);
+        let aspect = iw / ih;
+        let depth = if crate::gradient::needs_depth(&mask) { depth_of(&scene, &path) } else { None };
+        let shape = crate::gradient::MaskShape::new(&mask, aspect, subject.as_deref(), depth.as_deref());
+        let keyed = shape.keyed().then(|| (key_gain(&scene, settings.as_ref()), crate::pipeline::Oklab::new()));
+        let img = &scene.image;
+        let side = PIN_GRID as f32;
+        let (w, h) = if aspect >= 1.0 { (PIN_GRID, ((side / aspect).round() as usize).max(1)) } else { (((side * aspect).round() as usize).max(1), PIN_GRID) };
+        let on: Vec<bool> = (0..w * h)
+            .map(|i| {
+                let (fx, fy) = (((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32);
+                let lab = keyed.as_ref().map(|(gain, ok)| {
+                    let px = ((fx * img.width as f32) as usize).min(img.width.max(1) - 1);
+                    let py = ((fy * img.height as f32) as usize).min(img.height.max(1) - 1);
+                    crate::gradient::key_lab(img.px[py * img.width + px], *gain, ok)
+                });
+                shape.at_lab(fx, fy, lab) > 0.5
+            })
+            .collect();
+        Ok(deepest(&on, w, h).map(|(x, y)| [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32]))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The grid a mask's pin is found on (its long side, cells).
+const PIN_GRID: usize = 128;
+
+/// The cell of `on` (a `w` x `h` grid) farthest from any cell that's off or the grid's edge (a
+/// two-pass chamfer distance, 3-4 weights); None when none is on. Ties: the one nearest the middle.
+fn deepest(on: &[bool], w: usize, h: usize) -> Option<(usize, usize)> {
+    const BIG: u32 = u32::MAX / 2;
+    let mut d: Vec<u32> = on.iter().map(|&o| if o { BIG } else { 0 }).collect();
+    let at = |d: &Vec<u32>, x: isize, y: isize| -> u32 { if x < 0 || y < 0 || x >= w as isize || y >= h as isize { 0 } else { d[y as usize * w + x as usize] } };
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            let i = y as usize * w + x as usize;
+            if d[i] == 0 {
+                continue;
+            }
+            let v = [at(&d, x - 1, y) + 3, at(&d, x, y - 1) + 3, at(&d, x - 1, y - 1) + 4, at(&d, x + 1, y - 1) + 4];
+            d[i] = d[i].min(*v.iter().min().unwrap());
+        }
+    }
+    for y in (0..h as isize).rev() {
+        for x in (0..w as isize).rev() {
+            let i = y as usize * w + x as usize;
+            if d[i] == 0 {
+                continue;
+            }
+            let v = [at(&d, x + 1, y) + 3, at(&d, x, y + 1) + 3, at(&d, x + 1, y + 1) + 4, at(&d, x - 1, y + 1) + 4];
+            d[i] = d[i].min(*v.iter().min().unwrap());
+        }
+    }
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    (0..w * h)
+        .filter(|&i| d[i] > 0)
+        .max_by(|&a, &b| {
+            let far = |i: usize| { let (x, y) = ((i % w) as f32 - cx, (i / w) as f32 - cy); x * x + y * y };
+            d[a].cmp(&d[b]).then(far(b).total_cmp(&far(a)))
+        })
+        .map(|i| (i % w, i / w))
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::deepest;
+
+    #[test]
+    fn the_pin_is_deep_inside_the_mask() {
+        // An L shape: the pin goes in its thick arm, not the corner of its box.
+        let (w, h) = (20, 20);
+        let on: Vec<bool> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); (x < 12 && y >= 14) || (x < 4 && y < 14) }).collect();
+        let (x, y) = deepest(&on, w, h).unwrap();
+        assert!(on[y * w + x]);
+        assert!(y >= 15 && y <= 18 && x >= 2 && x <= 10, "{x} {y}");
+        assert!(deepest(&vec![false; 16], 4, 4).is_none());
+        // All on: the middle.
+        assert_eq!(deepest(&vec![true; 25], 5, 5), Some((2, 2)));
+    }
 }
 
 /// The photo's subject mask (refined) as a PNG, base64: frozen into a combined mask with a
@@ -1754,6 +2107,173 @@ pub async fn depth_at(cache: tauri::State<'_, SceneCache>, path: String, x: f32,
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// The factor a render puts the photo's scene light through for exposure (the Exposure slider
+/// and the profile's baseline, as `render_settings_image` works them out): what the luminosity and
+/// colour masks read the photo's colour at (`gradient::key_lab`). Without settings, the photo's
+/// own exposure.
+fn key_gain(scene: &crate::develop::Scene, settings: Option<&crate::pipeline::RenderSettings>) -> f32 {
+    let default = crate::pipeline::RenderSettings::default();
+    let settings = settings.unwrap_or(&default);
+    let baseline = if scene.display_referred {
+        crate::pipeline::Profile::AsIs.baseline_for(&scene.make, &scene.camera)
+    } else {
+        let wanted = settings.user_profile.clone().or_else(|| match settings.profile {
+            crate::pipeline::Profile::AdobeColor => Some("Adobe Color".to_string()),
+            crate::pipeline::Profile::AdobeStandard => Some("Adobe Standard".to_string()),
+            _ => None,
+        });
+        let adobe = scene.wb.is_some() && wanted.and_then(|name| crate::userprofiles::for_render(&name, &scene.camera)).is_some();
+        if adobe { crate::adobe::baseline_exposure(&scene.make, &scene.camera) } else { settings.profile.baseline_for(&scene.make, &scene.camera) }
+    } + scene.exposure_offset;
+    2f32.powf(settings.exposure + baseline)
+}
+
+/// The photo's colour at (x, y), fractions of the upright, uncropped photo, as the luminosity and
+/// colour masks read it (`gradient::key_lab`, OKLab), averaged over a small neighbourhood: what a
+/// click on the photo picks for them. `settings`: the photo's, for its exposure.
+#[tauri::command]
+pub async fn range_at(cache: tauri::State<'_, SceneCache>, path: String, x: f32, y: f32, settings: Option<crate::pipeline::RenderSettings>) -> Result<[f32; 3], String> {
+    let scene = cache.get_or_develop(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = &scene.image;
+        let (w, h) = (img.width.max(1), img.height.max(1));
+        // About a 1000th of the long side either way (at least a pixel): noise averaged out, an
+        // edge not much blurred.
+        let r = (w.max(h) / 1000).max(1) as i64;
+        let (cx, cy) = ((x.clamp(0.0, 1.0) * w as f32) as i64, (y.clamp(0.0, 1.0) * h as f32) as i64);
+        let mut sum = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for yy in (cy - r).max(0)..=(cy + r).min(h as i64 - 1) {
+            for xx in (cx - r).max(0)..=(cx + r).min(w as i64 - 1) {
+                let p = img.px[yy as usize * w + xx as usize];
+                for k in 0..3 {
+                    sum[k] += p[k];
+                }
+                n += 1.0;
+            }
+        }
+        let mean = sum.map(|v| v / n.max(1.0));
+        Ok(crate::gradient::key_lab(mean, key_gain(&scene, settings.as_ref()), &crate::pipeline::Oklab::new()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// An Object mask's object: what was painted round, or over (`strokes`, as a brush mask's), found
+/// by Remove's outline model (MobileSAM) in the painted area's box, as a PNG (base64) over the
+/// whole upright uncropped photo, 2048 px on its long side; None if nothing was found there.
+#[tauri::command]
+pub async fn object_mask(path: String, strokes: Vec<crate::gradient::Stroke>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::lite::can_outline() {
+            return Err("The object finder isn't installed (the outline model Remove uses).".to_string());
+        }
+        let (pic, w, h) = crate::removal::object_picture(Path::new(&path))?;
+        let Some((bbox, points)) = object_prompt(&strokes, w, h) else { return Ok(None) };
+        let Some(found) = crate::lite::object_outline(&pic, bbox, &points)? else { return Ok(None) };
+        let grid = crate::gradient::Grid { w: found.width() as usize, h: found.height() as usize, data: found.pixels().map(|p| p[0] as f32 / 255.0).collect() };
+        Ok(grid.to_png_base64(2048))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A Parts mask's people parts (`parts`: `parts::CLASSES` names, or "person") on the photo, as a
+/// PNG (base64) over the whole upright uncropped photo, 2048 px on its long side; None if the
+/// parts model isn't installed. The photo's subject mask is found first (kept, as for a subject
+/// mask), for where its people are.
+#[tauri::command]
+pub async fn parts_mask(cache: tauri::State<'_, SceneCache>, path: String, parts: Vec<String>, people: Option<Vec<usize>>) -> Result<Option<String>, String> {
+    let scene = cache.get_or_develop(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::parts::available() {
+            return Err("The people parts model isn't installed.".to_string());
+        }
+        let subject = subject_mask_of(&scene, &path);
+        // Person by person (8 Dec): each head looked at close up, kept to its own person; the
+        // people picked (none: everyone). No heads found (backs turned, no subject): as before.
+        if let Some(person) = scene.subject_refined() {
+            if let Some(found) = crate::people::cached(&path, &scene.image, &person).filter(|p| !p.heads.is_empty()) {
+                let which = people.unwrap_or_default();
+                return Ok(crate::people::parts_of(&scene.image, &found, &person, &parts, &which).and_then(|g| g.to_png_base64(2048)));
+            }
+        }
+        Ok(crate::parts::parts_mask(&scene.image, subject.as_deref(), &parts).and_then(|g| g.to_png_base64(2048)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The people on a photo, one by one (`people::find`), left to right: each one's head box,
+/// fractions of the upright uncropped photo, for numbering them on screen (Person 1, 2, ...).
+/// Empty without a subject or the parts model.
+#[tauri::command]
+pub async fn people_on(cache: tauri::State<'_, SceneCache>, path: String) -> Result<Vec<[f32; 4]>, String> {
+    let scene = cache.get_or_develop(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        subject_mask_of(&scene, &path);
+        let Some(person) = scene.subject_refined() else { return Ok(Vec::new()) };
+        Ok(crate::people::cached(&path, &scene.image, &person).map(|p| p.heads.clone()).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The subject mask of just the people `people` (indices, `people_on`'s order) as a PNG (base64):
+/// a People mask with some people picked holds it as its shape (`frozen`). None without a subject.
+#[tauri::command]
+pub async fn people_subject(cache: tauri::State<'_, SceneCache>, path: String, people: Vec<usize>) -> Result<Option<String>, String> {
+    let scene = cache.get_or_develop(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        subject_mask_of(&scene, &path);
+        let Some(person) = scene.subject_refined() else { return Ok(None) };
+        let Some(found) = crate::people::cached(&path, &scene.image, &person) else { return Ok(None) };
+        Ok(crate::people::subject_of(&found, &person, &people).to_png_base64(2048))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// What an Object mask's strokes ask the finder (a picture `w` x `h` pixels): the painted area's
+/// box (a little bigger), and, when the object was painted over (the strokes fill much of their
+/// box) rather than round, a few points along the strokes as points on the object.
+fn object_prompt(strokes: &[crate::gradient::Stroke], w: f32, h: f32) -> Option<([f32; 4], Vec<[f32; 2]>)> {
+    let painted = crate::gradient::Grid::painted(strokes, w / h.max(1.0));
+    let (gw, gh) = (painted.w, painted.h);
+    let (mut x0, mut y0, mut x1, mut y1, mut on) = (gw, gh, 0usize, 0usize, 0usize);
+    for (i, &v) in painted.data.iter().enumerate() {
+        if v >= 0.5 {
+            let (x, y) = (i % gw, i / gw);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            on += 1;
+        }
+    }
+    if on == 0 {
+        return None;
+    }
+    let filled = on as f32 / ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32;
+    let (sx, sy) = (w / gw as f32, h / gh as f32);
+    let (pad_x, pad_y) = ((x1 - x0 + 1) as f32 * 0.03 * sx, (y1 - y0 + 1) as f32 * 0.03 * sy);
+    let bbox = [(x0 as f32 * sx - pad_x).max(0.0), (y0 as f32 * sy - pad_y).max(0.0), ((x1 + 1) as f32 * sx + pad_x).min(w), ((y1 + 1) as f32 * sy + pad_y).min(h)];
+    // Painted over: half its box or more painted (a ring round something leaves the middle bare).
+    let points = if filled >= OBJECT_FILLED {
+        let all: Vec<[f32; 2]> = strokes.iter().filter(|s| !s.erase).flat_map(|s| s.points.iter().copied()).collect();
+        let step = (all.len() / OBJECT_POINTS).max(1);
+        all.iter().step_by(step).take(OBJECT_POINTS).map(|p| [p[0] * w, p[1] * h]).collect()
+    } else {
+        Vec::new()
+    };
+    Some((bbox, points))
+}
+
+/// How much of its box an Object mask's strokes fill to count as painted over (not round).
+const OBJECT_FILLED: f32 = 0.45;
+/// Points on the object at most, from strokes painted over it.
+const OBJECT_POINTS: usize = 5;
 
 /// A depth mask's Pick: the control value, the metres it stands for (null without a scene), and
 /// whether it's sky.
@@ -2212,6 +2732,13 @@ pub async fn render_preview(
     shown_long: Option<u32>,
     background: Option<bool>,
 ) -> Result<DevelopedPreview, String> {
+    // Developed first if it isn't cached, a few at a time (`DEVELOPS_AT_ONCE`): given up if the
+    // viewer moves on before its turn (a neighbour's background render: if the open photo changes).
+    if background.unwrap_or(false) {
+        cache.get_ahead(&path)?;
+    } else {
+        cache.get_for_view(&path)?;
+    }
     // While a slider moves: a real render at the size the photo is shown
     // (never smaller, so it looks the same when the full preview follows),
     // not kept or measured.
@@ -2241,7 +2768,7 @@ pub async fn render_preview(
         let (preview, lacked_depth) = on_screen(|| render_scene(path.clone(), &scene, &measuring));
         let preview = preview?;
         if let Some(m) = slot.lock().unwrap().take() {
-            measured.put(key, m);
+            let _ = measured.put(key, m);
         }
         // Kept in the folder's cache, so reopening the shoot shows it at once (not a render that
         // went without its depth: the finished one follows when the depth is found).
@@ -2256,6 +2783,132 @@ pub async fn render_preview(
     } else {
         full()
     }
+}
+
+/// One layer of astro's layered TIFF as Edit renders it (TIF layers, Chris 6 Dec): its own edit,
+/// whether its eye is on, and how it goes onto the layers below.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerRender {
+    pub name: String,
+    pub settings: crate::pipeline::RenderSettings,
+    pub visible: bool,
+    pub blend: String,
+}
+
+/// A layered TIFF's layers (bottom first) each rendered with its own edit, and put together by their
+/// blends (the Stars screened over the Nebula); hidden ones left out, black if none shows. `scene`
+/// gives each layer's developed picture by its layer path. Returns the picture and the bottom
+/// layer's scene (for the preview's details). With the Both entry on top (layertiff.rs, Chris
+/// 11 Dec), the layers put together are Both's scene and the picture is that rendered with Both's edit.
+pub fn render_layered(
+    path: &str,
+    layers: &[LayerRender],
+    sixteen: bool,
+    scene: impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+) -> Result<(image::DynamicImage, Arc<crate::develop::Scene>), String> {
+    render_layered_kept(path, layers, sixteen, true, scene)
+}
+
+/// As `render_layered`; `keep` false (an export) keeps no Both picture made at full size.
+pub fn render_layered_kept(
+    path: &str,
+    layers: &[LayerRender],
+    sixteen: bool,
+    keep: bool,
+    scene: impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+) -> Result<(image::DynamicImage, Arc<crate::develop::Scene>), String> {
+    let (below, top) = crate::layertiff::split_adjust(layers);
+    if let Some(top) = top {
+        let both = both_scene(path, below, top, keep, &scene)?;
+        let img = render_image_depth(&both, &top.settings, sixteen);
+        return Ok((img, both));
+    }
+    let first = below.first().ok_or("no layers")?;
+    let (acc, base) = put_together(path, below, false, &scene)?;
+    let acc = match acc {
+        Some(a) => a,
+        // No eye on: black, the size the bottom layer renders at.
+        None => {
+            let img = render_image_depth(&base, &first.settings, false);
+            image::Rgb32FImage::new(img.width(), img.height())
+        }
+    };
+    let img = image::DynamicImage::ImageRgb32F(acc);
+    Ok((if sixteen { image::DynamicImage::ImageRgb16(img.to_rgb16()) } else { image::DynamicImage::ImageRgb8(img.to_rgb8()) }, base))
+}
+
+/// The layers shown, each rendered with its own edit (in 16 bits when `sixteen`), put together by
+/// their blends; None when no eye is on. Also the bottom layer's scene.
+fn put_together(
+    path: &str,
+    layers: &[LayerRender],
+    sixteen: bool,
+    scene: &impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+) -> Result<(Option<image::Rgb32FImage>, Arc<crate::develop::Scene>), String> {
+    let first = layers.first().ok_or("no layers")?;
+    let base = scene(&crate::layertiff::layer_path(path, &first.name))?;
+    let mut acc: Option<image::Rgb32FImage> = None;
+    for l in layers.iter().filter(|l| l.visible) {
+        let sc = scene(&crate::layertiff::layer_path(path, &l.name))?;
+        let img = render_image_depth(&sc, &l.settings, sixteen).to_rgb32f();
+        match acc.as_mut() {
+            Some(a) if a.dimensions() == img.dimensions() => crate::layertiff::composite(a, &img, &l.blend),
+            Some(_) => return Err("the layers rendered at different sizes".into()),
+            None => {
+                // The bottom layer shown goes onto black by its own blend (screen onto black is itself).
+                let mut a = image::Rgb32FImage::new(img.width(), img.height());
+                crate::layertiff::composite(&mut a, &img, &l.blend);
+                acc = Some(a);
+            }
+        }
+    }
+    Ok((acc, base))
+}
+
+/// Both's scene (layertiff.rs): the layers below rendered with their own edits but not cropped
+/// (the crop is the photo's, done once by Both), put together in 16 bits; kept by Both's layer path and the layers' size
+/// (`keep`), so moving a Both slider renders only Both.
+fn both_scene(
+    path: &str,
+    below: &[LayerRender],
+    top: &LayerRender,
+    keep: bool,
+    scene: &impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+) -> Result<Arc<crate::develop::Scene>, String> {
+    let first = below.first().ok_or("no layers")?;
+    let base = scene(&crate::layertiff::layer_path(path, &first.name))?;
+    let key = crate::layertiff::layer_path(path, &top.name);
+    let size = (base.image.width, base.image.height);
+    if let Some(s) = crate::layertiff::both_kept(&key, size) {
+        return Ok(s);
+    }
+    let flat: Vec<LayerRender> = below.iter().map(|l| LayerRender { settings: crate::layertiff::without_geometry(&l.settings), ..l.clone() }).collect();
+    let (acc, _) = put_together(path, &flat, true, scene)?;
+    let acc = acc.unwrap_or_else(|| image::Rgb32FImage::new(size.0 as u32, size.1 as u32));
+    let s = Arc::new(crate::imagefile::rendered_picture_scene(&acc, base.image.source_long));
+    if keep {
+        crate::layertiff::keep_both(&key, size, s.clone());
+    }
+    Ok(s)
+}
+
+/// Edit's picture of a layered TIFF (astro mode, TIF layers): as `render_preview`, with each layer's
+/// own edit. Not kept in the folder's cache.
+#[tauri::command]
+pub async fn render_layers(
+    cache: tauri::State<'_, SceneCache>,
+    path: String,
+    layers: Vec<LayerRender>,
+    interactive: Option<bool>,
+    shown_long: Option<u32>,
+) -> Result<DevelopedPreview, String> {
+    let interactive = interactive.unwrap_or(false);
+    let long = if interactive { shown_long.map(|l| (l as usize).div_ceil(200) * 200).unwrap_or(usize::MAX) } else { usize::MAX };
+    let (res, _) = on_screen(|| render_layered(&path, &layers, false, |p| cache.get_small(p, long)));
+    let (img, base) = res?;
+    let settings = layers.first().map(|l| l.settings.clone()).ok_or("no layers")?;
+    preview_of(path, &base, &settings, &img, if interactive { DRAG_JPEG_QUALITY } else { PREVIEW_JPEG_QUALITY })
 }
 
 /// Zoomed-in detail: the part of the photo on screen (`rect`: left, top,
@@ -2292,8 +2945,7 @@ pub async fn render_detail(
             let measuring = crate::pipeline::RenderSettings { measure_into: Some(slot.clone()), ..settings.clone() };
             let _ = on_screen(|| render_image(&preview, &measuring));
             let m = slot.lock().unwrap().take().unwrap_or_default();
-            measured.put(key, m);
-            measured.get(&crate::zoom::settings_key(&path, &settings)).unwrap_or_default()
+            measured.put(key, m)
         }
     };
     let full_scene = full.get_or_develop(&path)?;
@@ -2309,6 +2961,119 @@ pub async fn render_detail(
     }
     // While a slider moves, a lighter JPEG (it is replaced as soon as it stops); on all cores.
     let quality = if interactive.unwrap_or(false) { 80 } else { 92 };
+    let jpeg = crate::jpeg::encode(img.as_raw(), img.width(), img.height(), quality)?;
+    use base64::Engine;
+    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
+}
+
+/// Full-resolution layers of astro's layered TIFF for zoomed-in detail (each layer's own; Edit's
+/// `FullScene` holds one picture, so the layers keep their own two here and never push the open photo
+/// out). Only the latest file's layers are kept.
+static LAYER_FULL: Mutex<Vec<(String, Arc<crate::develop::Scene>)>> = Mutex::new(Vec::new());
+
+fn layer_full_scene(layer_path: &str) -> Result<Arc<crate::develop::Scene>, String> {
+    if let Some((_, s)) = LAYER_FULL.lock().unwrap().iter().find(|(p, _)| p == layer_path) {
+        return Ok(s.clone());
+    }
+    let file = crate::layertiff::split_layer_path(layer_path).map(|(f, _)| f.to_string()).unwrap_or_default();
+    // Another file's layers go first (each is the whole picture at full size).
+    LAYER_FULL.lock().unwrap().retain(|(p, _)| crate::layertiff::split_layer_path(p).is_some_and(|(f, _)| f == file));
+    let scene = Arc::new(crate::develop::develop_scene_export(Path::new(layer_path), 1 << 20)?);
+    let mut kept = LAYER_FULL.lock().unwrap();
+    kept.push((layer_path.to_string(), scene.clone()));
+    if kept.len() > 4 {
+        kept.remove(0);
+    }
+    Ok(scene)
+}
+
+/// The part of a layered TIFF on screen at full resolution (as `zoom::render_part` makes it for a photo):
+/// each layer shown cut from its full-size picture with Edit's usual margin, rendered with its own
+/// edit, and put together by its blend (the Stars screened over the Nebula), hidden ones left out.
+/// `preview` and `full` give each layer's preview-size and full-size picture; `measured` its whole-picture
+/// measures for those settings.
+pub fn render_layered_part(
+    path: &str,
+    layers: &[LayerRender],
+    rect: [f32; 4],
+    width: u32,
+    height: u32,
+    preview: impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+    full: impl Fn(&str) -> Result<Arc<crate::develop::Scene>, String>,
+    measured: impl Fn(&str, &Arc<crate::develop::Scene>, &crate::pipeline::RenderSettings) -> Arc<crate::pipeline::Measured>,
+) -> Result<image::RgbImage, String> {
+    let (layers, top) = crate::layertiff::split_adjust(layers);
+    // The Both entry on top: its part of its own full-size picture (the layers below each rendered
+    // whole at full size, put together once and kept), as `zoom::render_part` makes it for a photo.
+    if let Some(top) = top {
+        let small = both_scene(path, layers, top, true, &preview)?;
+        let key = crate::layertiff::layer_path(path, &top.name);
+        let big = crate::layertiff::both_full(&key, || {
+            let flat: Vec<LayerRender> = layers.iter().map(|l| LayerRender { settings: crate::layertiff::without_geometry(&l.settings), ..l.clone() }).collect();
+            let (acc, base) = put_together(path, &flat, true, &full)?;
+            let acc = acc.unwrap_or_else(|| image::Rgb32FImage::new(base.image.width as u32, base.image.height as u32));
+            Ok(crate::imagefile::rendered_picture_scene(&acc, base.image.source_long))
+        })?;
+        let m = measured(&key, &small, &top.settings);
+        let (img, _) = crate::zoom::render_part(&big, &small, m, &top.settings, rect, width, height)?;
+        return Ok(img);
+    }
+    let mut acc: Option<image::Rgb32FImage> = None;
+    for l in layers.iter().filter(|l| l.visible) {
+        let lp = crate::layertiff::layer_path(path, &l.name);
+        let small = preview(&lp)?;
+        let m = measured(&lp, &small, &l.settings);
+        let big = full(&lp)?;
+        let (img, _) = crate::zoom::render_part(&big, &small, m, &l.settings, rect, width, height)?;
+        let img = image::DynamicImage::ImageRgb8(img).to_rgb32f();
+        match acc.as_mut() {
+            Some(a) if a.dimensions() == img.dimensions() => crate::layertiff::composite(a, &img, &l.blend),
+            Some(_) => return Err("the layers' parts came out at different sizes".into()),
+            None => {
+                let mut a = image::Rgb32FImage::new(img.width(), img.height());
+                crate::layertiff::composite(&mut a, &img, &l.blend);
+                acc = Some(a);
+            }
+        }
+    }
+    Ok(match acc {
+        Some(a) => image::DynamicImage::ImageRgb32F(a).to_rgb8(),
+        None => image::RgbImage::new(width.max(1), height.max(1)),
+    })
+}
+
+/// Zoomed-in detail of astro's layered TIFF (TIF layers): as `render_detail`, each layer with its own
+/// edit, put together. Photography's `render_detail` is untouched.
+#[tauri::command]
+pub async fn render_layers_detail(
+    cache: tauri::State<'_, SceneCache>,
+    measured: tauri::State<'_, crate::zoom::MeasuredCache>,
+    path: String,
+    layers: Vec<LayerRender>,
+    rect: [f32; 4],
+    width: u32,
+    height: u32,
+    interactive: Option<bool>,
+) -> Result<String, String> {
+    let interactive = interactive.unwrap_or(false);
+    let measure = |lp: &str, small: &Arc<crate::develop::Scene>, settings: &crate::pipeline::RenderSettings| {
+        // As render_detail: the measures from the layer's whole-picture render with these settings,
+        // the newest ones while a slider moves, or measured now.
+        let key = crate::zoom::settings_key(lp, settings);
+        let quick = if interactive { measured.latest_for(lp).filter(|m| m.covers(settings)) } else { None };
+        match measured.get(&key).or(quick) {
+            Some(m) => m,
+            None => {
+                let slot = Arc::new(std::sync::Mutex::new(None));
+                let measuring = crate::pipeline::RenderSettings { measure_into: Some(slot.clone()), ..settings.clone() };
+                let _ = on_screen(|| render_image(small, &measuring));
+                let m = slot.lock().unwrap().take().unwrap_or_default();
+                measured.put(key, m)
+            }
+        }
+    };
+    let img = render_layered_part(&path, &layers, rect, width, height, |lp| cache.get_or_develop(lp), layer_full_scene, measure)?;
+    let quality = if interactive { 80 } else { 92 };
     let jpeg = crate::jpeg::encode(img.as_raw(), img.width(), img.height(), quality)?;
     use base64::Engine;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
@@ -2931,4 +3696,160 @@ mod update_tests {
         assert!(!is("v1.2.0-rc1", "1.1.0"));
         assert!(!is("nonsense", "1.1.0"));
     }
+}
+
+#[cfg(test)]
+mod object_prompt_tests {
+    use super::object_prompt;
+    use crate::gradient::Stroke;
+
+    fn stroke(points: Vec<[f32; 2]>, size: f32) -> Stroke {
+        Stroke { points, size, feather: 0.0, erase: false }
+    }
+
+    /// A ring painted round something: its box, and no points on the object (the middle is bare).
+    #[test]
+    fn a_ring_round_an_object_is_a_box_alone() {
+        let ring: Vec<[f32; 2]> = (0..=64).map(|k| { let a = k as f32 / 64.0 * std::f32::consts::TAU; [0.5 + 0.2 * a.cos(), 0.5 + 0.3 * a.sin()] }).collect();
+        let (bbox, points) = object_prompt(&[stroke(ring, 0.01)], 2000.0, 1333.0).unwrap();
+        assert!(points.is_empty());
+        // About 0.29..0.71 across and 0.19..0.81 down, a little bigger.
+        assert!(bbox[0] < 0.3 * 2000.0 && bbox[0] > 0.25 * 2000.0, "{bbox:?}");
+        assert!(bbox[2] > 0.7 * 2000.0 && bbox[2] < 0.75 * 2000.0, "{bbox:?}");
+        assert!(bbox[1] < 0.2 * 1333.0 && bbox[3] > 0.8 * 1333.0, "{bbox:?}");
+    }
+
+    /// A thick stroke over something: its box, and points along it.
+    #[test]
+    fn paint_over_an_object_gives_points_on_it() {
+        let over = vec![[0.4, 0.5], [0.45, 0.52], [0.5, 0.5], [0.55, 0.48], [0.6, 0.5]];
+        let (bbox, points) = object_prompt(&[stroke(over, 0.04)], 2000.0, 1333.0).unwrap();
+        assert!(!points.is_empty() && points.len() <= 5);
+        for p in &points {
+            assert!(p[0] >= bbox[0] && p[0] <= bbox[2] && p[1] >= bbox[1] && p[1] <= bbox[3]);
+        }
+        // Nothing painted: nothing to find.
+        assert!(object_prompt(&[], 2000.0, 1333.0).is_none());
+    }
+}
+
+/// Astro's testing access (Chris, 8 Dec): only a scrambled fingerprint of the code is in the source (Chris: "just
+/// scramble the code"). Entered once, the fingerprint is saved in the app's own data folder (`astro-access`, beside
+/// `models`), so every run on this computer (dev, dev:fast, installed) remembers it. Delete that file to be asked again.
+const ASTRO_ACCESS_HASH: &str = "d3eb62a5e0d1373e2bc7bf024e72a4e5c86f16f13a3c1f334fad243e4199f8a3";
+
+fn astro_access_file() -> Option<std::path::PathBuf> {
+    crate::mask::app_models_dir().and_then(|m| m.parent().map(|p| p.join("astro-access")))
+}
+
+/// The fingerprint of a typed code (any case, spaces round it ignored).
+fn astro_access_hash(code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(format!("rapidone-astro|{}", code.trim().to_uppercase()));
+    format!("{:x}", h.finalize())
+}
+
+#[tauri::command]
+pub fn astro_access() -> bool {
+    let Some(f) = astro_access_file() else { return false };
+    let Ok(text) = std::fs::read_to_string(&f) else { return false };
+    let t = text.trim();
+    if t == ASTRO_ACCESS_HASH {
+        return true;
+    }
+    // A file from the first version held the code itself: kept as its fingerprint from now on.
+    if astro_access_hash(t) == ASTRO_ACCESS_HASH {
+        let _ = std::fs::write(&f, format!("{ASTRO_ACCESS_HASH}\n"));
+        return true;
+    }
+    false
+}
+
+/// The typed code checked; when it's right, remembered on this computer. Returns whether it was right.
+#[tauri::command]
+pub fn astro_access_try(code: String) -> Result<bool, String> {
+    if astro_access_hash(&code) != ASTRO_ACCESS_HASH {
+        return Ok(false);
+    }
+    let f = astro_access_file().ok_or("no app data folder")?;
+    if let Some(dir) = f.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&f, format!("{ASTRO_ACCESS_HASH}\n")).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Upscale's model: whether it's here, and how much a download would be (`upscale.rs`).
+#[derive(serde::Serialize)]
+pub struct UpscalerStatus {
+    pub installed: bool,
+    pub download_bytes: u64,
+}
+
+#[tauri::command]
+pub fn upscaler_status() -> UpscalerStatus {
+    UpscalerStatus { installed: crate::upscale::available(), download_bytes: crate::upscale::MODEL.total_bytes() }
+}
+
+/// Downloads Upscale's model (RealPLKSR, ~30 MB) into the app's own models folder, sending
+/// "upscaler-download" progress events (as GPU (Smarter)'s). Err("cancelled") if stopped.
+#[tauri::command]
+pub async fn download_upscaler(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::remover_download::download(&crate::upscale::MODEL, |done, total, phase| {
+            let checking = phase == crate::remover_download::Phase::Checking;
+            let _ = app.emit("upscaler-download", RemoverDownload { done, total, checking });
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize, Clone)]
+struct UpscaleProgress {
+    path: String,
+    progress: f32,
+    what: String,
+}
+
+/// Upscales one photo (its original, before edits) by `factor` ("1.5" or "2") into a new file
+/// beside it (`upscale::output_path`; `taken`: paths the library already has), copies its `.rpd`
+/// (edit, stars, pick, label) to the new file's, and returns what was made. Sends
+/// "upscale-progress" events. Err("cancelled") if stopped (the half-made file is deleted).
+#[tauri::command]
+pub async fn upscale_photo(app: tauri::AppHandle, path: String, factor: crate::upscale::Factor, taken: Vec<String>) -> Result<crate::upscale::Made, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // One layer of astro's layered TIFF (its layer path): the whole file is upscaled, every layer.
+        let photo = PathBuf::from(crate::layertiff::split_layer_path(&path).map_or(path.as_str(), |(file, _)| file));
+        let taken: std::collections::HashSet<String> = taken.iter().map(|p| p.replace('\\', "/").to_lowercase()).collect();
+        let out = crate::upscale::output_path(&photo, factor, &|p: &Path| taken.contains(&p.to_string_lossy().replace('\\', "/").to_lowercase()));
+        let made = crate::upscale::upscale(&photo, factor, &out, &|progress, what| {
+            let _ = app.emit("upscale-progress", UpscaleProgress { path: path.clone(), progress, what: what.to_string() });
+        })?;
+        if let Err(e) = crate::upscale::carry_edit(&photo, &out) {
+            eprintln!("[upscale] the edit wasn't copied to {}: {e}", out.display());
+        }
+        Ok(made)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stops the Upscale in progress.
+#[tauri::command]
+pub fn cancel_upscale() {
+    crate::upscale::cancel();
+}
+
+/// Upscale's queue is done: the model leaves the graphics card.
+#[tauri::command]
+pub fn release_upscaler() {
+    crate::upscale::release();
+}
+
+/// Stops Upscale's model download (it carries on from there next time).
+#[tauri::command]
+pub fn cancel_upscaler_download() {
+    crate::remover_download::cancel();
 }

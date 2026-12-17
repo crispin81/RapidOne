@@ -1,4 +1,4 @@
-import { isRendered, type Adjustments } from "./adjustments";
+import { isRendered, type Adjustments } from "./adjustments.ts";
 import type { ProfileId, Spot } from "./api";
 import type { Curves } from "./curves";
 import type { Grade } from "./grade";
@@ -23,8 +23,20 @@ export const SIDECAR_FORMAT = "rapidone-sidecar";
 export const SIDECAR_VERSION = 1;
 /** Which starting values a slider left out of the edit means (the file's `defaults`): 2 from 29 Nov 2026,
  *  Sharpen 40 on a RAW (`RAW_SHARPEN`); a file without it was saved when every RAW started at Sharpen 0.
+ *  3 from 8 Dec 2026: the Legacy vignette sits on the cropped picture (post-crop); an edit saved before
+ *  with a vignette keeps it on the whole photo (`VIGNETTE_WHOLE_FRAME`, Chris: old photos stay as they were).
+ *  4 from 16 Dec 2026: the Adaptive vignette follows the crop too; an edit saved before with one keeps it on
+ *  the whole photo (`ADAPTIVE_WHOLE_FRAME`, Chris 16 Dec: old edits keep their look).
  *  A field of its own, not a new `version`, so older RapidOne still reads these files. */
-export const SIDECAR_DEFAULTS = 2;
+export const SIDECAR_DEFAULTS = 4;
+
+/** A per-photo marker in the edit's sliders (1): the Legacy vignette on the whole uncropped photo, as
+ *  before 8 Dec 2026. Set only on edits saved before then that had a vignette; never copied or put in a
+ *  preset or look (a new edit's vignette follows the crop). */
+export const VIGNETTE_WHOLE_FRAME = "vignetteWholeFrame";
+/** The same marker for the Adaptive vignette (1): on the whole uncropped photo, as before 16 Dec 2026. Set
+ *  only on edits saved before then that had an Adaptive vignette; never copied or put in a preset or look. */
+export const ADAPTIVE_WHOLE_FRAME = "adaptiveWholeFrame";
 
 export interface SidecarEdit {
   /** Changed sliders only, by id, in Lightroom's numbers. */
@@ -65,6 +77,9 @@ export interface SidecarFile {
   /** Stars (0-5, -1 = rejected) and pick, as in the XMP, for RapidCulling to share. */
   rating?: number;
   pick?: boolean;
+  /** Astro's layered TIFF only (TIF layers, 6 Dec): the layer `edit` belongs to, the layers bottom first (`order`), the layers hidden, and
+   *  the other layers' edits by name. Never written for any other photo. */
+  layers?: { selected: string; order?: string[]; hidden: string[]; edits: Record<string, SidecarEdit> };
 }
 
 export function editFromSnapshot(s: Snapshot): SidecarEdit {
@@ -130,6 +145,10 @@ export function parseSidecar(text: string | null, path?: string): SidecarFile | 
     const sliders: Partial<Adjustments> = { ...(f.edit.sliders ?? {}) };
     const edit = { ...f.edit, sliders };
     if ((f.defaults ?? 1) < 2 && path !== undefined && !isRendered(path) && sliders.sharpen === undefined && editHasContent(edit)) sliders.sharpen = 0;
+    // Saved before the vignette followed the crop: its vignette stays on the whole photo.
+    if ((f.defaults ?? 1) < 3 && (sliders.vignette ?? 0) !== 0 && sliders[VIGNETTE_WHOLE_FRAME] === undefined) sliders[VIGNETTE_WHOLE_FRAME] = 1;
+    // Saved before the Adaptive vignette followed the crop: it stays on the whole photo too.
+    if ((f.defaults ?? 1) < 4 && (sliders.adaptiveVignette ?? 0) !== 0 && sliders[ADAPTIVE_WHOLE_FRAME] === undefined) sliders[ADAPTIVE_WHOLE_FRAME] = 1;
     return { ...f, edit };
   } catch {
     return null;

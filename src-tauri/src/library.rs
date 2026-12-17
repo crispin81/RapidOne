@@ -60,10 +60,11 @@ fn find_photos_in(folder: &Path) -> Result<Vec<FoundPhoto>, String> {
             .unwrap_or(false)
     };
 
+    // FITS stacks too (astro: Chris, 1 Dec), shown with Stretch's default look.
     let is_tiff = |p: &Path| -> bool {
         p.extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+            .map(|e| ["tif", "tiff", "fit", "fits", "fts"].iter().any(|x| e.eq_ignore_ascii_case(x)))
             .unwrap_or(false)
     };
 

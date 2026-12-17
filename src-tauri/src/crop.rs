@@ -102,6 +102,59 @@ where
     ImageBuffer::from_raw(ow, oh, out).expect("one value per channel")
 }
 
+type Mat3 = [[f32; 3]; 3];
+
+fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// The post-crop vignette's frame: where a point of the photo (w x h, upright as developed; u, v
+/// each -1..1 across it) lands in the finished picture (quarter turns, keystone, straighten and cut
+/// done, in `apply`'s order; u, v each -1..1 across the cut), as one homography, and the finished
+/// picture's width / height. The inverse of `zoom::source_of`. None when the picture is the photo
+/// itself or only turned by quarter turns (the oval then sits the same either way).
+pub fn vignette_frame(crop: &Crop, keystone: &crate::keystone::Keystone, w: f32, h: f32) -> Option<(Mat3, f32)> {
+    if crop.is_cut_free() && keystone.is_none() {
+        return None;
+    }
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let q = crop.quarter % 4;
+    let (wq, hq) = if q % 2 == 1 { (h, w) } else { (w, h) };
+    // u, v to the photo's pixels.
+    let to_px: Mat3 = [[w / 2.0, 0.0, w / 2.0], [0.0, h / 2.0, h / 2.0], [0.0, 0.0, 1.0]];
+    // Quarter turns clockwise (image rotate90 / 180 / 270).
+    let turn: Mat3 = match q {
+        1 => [[0.0, -1.0, h], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        2 => [[-1.0, 0.0, w], [0.0, -1.0, h], [0.0, 0.0, 1.0]],
+        3 => [[0.0, 1.0, 0.0], [-1.0, 0.0, w], [0.0, 0.0, 1.0]],
+        _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    let to_middle: Mat3 = [[1.0, 0.0, -wq / 2.0], [0.0, 1.0, -hq / 2.0], [0.0, 0.0, 1.0]];
+    // Keystone on the turned photo, about its middle (`keystone::apply`).
+    let warp: Mat3 = if keystone.is_none() { [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] } else { keystone.forward(wq.max(hq)) };
+    // Straighten (the canvas turned by `angle` about its middle) and cut, as `apply` samples.
+    let (x0, x1) = (crop.x0.clamp(0.0, 1.0), crop.x1.clamp(0.0, 1.0));
+    let (y0, y1) = (crop.y0.clamp(0.0, 1.0), crop.y1.clamp(0.0, 1.0));
+    let (x0, y0, cw, ch) = if crop.is_cut_free() { (0.0, 0.0, wq, hq) } else { (x0, y0, ((x1 - x0) * wq).max(1e-3), ((y1 - y0) * hq).max(1e-3)) };
+    let (s, c) = crop.angle.to_radians().sin_cos();
+    let straighten: Mat3 = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+    let to_cut: Mat3 = [[1.0, 0.0, wq / 2.0 - x0 * wq], [0.0, 1.0, hq / 2.0 - y0 * hq], [0.0, 0.0, 1.0]];
+    // The cut's pixels to u, v across it.
+    let to_uv: Mat3 = [[2.0 / cw, 0.0, -1.0], [0.0, 2.0 / ch, -1.0], [0.0, 0.0, 1.0]];
+    let m = [to_uv, to_cut, straighten, warp, to_middle, turn, to_px].iter().skip(1).fold(to_uv, |acc, b| mul(&acc, b));
+    Some((m, cw / ch))
+}
+
+/// A point (u, v) through `vignette_frame`'s homography; far outside for a point the warp
+/// sends behind the camera.
+pub fn through(m: &Mat3, u: f32, v: f32) -> (f32, f32) {
+    let z = m[2][0] * u + m[2][1] * v + m[2][2];
+    if z <= 1e-6 {
+        return (1e3, 1e3);
+    }
+    ((m[0][0] * u + m[0][1] * v + m[0][2]) / z, (m[1][0] * u + m[1][1] * v + m[1][2]) / z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +173,30 @@ mod tests {
         let img = RgbImage::new(10, 8);
         let out = apply(img, &Crop { quarter: 1, ..Crop::default() }, &Default::default());
         assert_eq!((out.width(), out.height()), (8, 10));
+    }
+
+    #[test]
+    fn the_vignette_frame_undoes_where_each_shown_point_came_from() {
+        let (w, h) = (3000usize, 2000usize);
+        let cases = [
+            (Crop { x0: 0.1, y0: 0.2, x1: 0.8, y1: 0.9, ..Crop::default() }, crate::keystone::Keystone::default()),
+            (Crop { angle: 7.5, x0: 0.15, y0: 0.1, x1: 0.85, y1: 0.8, ..Crop::default() }, crate::keystone::Keystone::default()),
+            (Crop { quarter: 1, angle: -4.0, x0: 0.05, y0: 0.3, x1: 0.7, y1: 0.95, ..Crop::default() }, crate::keystone::Keystone { vertical: 30.0, horizontal: -12.0, rotate: 2.0, scale: 110.0 }),
+            (Crop { quarter: 3, ..Crop::default() }, crate::keystone::Keystone { vertical: -20.0, ..Default::default() }),
+            (Crop { quarter: 2, x0: 0.2, x1: 0.6, ..Crop::default() }, crate::keystone::Keystone::default()),
+        ];
+        for (crop, keystone) in cases {
+            let s = crate::pipeline::RenderSettings { crop, keystone, ..Default::default() };
+            let (sw, sh) = crate::zoom::shown_size(&crop, w, h);
+            let from = crate::zoom::source_of(&s, w, h);
+            let (m, aspect) = vignette_frame(&crop, &keystone, w as f32, h as f32).unwrap();
+            assert!((aspect - sw / sh).abs() < 0.01 * aspect, "{aspect} vs {}", sw / sh);
+            for &(fx, fy) in &[(0.5f32, 0.5f32), (0.1, 0.1), (0.9, 0.2), (0.3, 0.85), (0.99, 0.99)] {
+                let Some((px, py)) = from(fx * sw, fy * sh) else { continue };
+                let (u, v) = through(&m, px / w as f32 * 2.0 - 1.0, py / h as f32 * 2.0 - 1.0);
+                assert!((u - (fx * 2.0 - 1.0)).abs() < 2e-3 && (v - (fy * 2.0 - 1.0)).abs() < 2e-3, "{crop:?} {keystone:?} at {fx},{fy}: {u},{v}");
+            }
+        }
+        assert!(vignette_frame(&Crop { quarter: 1, ..Crop::default() }, &Default::default(), 3000.0, 2000.0).is_none());
     }
 }

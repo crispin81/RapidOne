@@ -4,7 +4,7 @@ import ReadyBadges from "./ReadyBadges";
 import type { ReactNode } from "react";
 import "../library.css";
 import type { PhotoInfo } from "../types";
-import { StackBadge, StripFilterBar, type StripFilter } from "./Filmstrip";
+import { StackBadge, StripFilterBar, ThumbLabel, isStripFiltered, type StripCounts, type StripFilter } from "./Filmstrip";
 import { keyLabel } from "../macKeys";
 import type { PhotoLook } from "../sidecar";
 
@@ -23,7 +23,7 @@ interface Props {
   edited?: ReadonlySet<string>;
   /** Photos in the folder. */
   total: number;
-  counts: { stars: number[]; picked: number };
+  counts: StripCounts;
   filter: StripFilter;
   onFilter: (filter: StripFilter) => void;
   /** All | Rated | Unrated, once the shoot is organised (as on the filmstrip). */
@@ -83,7 +83,7 @@ export default function Library({
   onMenu,
   bottomInset = 0,
 }: Props) {
-  const filtered = filter.stars > 0 || filter.picked;
+  const filtered = isStripFiltered(filter);
   return (
     <section className="gridlib" style={{ ["--gridlib-size" as string]: `${size}px`, bottom: bottomInset }}>
       <div className="gridlib__bar">
@@ -148,6 +148,7 @@ export default function Library({
                   </span>
                 )}
               </div>
+              <ThumbLabel label={photo.label} />
             </button>
           );
         })}

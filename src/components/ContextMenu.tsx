@@ -8,6 +8,9 @@ export interface ContextMenuItem {
   onConfirm: () => void;
   /** Shown greyed out, can't be chosen. */
   disabled?: boolean;
+  /** Choices on the item's row (Upscale: 1.5x, 2x): each asks its own question; the item's own
+   *  question and onConfirm aren't used then. */
+  choices?: { label: string; title?: string; question: string; onConfirm: () => void }[];
 }
 
 /**
@@ -117,12 +120,26 @@ export default function ContextMenu({
       ) : (
         <>
           {header?.((question, onConfirm, onCancel) => setAsking({ question, onConfirm, onCancel }), onClose)}
-          {items.map((item) => (
-          <button key={item.label} type="button" role="menuitem" className="ctxmenu__item" disabled={item.disabled} onClick={() => setAsking(item)}>
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-          ))}
+          {items.map((item) =>
+            item.choices ? (
+              <div key={item.label} role="group" aria-label={item.label} className={`ctxmenu__item ctxmenu__item--choices${item.disabled ? " ctxmenu__item--off" : ""}`}>
+                {item.icon}
+                <span>{item.label}</span>
+                <span className="ctxmenu__choices">
+                  {item.choices.map((c) => (
+                    <button key={c.label} type="button" role="menuitem" className="ctxmenu__choice" title={c.title} disabled={item.disabled} onClick={() => setAsking(c)}>
+                      {c.label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            ) : (
+              <button key={item.label} type="button" role="menuitem" className="ctxmenu__item" disabled={item.disabled} onClick={() => setAsking(item)}>
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ),
+          )}
         </>
       )}
     </div>

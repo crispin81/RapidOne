@@ -1,0 +1,11 @@
+RealPLKSR 2x (Upscale's model: bundled with the installers as models/realplksr-x2.onnx, else downloaded on first use)
+
+Architecture and weights: PLKSR / RealPLKSR by Dongheon Lee (https://github.com/dslisleedh/PLKSR),
+MIT licence (LICENSE-MIT.txt in this folder, copied from that repository on 12 Dec 2026).
+The 2x weights: 2x_realplksr_mssim_pretrain.
+
+ONNX file: converted by the darktable project, published at
+https://huggingface.co/darktable-org/upscale-realplksr-onnx (commit 0bb636eeeed5fffd256571c3cc440d9fdf62467e,
+onnx/model_x2.onnx, 29,627,920 bytes, SHA-256 d7abb65092f3808d3aa255ffdab42b1d672883915d90adbdd321204168b9f293).
+Its model card states: "Model weights (in onnx/ and checkpoints/): MIT, from upstream dslisleedh/PLKSR."
+RapidOne uses only that model file; none of darktable's conversion or demo code (GPL-3.0+).

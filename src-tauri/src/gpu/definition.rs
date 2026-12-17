@@ -15,7 +15,7 @@ pub fn covers(s: &ToolSettings, t: &ToolTuning) -> bool {
 /// A render with Texture, Clarity or Dehaze, all on the GPU: the finished picture, and what the
 /// whole photo measured (for a part rendered later), or None (render it on the CPU).
 pub fn render_definition(job: &Job, s: &ToolSettings, t: &ToolTuning, source_long: usize, part: DefinitionPart) -> Option<(Output, Option<DefinitionMeasured>)> {
-    if super::mode() == super::RenderMode::Cpu || !covers(s, t) || super::job_unsupported(job).is_some() {
+    if super::mode() == super::RenderMode::Cpu || !covers(s, t) || super::job_unsupported(job).is_some() || super::keyed(job) {
         return None;
     }
     let _p = crate::prof::span("  GPU render with Definition");
@@ -25,8 +25,7 @@ pub fn render_definition(job: &Job, s: &ToolSettings, t: &ToolTuning, source_lon
             Some(out)
         }
         Err(why) => {
-            eprintln!("[gpu] rendering on the CPU: {why}");
-            super::note(false, Some(format!("Rendered on the CPU: {why}")));
+            super::fell_back(&why);
             None
         }
     }

@@ -3,7 +3,7 @@
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: #1a4552 transparent;
+  scrollbar-color: rgb(var(--c-dark2)) transparent;
 }
 
 /* Chromium (Windows' WebView2) and WebKit (Linux/macOS) both support this
@@ -19,19 +19,35 @@
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: #1a4552;
+  background-color: rgb(var(--c-dark2));
   border-radius: 5px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: #3ee6ff;
+  background-color: rgb(var(--c-accent));
 }
 
 /* A dark app: WebKitGTK draws a dropdown's open list (and other native parts) dark only when told. */
 :root {
   color-scheme: dark;
+  /* The interface's colours, as r, g, b (Chris, 26 Nov): the Neon scheme here; Astro mode
+     (.astro on <html>) swaps them for the Hubble palette. Use rgb(var(--c-…)) / rgba(var(--c-…), a). */
+  --c-accent: 62, 230, 255;
+  --c-bright: 95, 240, 255;
+  --c-deep: 31, 184, 208;
+  --c-pale: 230, 249, 255;
+  --c-ice: 189, 243, 255;
+  --c-ice2: 190, 246, 255;
+  --c-muted: 166, 221, 233;
+  --c-muted2: 159, 201, 211;
+  --c-muted3: 143, 185, 196;
+  --c-dark: 20, 52, 63;
+  --c-dark2: 26, 69, 82;
+  --c-dark3: 18, 48, 58;
+  --c-hot: 255, 122, 26;
+  --c-hot2: 255, 150, 70;
 }
 
 button, input, select {
@@ -39,7 +55,7 @@ button, input, select {
 }
 
 button:focus-visible, input:focus-visible, select:focus-visible {
-  outline: 2px solid #3ee6ff;
+  outline: 2px solid rgb(var(--c-accent));
   outline-offset: 1px;
 }
 
@@ -65,7 +81,7 @@ button {
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 6px;
   background: #0f0f0f;
   color: #e6e6ea;
@@ -74,7 +90,7 @@ button {
 }
 
 button:hover:not(:disabled) {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 
 button:disabled {
@@ -84,8 +100,8 @@ button:disabled {
 
 button.active,
 button.primary {
-  background: #3ee6ff;
-  border-color: #3ee6ff;
+  background: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
   color: #080808;
 }
 
@@ -108,7 +124,7 @@ button.primary {
   width: 14px;
   height: 14px;
   margin: 0;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 3px;
   background: #0f0f0f;
   cursor: pointer;
@@ -125,8 +141,8 @@ button.primary {
 }
 
 .check input:checked {
-  background: #3ee6ff;
-  border-color: #3ee6ff;
+  background: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
 }
 
 .check input:checked::after {
@@ -134,7 +150,7 @@ button.primary {
 }
 
 .check:hover input {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 .titlebar {
   font-family: "Exo 2", system-ui, sans-serif;
@@ -145,7 +161,7 @@ button.primary {
   height: 28px;
   flex-shrink: 0;
   background: #0b0b0b;
-  border-bottom: 1px solid #12303a;
+  border-bottom: 1px solid rgb(var(--c-dark3));
   -webkit-user-select: none;
   user-select: none;
 }
@@ -158,9 +174,9 @@ button.primary {
   flex-shrink: 0;
   padding: 8px 14px;
   background: #000000;
-  border-bottom: 1px solid rgb(255, 122, 26);
-  box-shadow: inset 0 1px 0 rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-bottom: 1px solid rgb(var(--c-hot));
+  box-shadow: inset 0 1px 0 rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
   font-weight: 600;
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
@@ -194,9 +210,9 @@ button.primary {
   flex-shrink: 0;
   padding: 8px 14px;
   background: #000000;
-  border-bottom: 1px solid rgb(255, 122, 26);
-  box-shadow: inset 0 1px 0 rgb(255, 122, 26);
-  color: #3ee6ff;
+  border-bottom: 1px solid rgb(var(--c-hot));
+  box-shadow: inset 0 1px 0 rgb(var(--c-hot));
+  color: rgb(var(--c-accent));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
   text-shadow: none;
@@ -221,15 +237,15 @@ button.primary {
 .notice-banner .notice-banner__action {
   margin-left: auto;
   padding: 2px 10px;
-  border: 1px solid #3ee6ff;
+  border: 1px solid rgb(var(--c-accent));
   border-radius: 4px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-family: inherit;
   font-size: 12px;
 }
 .notice-banner .notice-banner__action:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 
 .titlebar__title {
@@ -243,8 +259,8 @@ button.primary {
   line-height: 1;
   letter-spacing: 0.12em;
   white-space: pre;
-  color: #3ee6ff;
-  text-shadow: 0 0 6px rgba(62, 230, 255, 0.6);
+  color: rgb(var(--c-accent));
+  text-shadow: 0 0 6px rgba(var(--c-accent), 0.6);
   pointer-events: none;
 }
 
@@ -278,7 +294,7 @@ button.primary {
 }
 
 .titlebar__controls button:hover {
-  background: #12303a;
+  background: rgb(var(--c-dark3));
 }
 
 .titlebar__close:hover {
@@ -313,7 +329,7 @@ button.primary {
 }
 
 .thumb--selected {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 
 .thumb--rejected img {
@@ -338,7 +354,7 @@ button.primary {
   display: flex;
   align-items: center;
   gap: 1px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 .thumb__pick {
@@ -349,13 +365,23 @@ button.primary {
   height: 17px;
   border-radius: 50%;
   background: #000;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   flex-shrink: 0;
 }
 
 .thumb__reject {
   color: #ff5252;
   flex-shrink: 0;
+}
+
+/* A colour label: a bar along the bottom of the thumbnail (labels.ts). */
+.thumb__label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  pointer-events: none;
 }
 
 
@@ -411,7 +437,7 @@ button.primary {
   width: 150px;
   text-overflow: ellipsis;
   padding: 4px 8px;
-  border: 1px solid #1a4552;
+  border: 1px solid rgb(var(--c-dark2));
   border-radius: 4px;
   background: #262626;
   color: #e8e8ec;
@@ -441,7 +467,7 @@ button.primary {
   flex-direction: column;
   min-width: 230px;
   padding: 4px;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 6px;
   background: #0b0b0b;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
@@ -478,13 +504,13 @@ button.primary {
 .presets__scope button {
   padding: 3px 8px;
   font-size: 11px;
-  border: 1px solid #14343f !important;
+  border: 1px solid rgb(var(--c-dark)) !important;
 }
 
 .presets__scope button.is-on {
-  color: #3ee6ff;
-  border-color: #3ee6ff !important;
-  box-shadow: 0 0 6px rgba(62, 230, 255, 0.35);
+  color: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent)) !important;
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.35);
 }
 
 .presets__empty {
@@ -530,14 +556,14 @@ button.primary {
   display: flex;
   gap: 4px;
   padding-top: 6px;
-  border-top: 1px solid #14343f;
+  border-top: 1px solid rgb(var(--c-dark));
 }
 
 .presets__save input {
   flex: 1;
   min-width: 0;
   padding: 4px 8px;
-  border: 1px solid #1a4552;
+  border: 1px solid rgb(var(--c-dark2));
   border-radius: 4px;
   background: #080808;
   color: #e8e8ec;
@@ -546,14 +572,14 @@ button.primary {
 }
 
 .presets__save input:focus {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 
 .presets__import {
-  border-top: 1px solid #14343f !important;
+  border-top: 1px solid rgb(var(--c-dark)) !important;
   border-radius: 0 !important;
   padding-top: 8px !important;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 /* Crop: the frame covers the viewer while cropping; the bar floats at the top. */
@@ -575,10 +601,10 @@ button.primary {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border: 1px solid rgba(62, 230, 255, 0.55);
+  border: 1px solid rgba(var(--c-accent), 0.55);
   border-radius: 6px;
   background: rgba(8, 8, 8, 0.92);
-  box-shadow: 0 0 12px rgba(62, 230, 255, 0.2), 0 6px 18px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 12px rgba(var(--c-accent), 0.2), 0 6px 18px rgba(0, 0, 0, 0.5);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
   white-space: nowrap;
@@ -595,7 +621,7 @@ button.primary {
 }
 
 .cropbar__what {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   text-transform: uppercase;
   letter-spacing: 0.1em;
   font-size: 11px;
@@ -610,7 +636,7 @@ button.primary {
 
 .cropbar__straighten input {
   width: 120px;
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 
 .cropbar__angle {
@@ -631,15 +657,15 @@ button.primary {
 
 .cropbar__aspects button.is-on,
 .topbar button.is-on {
-  color: #3ee6ff;
-  border-color: #3ee6ff;
-  box-shadow: 0 0 6px rgba(62, 230, 255, 0.35);
+  color: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.35);
 }
 
 .cropbar__done {
   color: #080808 !important;
-  background: #3ee6ff !important;
-  border-color: #3ee6ff !important;
+  background: rgb(var(--c-accent)) !important;
+  border-color: rgb(var(--c-accent)) !important;
 }
 
 /* Workspace: viewer + bottom panel on the left, filmstrip on the right */
@@ -927,13 +953,13 @@ button.primary {
   white-space: pre;
   margin-top: 2px;
   padding: 2px 11px;
-  color: rgba(190, 246, 255, 0.7);
+  color: rgba(var(--c-ice2), 0.7);
 }
 
 .terminal__alt:hover,
 .terminal__alt:focus-visible {
-  color: rgb(255, 150, 70);
-  text-shadow: 0 0 8px rgba(255, 122, 26, 0.9);
+  color: rgb(var(--c-hot2));
+  text-shadow: 0 0 8px rgba(var(--c-hot), 0.9);
 }
 
 /* The prompt sits above the backdrop. */
@@ -992,7 +1018,7 @@ button.primary {
   /* 98% black (2% grey), plain: no gloss. */
   background: #050505;
   background-image: none;
-  border-left: 1px solid #12303a;
+  border-left: 1px solid rgb(var(--c-dark3));
 }
 
 .filmstrip .thumb {
@@ -1014,8 +1040,8 @@ button.primary {
   /* 97% black (3% grey), under the gloss, slightly see-through: the
      corridor's lines show faintly behind the bar (not the groups). */
   background-color: rgba(8, 8, 8, 0.7);
-  border-top: 1px solid rgba(62, 230, 255, 0.35);
-  box-shadow: 0 -1px 10px rgba(62, 230, 255, 0.12);
+  border-top: 1px solid rgba(var(--c-accent), 0.35);
+  box-shadow: 0 -1px 10px rgba(var(--c-accent), 0.12);
   /* A sideways scrollbar appears only when the window is too narrow. */
   overflow-x: auto;
   overflow-y: hidden;
@@ -1026,10 +1052,10 @@ button.primary {
 /* Each group sits in a thin neon frame. Holding a slider's key "powers on"
    its group: a brighter frame with a white-hot core and halo, and a fine light
    grid sweeping in; the other groups dim. The neon colour is one variable:
-   neon-style icy cyan now; the house gold (#3ee6ff, 255 204 51) is the
+   neon-style icy cyan now; the house gold (255 204 51) is the
    other option (the brief keeps RapidOne matched to RapidCulling/RapidRetouch). */
 :root {
-  --neon: 62, 230, 255;
+  --neon: var(--c-accent);
   /* Every round marker in the interface is a flat-topped hexagon. Rings are
      stacked hexagons (clip-path also clips borders and shadows). */
   --hex: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
@@ -1131,15 +1157,15 @@ button.primary {
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.1em;
-  color: #a6dde9;
-  text-shadow: 0 0 6px rgba(62, 230, 255, 0.35);
+  color: rgb(var(--c-muted));
+  text-shadow: 0 0 6px rgba(var(--c-accent), 0.35);
   text-align: center;
 }
 
 /* The group's key letter: orange with a line underneath. */
 .panel__key {
   color: #ff7a1a;
-  text-shadow: 0 0 6px rgba(255, 122, 26, 0.55);
+  text-shadow: 0 0 6px rgba(var(--c-hot), 0.55);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
@@ -1260,7 +1286,7 @@ button.primary {
 .vslider__input {
   width: 34px;
   padding: 0;
-  border: 1px solid #3ee6ff;
+  border: 1px solid rgb(var(--c-accent));
   border-radius: 2px;
   background: #1e1e1e;
   font-family: inherit;
@@ -1294,7 +1320,7 @@ button.primary {
   width: 4px;
   height: 100%;
   border-radius: 2px;
-  background: #1a4552;
+  background: rgb(var(--c-dark2));
 }
 
 .vslider__blocked {
@@ -1308,12 +1334,12 @@ button.primary {
 
 .vslider__blocked--low {
   bottom: 0;
-  border-top: 2px solid #3ee6ff;
+  border-top: 2px solid rgb(var(--c-accent));
 }
 
 .vslider__blocked--high {
   top: 0;
-  border-bottom: 2px solid #3ee6ff;
+  border-bottom: 2px solid rgb(var(--c-accent));
 }
 
 .vslider__fill {
@@ -1321,7 +1347,7 @@ button.primary {
   left: 0;
   width: 100%;
   border-radius: 2px;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
 }
 
 /* The thumb is a flat-topped hexagon; on hover it just turns orange. */
@@ -1403,7 +1429,7 @@ button.primary {
   border: none;
   background: none;
   cursor: pointer;
-  --ring: #1a4552;
+  --ring: rgb(var(--c-dark2));
 }
 
 .grade__range svg {
@@ -1416,7 +1442,7 @@ button.grade__range:not(:disabled):hover {
 
 /* A changed range keeps a cyan ring even when not selected. */
 .grade__range--changed {
-  --ring: #3ee6ff;
+  --ring: rgb(var(--c-accent));
 }
 
 .grade__range--on {
@@ -1424,7 +1450,7 @@ button.grade__range:not(:disabled):hover {
 }
 
 .grade__range--on.grade__range--changed {
-  --ring: #3ee6ff;
+  --ring: rgb(var(--c-accent));
 }
 
 /* Lightroom's range dots: black, grey, white, and half-and-half for Global
@@ -1459,9 +1485,9 @@ button.grade__range:not(:disabled):hover {
   transform: translateX(-50%);
   padding: 6px 14px;
   background: rgba(29, 29, 29, 0.92);
-  border: 1px solid #3ee6ff;
+  border: 1px solid rgb(var(--c-accent));
   border-radius: 6px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-size: 13px;
   pointer-events: none;
 }
@@ -1502,7 +1528,7 @@ button.grade__range:not(:disabled):hover {
   height: 24px;
   padding: 0;
   background: #101010;
-  border: 1px solid #12303a;
+  border: 1px solid rgb(var(--c-dark3));
   border-radius: 4px;
   color: #b7b8c2;
   font-size: 10px;
@@ -1511,11 +1537,11 @@ button.grade__range:not(:disabled):hover {
 }
 
 .curves__channel:hover {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 
 .curves__channel--on {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
   background: #303030;
 }
 
@@ -1527,7 +1553,7 @@ button.grade__range:not(:disabled):hover {
 .curves__graph {
   flex-shrink: 0;
   background: #080808;
-  border: 1px solid #12303a;
+  border: 1px solid rgb(var(--c-dark3));
   border-radius: 4px;
   cursor: crosshair;
   touch-action: none;
@@ -1549,7 +1575,7 @@ button.grade__range:not(:disabled):hover {
 
 /* The square whose point the arrow keys are moving (its number key held). */
 .curves__cellnum--held {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
 }
 
 /* Curve points: solid white, like the sliders' thumbs. */
@@ -1579,13 +1605,13 @@ button.grade__range:not(:disabled):hover {
 
 /* Region tab: where two regions meet, and its handle on the bottom edge. */
 .curves__split-line {
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-opacity: 0.25;
   stroke-width: 1;
 }
 
 .curves__split-handle {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
   stroke: #080808;
   stroke-width: 1;
   cursor: ew-resize;
@@ -1628,7 +1654,7 @@ button.grade__range:not(:disabled):hover {
 }
 
 .wheel__puck--moved {
-  --ring: #3ee6ff;
+  --ring: rgb(var(--c-accent));
 }
 
 /* The photo's ISO and aperture, top left of the graph. */
@@ -1676,20 +1702,20 @@ button.grade__range:not(:disabled):hover {
   font-size: 10px;
   font-weight: 600;
   line-height: 12px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 /* On: this photo has that auto straighten applied (click again to turn it off). */
 .mini-btn--on {
-  background: #3ee6ff;
-  border-color: #3ee6ff;
+  background: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
   color: #05080c;
 }
 
 /* Keep the measuring button visible (not faded like the other disabled one). */
 .mini-btn--busy:disabled {
   opacity: 1;
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 
 /* Colour mixer: 2x4 colour dots, then Hue / Saturation / Luminance. */
@@ -1715,7 +1741,7 @@ button.grade__range:not(:disabled):hover {
   padding: 0;
   border: none;
   background: none;
-  --ring: #1a4552;
+  --ring: rgb(var(--c-dark2));
 }
 
 .mixer__dot svg {
@@ -1723,14 +1749,14 @@ button.grade__range:not(:disabled):hover {
 }
 
 .mixer__dot:hover:not(:disabled) {
-  --ring: #3ee6ff;
+  --ring: rgb(var(--c-accent));
   box-shadow: none;
 }
 
 /* Cyan ring = selected band. */
 .mixer__dot--on,
 .mixer__dot--on:hover:not(:disabled) {
-  --ring: #3ee6ff;
+  --ring: rgb(var(--c-accent));
 }
 
 /* Calibration's three primary dots stack in a single column. */
@@ -1777,20 +1803,21 @@ button.grade__range:not(:disabled):hover {
 /* Empty-viewer terminal prompt (TerminalPrompt.tsx): cyan monospace with a soft
    glow, a block cursor that blinks once the lines have typed out. */
 .terminal {
-  --neon: 62, 230, 255;
+  --neon: var(--c-accent);
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 330px;
   padding: 18px 22px;
-  background: rgba(8, 8, 8, 0.85);
+  /* 10 points more see-through (Chris, 26 Nov: was 0.85). */
+  background: rgba(8, 8, 8, 0.75);
   border: 1px solid rgba(var(--neon), 0.35);
   border-radius: 6px;
   box-shadow: 0 0 14px rgba(var(--neon), 0.15), inset 0 0 18px rgba(var(--neon), 0.05);
   font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
   font-size: 14px;
   letter-spacing: 0.04em;
-  color: rgb(190, 246, 255);
+  color: rgb(var(--c-ice2));
   text-shadow: 0 0 6px rgba(var(--neon), 0.6);
 }
 
@@ -1823,7 +1850,7 @@ button.grade__range:not(:disabled):hover {
 .terminal__prompt:hover,
 .terminal__prompt:focus-visible {
   /* Neon orange, on hover only. */
-  --neon: 255, 122, 26;
+  --neon: var(--c-hot);
   color: #fff;
   border-color: rgb(255, 236, 220);
   text-shadow: 0 0 8px rgba(var(--neon), 0.9);
@@ -1836,8 +1863,8 @@ button.grade__range:not(:disabled):hover {
   height: 1.05em;
   margin-left: 3px;
   /* Always neon orange, whatever the prompt box is doing. */
-  background: rgb(255, 122, 26);
-  box-shadow: 0 0 8px rgba(255, 122, 26, 0.8);
+  background: rgb(var(--c-hot));
+  box-shadow: 0 0 8px rgba(var(--c-hot), 0.8);
 }
 
 .terminal__cursor--blink {
@@ -1856,7 +1883,7 @@ button.grade__range:not(:disabled):hover {
 
 /* Neon scheme: cyan at rest; orange glows only on hover. */
 :root {
-  --neon-orange: 255, 122, 26;
+  --neon-orange: var(--c-hot);
 }
 
 button:not(:disabled):hover {
@@ -1913,7 +1940,7 @@ button:not(:disabled):hover {
   flex-shrink: 0;
   padding: 2px;
   clip-path: polygon(var(--notch) 0, calc(100% - var(--notch)) 0, 100% 50%, calc(100% - var(--notch)) 100%, var(--notch) 100%, 0 50%);
-  background: linear-gradient(180deg, #1a4552, #0e2a33);
+  background: linear-gradient(180deg, rgb(var(--c-dark2)), #0e2a33);
 }
 
 /* The inner face, inset 1px from the cyan edge. */
@@ -1933,8 +1960,8 @@ button:not(:disabled):hover {
   width: calc((100% - 6px) / 3);
   /* 9px ends run parallel to the outer 11px ends (inset 3px, 6px shorter), so the gap round the point stays even. */
   clip-path: polygon(9px 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 9px 100%, 0 50%);
-  background: linear-gradient(180deg, #5ff0ff, #1fb8d0);
-  box-shadow: 0 0 12px rgba(62, 230, 255, 0.6);
+  background: linear-gradient(180deg, rgb(var(--c-bright)), rgb(var(--c-deep)));
+  box-shadow: 0 0 12px rgba(var(--c-accent), 0.6);
   transition: transform 0.28s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
 
@@ -1955,7 +1982,7 @@ button:not(:disabled):hover {
 }
 
 .modeswitch__option:hover:not(.modeswitch__option--on) {
-  color: rgb(255, 150, 70) !important;
+  color: rgb(var(--c-hot2)) !important;
 }
 
 .modeswitch__option--on {
@@ -1971,7 +1998,7 @@ button:not(:disabled):hover {
 }
 
 .modeswitch__option:focus-visible:not(.modeswitch__option--on) {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1997,7 +2024,7 @@ button:not(:disabled):hover {
 .terminal__progress {
   white-space: pre;
   padding: 2px 11px;
-  color: rgba(190, 246, 255, 0.7);
+  color: rgba(var(--c-ice2), 0.7);
 }
 
 /* Retouch's toolbar, shown in the top bar on its tab. */
@@ -2018,11 +2045,11 @@ button:not(:disabled):hover {
   z-index: 60;
   transform: translateX(-50%);
   padding: 6px 14px;
-  border: 1px solid rgba(62, 230, 255, 0.5);
+  border: 1px solid rgba(var(--c-accent), 0.5);
   border-radius: 6px;
   background: rgba(8, 8, 8, 0.9);
-  box-shadow: 0 0 10px rgba(62, 230, 255, 0.25);
-  color: #a6dde9;
+  box-shadow: 0 0 10px rgba(var(--c-accent), 0.25);
+  color: rgb(var(--c-muted));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
 }
@@ -2043,7 +2070,7 @@ button:not(:disabled):hover {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2051,7 +2078,7 @@ button:not(:disabled):hover {
 
 .autostyle__style button {
   flex-shrink: 0;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   font-size: 11px;
 }
 
@@ -2071,7 +2098,7 @@ button:not(:disabled):hover {
 
 .autostyle__menu .autostyle__train {
   margin-top: 4px;
-  border-top: 1px solid #14343f;
+  border-top: 1px solid rgb(var(--c-dark));
   border-radius: 0;
 }
 
@@ -2093,21 +2120,21 @@ button:not(:disabled):hover {
   gap: 4px;
   margin-top: 4px;
   padding-top: 4px;
-  border-top: 1px solid #14343f;
+  border-top: 1px solid rgb(var(--c-dark));
 }
 
 .autostyle__form input {
   padding: 5px 7px;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 4px;
   background: #050708;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font: inherit;
   font-size: 12px;
 }
 
 .autostyle__form input:focus {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
   outline: none;
 }
 
@@ -2116,7 +2143,7 @@ button:not(:disabled):hover {
   align-items: center;
   gap: 4px;
   padding: 0 4px;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 11px;
 }
 
@@ -2150,8 +2177,8 @@ button:not(:disabled):hover {
 }
 
 .autostyle__actions .is-primary:not(:disabled) {
-  border: 1px solid #3ee6ff;
-  color: #3ee6ff;
+  border: 1px solid rgb(var(--c-accent));
+  color: rgb(var(--c-accent));
 }
 
 /* Denoise all: ISO threshold, the amount, Apply. */
@@ -2167,7 +2194,7 @@ button:not(:disabled):hover {
 }
 .denoise__row input[type="range"] {
   flex: 1;
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 .denoise__row select {
   flex: 1;
@@ -2197,11 +2224,11 @@ button:not(:disabled):hover {
 }
 
 .topbar__dropdown .copypaste__group--on {
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
 }
 
 .topbar__dropdown .copypaste__group:hover {
-  background: rgba(255, 122, 26, 0.12);
+  background: rgba(var(--c-hot), 0.12);
   box-shadow: none;
 }
 
@@ -2217,7 +2244,7 @@ button:not(:disabled):hover {
   flex-shrink: 0;
   width: 28px;
   height: 14px;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 7px;
   background: #0f0f0f;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -2235,18 +2262,18 @@ button:not(:disabled):hover {
 }
 
 .copypaste__group--on .toggle {
-  border-color: #3ee6ff;
-  background: rgba(62, 230, 255, 0.25);
-  box-shadow: 0 0 6px rgba(62, 230, 255, 0.45);
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.25);
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.45);
 }
 
 .copypaste__group--on .toggle__knob {
   left: 16px;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
 }
 
 .copypaste__group:hover .toggle {
-  border-color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
 }
 
 .copypaste__quick {
@@ -2256,7 +2283,7 @@ button:not(:disabled):hover {
 }
 
 .copypaste__quick button {
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   font-size: 11px;
 }
 
@@ -2280,15 +2307,15 @@ button:not(:disabled):hover {
   padding: 0;
   display: grid;
   place-items: center;
-  border: 2px solid #3ee6ff !important;
+  border: 2px solid rgb(var(--c-accent)) !important;
   border-radius: 50%;
   background: rgba(5, 12, 16, 0.78) !important;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 0 6px rgba(62, 230, 255, 0.45);
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.45);
   transition: transform 0.1s ease-out;
 }
 .removepin__n {
@@ -2301,9 +2328,9 @@ button:not(:disabled):hover {
 .removepin:hover {
   transform: scale(1.25);
   z-index: 4;
-  border-color: rgb(255, 122, 26) !important;
-  color: rgb(255, 122, 26);
-  box-shadow: 0 0 8px rgba(255, 122, 26, 0.6);
+  border-color: rgb(var(--c-hot)) !important;
+  color: rgb(var(--c-hot));
+  box-shadow: 0 0 8px rgba(var(--c-hot), 0.6);
 }
 .removepin:hover .removepin__n {
   display: none;
@@ -2314,9 +2341,9 @@ button:not(:disabled):hover {
 
 .remove-box {
   position: absolute;
-  border: 2px solid #3ee6ff;
-  background: rgba(62, 230, 255, 0.1);
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35), 0 0 12px rgba(62, 230, 255, 0.45);
+  border: 2px solid rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.1);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35), 0 0 12px rgba(var(--c-accent), 0.45);
   pointer-events: none;
 }
 
@@ -2326,8 +2353,8 @@ button:not(:disabled):hover {
 
 @keyframes remove-pulse {
   50% {
-    border-color: rgba(62, 230, 255, 0.35);
-    background: rgba(62, 230, 255, 0.2);
+    border-color: rgba(var(--c-accent), 0.35);
+    background: rgba(var(--c-accent), 0.2);
   }
 }
 
@@ -2341,28 +2368,28 @@ button:not(:disabled):hover {
   min-width: 0;
   flex: 0 1 360px;
   padding: 4px 7px;
-  border: 1px solid #14343f;
+  border: 1px solid rgb(var(--c-dark));
   border-radius: 4px;
   background: #050708;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font: inherit;
 }
 
 .removebar input:focus {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
   outline: none;
 }
 
 .removebar .is-primary:not(:disabled) {
-  border: 1px solid #3ee6ff;
-  color: #3ee6ff;
+  border: 1px solid rgb(var(--c-accent));
+  color: rgb(var(--c-accent));
 }
 
 .removebar__busy {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
 }
 
 /* GPU (Smarter)'s download failed: why, in the bar (the whole message on hover). */
@@ -2392,7 +2419,7 @@ button:not(:disabled):hover {
 .remove-box--whole {
   border-style: dashed;
   background: transparent;
-  box-shadow: 0 0 12px rgba(62, 230, 255, 0.35);
+  box-shadow: 0 0 12px rgba(var(--c-accent), 0.35);
 }
 
 /* Remove: objects SAM 3 found (Tab picks, Enter removes). */
@@ -2409,11 +2436,11 @@ button:not(:disabled):hover {
 .remove-box--found {
   border-style: solid;
   background: transparent;
-  box-shadow: 0 0 14px rgba(62, 230, 255, 0.55);
+  box-shadow: 0 0 14px rgba(var(--c-accent), 0.55);
 }
 
 .removebar__found {
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
 }
 
 .removebar__keys,
@@ -2438,8 +2465,8 @@ button:not(:disabled):hover {
 }
 
 .removebar__tools .is-on {
-  border-color: #3ee6ff;
-  color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
+  color: rgb(var(--c-accent));
 }
 
 /* Remove's CPU | GPU switch: a small two-way version of the mode switch (hexagonal
@@ -2452,7 +2479,7 @@ button:not(:disabled):hover {
   flex-shrink: 0;
   padding: 2px;
   clip-path: polygon(var(--notch) 0, calc(100% - var(--notch)) 0, 100% 50%, calc(100% - var(--notch)) 100%, var(--notch) 100%, 0 50%);
-  background: linear-gradient(180deg, #1a4552, #0e2a33);
+  background: linear-gradient(180deg, rgb(var(--c-dark2)), #0e2a33);
 }
 
 .removeswitch::before {
@@ -2470,8 +2497,8 @@ button:not(:disabled):hover {
   left: 3px;
   width: calc((100% - 6px) / 2);
   clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 5px 100%, 0 50%);
-  background: linear-gradient(180deg, #5ff0ff, #1fb8d0);
-  box-shadow: 0 0 10px rgba(62, 230, 255, 0.6);
+  background: linear-gradient(180deg, rgb(var(--c-bright)), rgb(var(--c-deep)));
+  box-shadow: 0 0 10px rgba(var(--c-accent), 0.6);
   transition: transform 0.24s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
 
@@ -2498,7 +2525,7 @@ button:not(:disabled):hover {
 }
 
 .removeswitch__option:hover:not(.removeswitch__option--on):not(:disabled) {
-  color: rgb(255, 150, 70) !important;
+  color: rgb(var(--c-hot2)) !important;
 }
 
 .removeswitch__option--on {
@@ -2519,7 +2546,7 @@ button:not(:disabled):hover {
    button does), the percentage on top. */
 .removeswitch__option--fetching {
   color: #ffffff !important;
-  background: linear-gradient(90deg, rgba(255, 122, 26, 0.6), rgba(62, 230, 255, 0.6)) no-repeat !important;
+  background: linear-gradient(90deg, rgba(var(--c-hot), 0.6), rgba(var(--c-accent), 0.6)) no-repeat !important;
   background-size: var(--fill, 0%) 100% !important;
   transition: background-size 0.4s ease;
 }
@@ -2546,17 +2573,17 @@ button:not(:disabled):hover {
   gap: 6px;
   width: 250px;
   padding: 8px 10px;
-  border: 1px solid rgba(62, 230, 255, 0.45);
+  border: 1px solid rgba(var(--c-accent), 0.45);
   border-radius: 6px;
   background: rgba(8, 8, 8, 0.96);
-  box-shadow: 0 0 12px rgba(62, 230, 255, 0.2), 0 6px 18px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 12px rgba(var(--c-accent), 0.2), 0 6px 18px rgba(0, 0, 0, 0.5);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
 }
 
 .legacy-vignette__title {
   margin: 0;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2566,11 +2593,11 @@ button:not(:disabled):hover {
   display: flex;
   gap: 6px;
   align-items: center;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
 }
 
 .legacy-vignette__toggle input {
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 
 .legacy-vignette__note {
@@ -2584,11 +2611,11 @@ button:not(:disabled):hover {
   grid-template-columns: 70px 1fr 30px;
   align-items: center;
   gap: 6px;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
 }
 
 .legacy-vignette__row input {
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 
 .legacy-vignette__row--off {
@@ -2597,7 +2624,7 @@ button:not(:disabled):hover {
 
 .legacy-vignette__value {
   text-align: right;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font-variant-numeric: tabular-nums;
 }
 
@@ -2631,7 +2658,7 @@ button:not(:disabled):hover {
 
 .gradient-line {
   fill: none;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.5;
   filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9));
 }
@@ -2645,13 +2672,13 @@ button:not(:disabled):hover {
 .gradient-handle {
   pointer-events: all;
   fill: #050708;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.5;
   cursor: move;
 }
 
 .gradient-shape--on .gradient-pin {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
 }
 
 .gradient-handle {
@@ -2665,7 +2692,7 @@ button:not(:disabled):hover {
 
 .gradient-pin:hover,
 .gradient-handle:hover {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 
 .gradientbar {
@@ -2678,7 +2705,7 @@ button:not(:disabled):hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
 }
 
 .gradientbar__slider input[type="range"] {
@@ -2687,7 +2714,7 @@ button:not(:disabled):hover {
 
 .gradientbar__value {
   min-width: 30px;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font-variant-numeric: tabular-nums;
 }
 
@@ -2702,7 +2729,7 @@ button:not(:disabled):hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
 }
 
 .depthquality__modes {
@@ -2716,7 +2743,7 @@ button:not(:disabled):hover {
   padding: 1px 7px;
   border: 0;
   background: transparent;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font: inherit;
 }
 
@@ -2726,7 +2753,7 @@ button:not(:disabled):hover {
 }
 
 .depthquality__modes button:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 .depthquality__offer {
@@ -2734,13 +2761,13 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.55);
   border-radius: 3px;
   background: transparent;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
 }
 
 .depthquality__offer:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 
 .depthquality__progress,
@@ -2782,13 +2809,13 @@ button:not(:disabled):hover {
   width: 7px;
   margin-left: -3.5px;
   border-radius: 2px;
-  background: #e6f9ff;
+  background: rgb(var(--c-pale));
   box-shadow: 0 0 4px rgba(var(--neon), 0.8);
   pointer-events: none;
 }
 
 .depthbar__handle.is-on {
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
 }
 
 /* A depth band's distances in metres, beside the bar. */
@@ -2806,7 +2833,7 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.5);
   border-radius: 3px;
   background: rgba(6, 14, 20, 0.82);
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2848,7 +2875,7 @@ button:not(:disabled):hover {
   padding: 4px 6px;
   border-bottom: 1px solid rgba(var(--neon), 0.25);
   background: linear-gradient(180deg, rgba(var(--neon), 0.12), rgba(var(--neon), 0.02));
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: move;
   touch-action: none;
 }
@@ -2885,12 +2912,12 @@ button:not(:disabled):hover {
 .depthscope__tools button.is-on {
   border-color: rgba(var(--neon), 0.8);
   background: rgba(var(--neon), 0.12);
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 .depthscope__tools button:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 
 .depthscope__body {
@@ -2920,7 +2947,7 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.7);
   border-radius: 9px;
   background: rgba(4, 12, 16, 0.78);
-  color: #bdf3ff;
+  color: rgb(var(--c-ice));
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2930,8 +2957,42 @@ button:not(:disabled):hover {
 }
 
 .depthscope__label:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
+}
+
+/* The depth mask's scope, coloured by depth: what the colours mean (the Show depth picture's
+   own colours: warm near, cool far, the band yellow). */
+.depthscope__legend {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid rgba(var(--neon), 0.35);
+  border-radius: 9px;
+  background: rgba(4, 12, 16, 0.78);
+  color: rgb(var(--c-ice));
+  font-size: 10.5px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.depthscope__ramp {
+  width: 56px;
+  height: 7px;
+  border-radius: 4px;
+  background: linear-gradient(to right, rgb(184, 127, 69), rgb(29, 53, 114));
+}
+
+.depthscope__swatch {
+  width: 9px;
+  height: 9px;
+  margin-left: 6px;
+  border-radius: 2px;
+  background: rgb(255, 230, 0);
 }
 
 .depthscope__note {
@@ -2942,7 +3003,7 @@ button:not(:disabled):hover {
   justify-content: center;
   padding: 18px;
   background: rgba(4, 8, 10, 0.86);
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   line-height: 1.5;
   text-align: center;
 }
@@ -2956,13 +3017,13 @@ button:not(:disabled):hover {
   padding: 3px 18px 3px 8px;
   border-top: 1px solid rgba(var(--neon), 0.22);
   background: rgba(0, 0, 0, 0.35);
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
 .depthscope__readout b {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-weight: 600;
 }
 
@@ -2972,7 +3033,7 @@ button:not(:disabled):hover {
 
 .depthscope__cursor {
   margin-left: auto;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
 }
 
 .depthscope__reset {
@@ -3037,7 +3098,7 @@ button:not(:disabled):hover {
 .autostyle__heading--gap {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px solid rgba(62, 230, 255, 0.15);
+  border-top: 1px solid rgba(var(--c-accent), 0.15);
 }
 
 /* Style menu: headings, style names, Level rows and Train new style all
@@ -3060,7 +3121,7 @@ button:not(:disabled):hover {
 
 /* Style menu headings (Apply Style, Perspective, Train new style) in neon orange. */
 .autostyle__menu .autostyle__heading {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 /* Zoomed in: its own layer over the view (clipped); the framed photo stays
@@ -3095,7 +3156,7 @@ button:not(:disabled):hover {
   align-items: center;
   gap: 2px;
   padding: 2px 4px;
-  border: 1px solid rgba(62, 230, 255, 0.3);
+  border: 1px solid rgba(var(--c-accent), 0.3);
   border-radius: 5px;
   background: rgba(8, 8, 8, 0.82);
   font-family: "Exo 2", system-ui, sans-serif;
@@ -3109,7 +3170,7 @@ button:not(:disabled):hover {
 
 .viewer__zoomlevel {
   min-width: 40px;
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -3181,7 +3242,7 @@ button:not(:disabled):hover {
   stroke-width: 1;
 }
 .viewer__grid line.viewer__grid-mid {
-  stroke: rgba(62, 230, 255, 0.7);
+  stroke: rgba(var(--c-accent), 0.7);
 }
 
 /* The full-resolution render at Fit on a high-density screen (Viewer's fitDetail), over the 2400 px
@@ -3258,7 +3319,7 @@ button:not(:disabled):hover {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
   transition: left 0.15s ease;
 }
 
@@ -3268,7 +3329,7 @@ button:not(:disabled):hover {
 
 /* The side that is chosen reads brighter. */
 .slideswitch .slideswitch__label:first-child {
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
 }
 
 .slideswitch .slideswitch__label:last-child {
@@ -3280,7 +3341,7 @@ button:not(:disabled):hover {
 }
 
 .slideswitch--all .slideswitch__label:last-child {
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
 }
 
 /* Getting the retouched TIFF back: saving it, adding it to the library, opening it
@@ -3292,11 +3353,11 @@ button:not(:disabled):hover {
   flex-shrink: 0;
   padding: 8px 14px;
   background: #000000;
-  border-bottom: 1px solid rgb(255, 122, 26);
-  box-shadow: inset 0 1px 0 rgb(255, 122, 26);
+  border-bottom: 1px solid rgb(var(--c-hot));
+  box-shadow: inset 0 1px 0 rgb(var(--c-hot));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   letter-spacing: 0.03em;
   text-shadow: none;
 }
@@ -3311,17 +3372,17 @@ button:not(:disabled):hover {
   flex: 1;
   height: 8px;
   overflow: hidden;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 4px;
-  background: rgba(62, 230, 255, 0.08);
+  background: rgba(var(--c-accent), 0.08);
 }
 
 .handback-progress__fill {
   position: relative;
   height: 100%;
   border-radius: 3px;
-  background: linear-gradient(90deg, rgb(255, 122, 26), #3ee6ff);
-  box-shadow: 0 0 8px rgba(62, 230, 255, 0.6);
+  background: linear-gradient(90deg, rgb(var(--c-hot)), rgb(var(--c-accent)));
+  box-shadow: 0 0 8px rgba(var(--c-accent), 0.6);
   transition: width 0.4s ease;
 }
 
@@ -3365,11 +3426,11 @@ button:not(:disabled):hover {
   min-width: 200px;
   padding: 4px;
   background: #000000;
-  border: 1px solid rgb(255, 122, 26);
+  border: 1px solid rgb(var(--c-hot));
   border-radius: 6px;
-  box-shadow: 0 0 10px rgba(255, 122, 26, 0.35), 0 6px 24px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 0 10px rgba(var(--c-hot), 0.35), 0 6px 24px rgba(0, 0, 0, 0.6);
   font-family: "Exo 2", sans-serif;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 }
 .ctxmenu__item {
@@ -3381,7 +3442,7 @@ button:not(:disabled):hover {
   border: 0;
   border-radius: 4px;
   background: none;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -3389,7 +3450,7 @@ button:not(:disabled):hover {
   text-shadow: none;
 }
 .ctxmenu__item:hover {
-  background: rgba(255, 122, 26, 0.18);
+  background: rgba(var(--c-hot), 0.18);
 }
 .ctxmenu__ask {
   padding: 8px 10px 6px;
@@ -3406,10 +3467,10 @@ button:not(:disabled):hover {
 .ctxmenu__answer {
   flex: 1;
   padding: 5px 10px;
-  border: 1px solid rgba(62, 230, 255, 0.5);
+  border: 1px solid rgba(var(--c-accent), 0.5);
   border-radius: 4px;
   background: none;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   font-size: 13px;
   cursor: pointer;
@@ -3418,17 +3479,56 @@ button:not(:disabled):hover {
 }
 .ctxmenu__answer:hover,
 .ctxmenu__answer:focus {
-  border-color: rgb(255, 122, 26);
-  background: rgba(255, 122, 26, 0.18);
+  border-color: rgb(var(--c-hot));
+  background: rgba(var(--c-hot), 0.18);
   outline: none;
 }
 .ctxmenu__answer--yes {
-  border-color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+}
+.ctxmenu__item--choices {
+  cursor: default;
+}
+.ctxmenu__item--choices:hover {
+  background: none;
+}
+.ctxmenu__item--off {
+  color: rgba(var(--c-accent), 0.35);
+}
+.ctxmenu__choices {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  padding-left: 12px;
+}
+.ctxmenu__choice {
+  padding: 2px 10px;
+  border: 1px solid rgba(var(--c-accent), 0.5);
+  border-radius: 4px;
+  background: none;
+  color: rgb(var(--c-accent));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-shadow: none;
+}
+.ctxmenu__choice:hover,
+.ctxmenu__choice:focus-visible {
+  border-color: rgb(var(--c-hot));
+  background: rgba(var(--c-hot), 0.18);
+  outline: none;
+}
+.ctxmenu__choice:disabled {
+  border-color: rgba(var(--c-accent), 0.2);
+  color: rgba(var(--c-accent), 0.35);
+  background: none;
+  cursor: default;
 }
 .ctxmenu__item:disabled,
 .ctxmenu__item:disabled:hover {
   background: none;
-  color: rgba(62, 230, 255, 0.35);
+  color: rgba(var(--c-accent), 0.35);
   cursor: default;
 }
 /* Stars and pick at the top of a photo's right-click menu. */
@@ -3438,7 +3538,7 @@ button:not(:disabled):hover {
   gap: 2px;
   padding: 4px 6px 6px;
   margin-bottom: 4px;
-  border-bottom: 1px solid rgba(255, 122, 26, 0.45);
+  border-bottom: 1px solid rgba(var(--c-hot), 0.45);
 }
 .ctxmenu__star,
 .ctxmenu__pick {
@@ -3451,22 +3551,75 @@ button:not(:disabled):hover {
   border: 0;
   border-radius: 4px;
   background: none;
-  color: rgba(62, 230, 255, 0.55);
+  color: rgba(var(--c-accent), 0.55);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 .ctxmenu__star--on,
 .ctxmenu__pick--on {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 .ctxmenu__pick {
   margin-left: auto;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
 }
 .ctxmenu__star:hover,
 .ctxmenu__pick:hover {
+  background: rgba(var(--c-hot), 0.18);
+  color: rgb(var(--c-hot));
+}
+/* Colour labels, under the stars and pick: a dot per colour, then None. */
+.ctxmenu__labels {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 6px;
+  margin: -2px 0 4px;
+  border-bottom: 1px solid rgba(255, 122, 26, 0.45);
+}
+.ctxmenu__flags--joined {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.ctxmenu__label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+.ctxmenu__label::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--label-colour);
+  box-shadow: 0 0 0 2px transparent;
+}
+.ctxmenu__label--on::before {
+  box-shadow: 0 0 0 2px #101010, 0 0 0 3.5px #fff;
+}
+.ctxmenu__label--none {
+  margin-left: auto;
+  width: auto;
+  padding: 0 6px;
+  color: rgba(62, 230, 255, 0.55);
+  font: inherit;
+  font-size: 11px;
+}
+.ctxmenu__label--none::before {
+  display: none;
+}
+.ctxmenu__label:hover {
   background: rgba(255, 122, 26, 0.18);
+}
+.ctxmenu__label--none:hover {
   color: rgb(255, 122, 26);
 }
 
@@ -3474,25 +3627,44 @@ button:not(:disabled):hover {
 .topbar .topbar__export {
   gap: 6px;
   margin-left: 4px;
-  background: rgb(255, 122, 26);
-  border-color: rgb(255, 122, 26);
+  background: rgb(var(--c-hot));
+  border-color: rgb(var(--c-hot));
   color: #101010;
   font-weight: 600;
 }
 .topbar .topbar__export:hover:not(:disabled) {
-  background: rgb(255, 122, 26);
-  border-color: rgb(255, 122, 26);
+  background: rgb(var(--c-hot));
+  border-color: rgb(var(--c-hot));
   color: #ffffff;
 }
+/* Timelapse's Prepare, before Render: Export's button in the tron cyan for now (Chris, 16 Dec). */
+.topbar .topbar__prepare {
+  gap: 6px;
+  margin-left: 4px;
+  background: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
+  color: #101010;
+  font-weight: 600;
+}
+.topbar .topbar__prepare:hover:not(:disabled) {
+  background: rgb(var(--c-accent));
+  border-color: rgb(var(--c-accent));
+  color: #ffffff;
+}
+.topbar .topbar__prepare:disabled {
+  background: rgba(var(--c-accent), 0.3);
+  border-color: transparent;
+  color: rgba(16, 16, 16, 0.7);
+}
 .topbar .topbar__export:disabled {
-  background: rgba(255, 122, 26, 0.3);
+  background: rgba(var(--c-hot), 0.3);
   border-color: transparent;
   color: rgba(16, 16, 16, 0.7);
 }
 
 /* A slider raised above its neutral fills neon orange; lowered, cyan (.vslider__fill). */
 .vslider__fill--plus {
-  background: rgb(255, 122, 26);
+  background: rgb(var(--c-hot));
 }
 
 /* The engine's picture fills the photo's frame exactly. The frame takes its shape from
@@ -3570,7 +3742,7 @@ button:not(:disabled):hover {
 }
 .gradient-cursor circle {
   fill: none;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1;
   pointer-events: none;
 }
@@ -3582,7 +3754,7 @@ button:not(:disabled):hover {
 .scope-hover circle,
 .scope-hover line {
   fill: none;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.4;
   pointer-events: none;
 }
@@ -3591,7 +3763,7 @@ button:not(:disabled):hover {
   stroke-dasharray: 2 2;
 }
 .gradient-cursor--erase circle {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 
 
@@ -3619,10 +3791,10 @@ button:not(:disabled):hover {
 .handback-progress__stop {
   flex-shrink: 0;
   padding: 3px 12px;
-  border: 1px solid rgb(255, 122, 26);
+  border: 1px solid rgb(var(--c-hot));
   border-radius: 4px;
   background: none;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   cursor: pointer;
 }
@@ -3636,7 +3808,7 @@ button:not(:disabled):hover {
   border: none !important;
   border-radius: 0;
   clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 8px 100%, 0 50%);
-  background: linear-gradient(180deg, #5ff0ff, #1fb8d0);
+  background: linear-gradient(180deg, rgb(var(--c-bright)), rgb(var(--c-deep)));
   box-shadow: none !important;
   color: #050505;
   font-weight: 600;
@@ -3676,9 +3848,9 @@ button:not(:disabled):hover {
 
 /* The Paste button while settings are copied: an orange glow, so it's clear there's something to paste. */
 .topbar .paste--ready:not(:disabled) {
-  border-color: rgb(255, 122, 26) !important;
-  color: rgb(255, 150, 70);
-  box-shadow: 0 0 6px rgba(255, 122, 26, 0.75), 0 0 14px rgba(255, 122, 26, 0.35);
+  border-color: rgb(var(--c-hot)) !important;
+  color: rgb(var(--c-hot2));
+  box-shadow: 0 0 6px rgba(var(--c-hot), 0.75), 0 0 14px rgba(var(--c-hot), 0.35);
 }
 
 
@@ -3704,21 +3876,21 @@ button:not(:disabled):hover {
   display: inline-flex;
   gap: 4px;
   padding-left: 4px;
-  border-left: 1px solid rgba(62, 230, 255, 0.35);
+  border-left: 1px solid rgba(var(--c-accent), 0.35);
 }
 .gradientbar__part {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 1px 2px 1px 7px;
-  border: 1px solid rgba(62, 230, 255, 0.5);
+  border: 1px solid rgba(var(--c-accent), 0.5);
   border-radius: 10px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-size: 11px;
 }
 .gradientbar__part--subtract {
-  border-color: rgba(255, 122, 26, 0.7);
-  color: rgb(255, 150, 70);
+  border-color: rgba(var(--c-hot), 0.7);
+  color: rgb(var(--c-hot2));
 }
 .gradientbar__part button {
   padding: 1px;
@@ -3728,31 +3900,31 @@ button:not(:disabled):hover {
 }
 .gradient-part {
   fill: none;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.5;
   stroke-dasharray: 6 4;
   pointer-events: none;
 }
 .gradient-part--subtract {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 
 
 /* A combined mask's part pins and handles (cyan added, orange taken away). */
 .gradient-pin--part {
   fill: #0b0b0b;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 2;
   cursor: move;
 }
 .gradient-pin--part.gradient-pin--subtract {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 .gradient-pin--part.is-on {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
 }
 .gradient-pin--part.gradient-pin--subtract.is-on {
-  fill: rgb(255, 122, 26);
+  fill: rgb(var(--c-hot));
 }
 
 
@@ -3764,10 +3936,10 @@ button:not(:disabled):hover {
   cursor: pointer;
 }
 .gradientbar__part.is-on {
-  background: rgba(62, 230, 255, 0.18);
+  background: rgba(var(--c-accent), 0.18);
 }
 .gradientbar__part--subtract.is-on {
-  background: rgba(255, 122, 26, 0.18);
+  background: rgba(var(--c-hot), 0.18);
 }
 
 
@@ -3782,7 +3954,7 @@ button:not(:disabled):hover {
 
 /* A linear's middle handle: the lines apart or together. */
 .gradient-handle--mid {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
   cursor: ns-resize;
 }
 
@@ -3798,9 +3970,9 @@ button:not(:disabled):hover {
   overflow-y: auto;
   padding: 6px;
   background: #000;
-  border: 1px solid rgb(255, 122, 26);
+  border: 1px solid rgb(var(--c-hot));
   border-radius: 4px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-size: 12px;
   pointer-events: auto;
 }
@@ -3817,7 +3989,7 @@ button:not(:disabled):hover {
   border-radius: 3px;
 }
 .masklayers__mask.is-on {
-  border-color: rgba(62, 230, 255, 0.45);
+  border-color: rgba(var(--c-accent), 0.45);
 }
 .masklayers__row {
   display: flex;
@@ -3828,7 +4000,58 @@ button:not(:disabled):hover {
   cursor: pointer;
 }
 .masklayers__row:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
+}
+/* People one by one (8 Dec): a number over each head while a People or Parts mask is picked. */
+.gradient-person circle {
+  fill: rgba(0, 0, 0, 0.7);
+  stroke: rgb(var(--c-accent));
+  stroke-width: 1.5;
+}
+.gradient-person text {
+  fill: rgb(var(--c-accent));
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.gradient-person--on circle {
+  fill: rgb(var(--c-accent));
+}
+.gradient-person--on text {
+  fill: #000;
+}
+.gradient-person:hover circle {
+  stroke: rgb(255, 122, 26);
+}
+/* The bar's People ticks: All, then one button per person. */
+.gradientbar__people {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.gradientbar__people button {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  background: transparent;
+  border: 1px solid rgba(var(--c-accent), 0.5);
+  border-radius: 3px;
+  color: rgb(var(--c-accent));
+  font: inherit;
+  cursor: pointer;
+}
+.gradientbar__people button.is-on {
+  background: rgb(var(--c-accent));
+  color: #000;
+}
+.gradientbar__people button:hover {
+  border-color: rgb(255, 122, 26);
+}
+
+.masklayers--masks {
+  /* A little wider than the TIF Layers list that shares its look (Chris, 8 Dec): five new-layer
+     buttons a row (5 x 30 px + 4 gaps + padding) with room for the rows' names. */
+  width: 214px;
 }
 .masklayers__row--mask {
   font-weight: 600;
@@ -3841,14 +4064,14 @@ button:not(:disabled):hover {
   opacity: 0.85;
 }
 .masklayers__row--part.is-on {
-  background: rgba(62, 230, 255, 0.18);
+  background: rgba(var(--c-accent), 0.18);
   opacity: 1;
 }
 .masklayers__row--subtract {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .masklayers__row--subtract.is-on {
-  background: rgba(255, 122, 26, 0.18);
+  background: rgba(var(--c-hot), 0.18);
 }
 .masklayers__sign {
   width: 8px;
@@ -3862,15 +4085,15 @@ button:not(:disabled):hover {
   height: 18px;
   padding: 0;
   background: transparent;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: pointer;
 }
 .masklayers__row button:hover,
 .masklayers__row button.is-on {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .masklayers__row--part .masklayers__x {
   margin-left: auto;
@@ -3891,25 +4114,27 @@ button:not(:disabled):hover {
   gap: 4px;
   padding: 2px 6px;
   background: transparent;
-  border: 1px solid rgba(62, 230, 255, 0.5);
+  border: 1px solid rgba(var(--c-accent), 0.5);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   cursor: pointer;
 }
 .masklayers__kinds button:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 
 
 /* Masks: the types for a new layer, at the top of the layers. */
 .masklayers__new {
   display: flex;
+  /* Ten layer types (8 Dec): two rows of five, not a sideways scroll bar. */
+  flex-wrap: wrap;
   gap: 4px;
   padding: 0 4px 6px;
   margin-bottom: 4px;
-  border-bottom: 1px solid rgba(62, 230, 255, 0.25);
+  border-bottom: 1px solid rgba(var(--c-accent), 0.25);
 }
 .masklayers__new button {
   display: inline-flex;
@@ -3919,15 +4144,15 @@ button:not(:disabled):hover {
   height: 26px;
   padding: 0;
   background: transparent;
-  border: 1px solid rgba(62, 230, 255, 0.5);
+  border: 1px solid rgba(var(--c-accent), 0.5);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: pointer;
 }
 .masklayers__new button:hover,
 .masklayers__new button.is-on {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 
 
@@ -3936,7 +4161,7 @@ button:not(:disabled):hover {
   border-color: transparent;
 }
 .masklayers__row button.masklayers__eye.is-off {
-  color: rgba(62, 230, 255, 0.4);
+  color: rgba(var(--c-accent), 0.4);
 }
 .masklayers__name.is-off {
   opacity: 0.45;
@@ -3968,17 +4193,17 @@ button:not(:disabled):hover {
   flex: 1;
   height: 4px;
   border-radius: 2px;
-  background: #1a4552;
+  background: rgb(var(--c-dark2));
 }
 .hslider__fill {
   position: absolute;
   top: 0;
   height: 100%;
   border-radius: 2px;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
 }
 .hslider__fill--plus {
-  background: rgb(255, 122, 26);
+  background: rgb(var(--c-hot));
 }
 .hslider__thumb {
   position: absolute;
@@ -3992,7 +4217,7 @@ button:not(:disabled):hover {
   stroke-width: 2;
 }
 .hslider:hover .hslider__thumb {
-  --thumb-fill: rgb(255, 122, 26);
+  --thumb-fill: rgb(var(--c-hot));
 }
 
 
@@ -4008,17 +4233,17 @@ button:not(:disabled):hover {
   margin-top: 18px;
   padding: 2px 11px;
   font-size: 12px;
-  color: rgba(190, 246, 255, 0.55);
+  color: rgba(var(--c-ice2), 0.55);
 }
 .terminal__coffee svg {
-  color: rgb(255, 150, 70);
-  filter: drop-shadow(0 0 6px rgba(255, 122, 26, 0.8));
+  color: rgb(var(--c-hot2));
+  filter: drop-shadow(0 0 6px rgba(var(--c-hot), 0.8));
 }
 
 .terminal__coffee:hover,
 .terminal__coffee:focus-visible {
-  color: rgb(255, 150, 70);
-  text-shadow: 0 0 8px rgba(255, 122, 26, 0.9);
+  color: rgb(var(--c-hot2));
+  text-shadow: 0 0 8px rgba(var(--c-hot), 0.9);
 }
 
 
@@ -4045,9 +4270,9 @@ button:not(:disabled):hover {
 .titlebar__about {
   padding: 2px 10px;
   background: none;
-  border: 1px solid rgba(62, 230, 255, 0.35);
+  border: 1px solid rgba(var(--c-accent), 0.35);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 11px;
   letter-spacing: 0.04em;
@@ -4067,7 +4292,7 @@ button:not(:disabled):hover {
   overflow: hidden;
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 11px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   pointer-events: none;
 }
 /* Retouch's line itself (its own box): centred there, cut short with "..." when long. */
@@ -4090,6 +4315,8 @@ button:not(:disabled):hover {
      before the title is short (a long label is cut short, then the bar narrows). */
   flex: 0 1 20vw;
   min-width: 0;
+  /* Never drawn over the title: when the space is shorter than the bar, its end is cut instead. */
+  overflow: hidden;
   pointer-events: none;
 }
 
@@ -4113,7 +4340,7 @@ button:not(:disabled):hover {
 }
 
 .titlebar__scan-count {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-variant-numeric: tabular-nums;
 }
 
@@ -4130,12 +4357,12 @@ button:not(:disabled):hover {
 }
 
 .titlebar__scan-cancel:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 .titlebar__about:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 /* The Render setting (RenderMenu): its button, and the menu below it. */
 .render-menu {
@@ -4143,20 +4370,31 @@ button:not(:disabled):hover {
 }
 /* Where the last render ran. The graphics card is the fire (Chris, 27 Oct): a neon orange light in a
    cyan rim, glowing; the processor: a plain cyan light. (A status light, so orange shows without hover here.) */
+/* Light, "GPU" and its tick packed tight (Chris, 16 Dec: the tick was to make the box shorter, but the
+   buttons' own 6px gap plus margins kept it as wide as "GPU: Yes"). */
+.render-menu > .titlebar__about {
+  gap: 0;
+}
+.render-menu__mark {
+  flex: none;
+  margin-left: 3px;
+}
+
 .render-menu__light {
   display: inline-block;
+  flex: none;
   width: 6px;
   height: 6px;
-  margin-right: 6px;
+  margin-right: 5px;
   border-radius: 50%;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
   vertical-align: 1px;
   transition: background 0.2s, box-shadow 0.2s;
 }
 .render-menu__light--gpu {
   /* Orange in the middle, glowing out to a cyan rim, and a cyan glow outside it. */
-  background: radial-gradient(circle, #ffd2a0 0%, rgb(255, 122, 26) 45%, rgb(255, 122, 26) 70%, #3ee6ff 100%);
-  box-shadow: 0 0 0 1px #3ee6ff, 0 0 7px 2px rgba(62, 230, 255, 0.6);
+  background: radial-gradient(circle, #ffd2a0 0%, rgb(var(--c-hot)) 45%, rgb(var(--c-hot)) 70%, rgb(var(--c-accent)) 100%);
+  box-shadow: 0 0 0 1px rgb(var(--c-accent)), 0 0 7px 2px rgba(var(--c-accent), 0.6);
 }
 .render-menu__pop {
   position: absolute;
@@ -4166,7 +4404,7 @@ button:not(:disabled):hover {
   width: 290px;
   padding: 6px;
   background: #0b0b0b;
-  border: 1px solid rgba(62, 230, 255, 0.35);
+  border: 1px solid rgba(var(--c-accent), 0.35);
   border-radius: 4px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
   font-family: "Exo 2", system-ui, sans-serif;
@@ -4187,12 +4425,12 @@ button:not(:disabled):hover {
   cursor: pointer;
 }
 .render-menu__item:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .render-menu__item--on {
-  border-color: rgba(62, 230, 255, 0.5);
-  color: #3ee6ff;
+  border-color: rgba(var(--c-accent), 0.5);
+  color: rgb(var(--c-accent));
 }
 .render-menu__help {
   font-size: 10.5px;
@@ -4201,14 +4439,14 @@ button:not(:disabled):hover {
 .render-menu__status {
   margin-top: 6px;
   padding: 6px 8px 2px;
-  border-top: 1px solid #12303a;
+  border-top: 1px solid rgb(var(--c-dark3));
   color: #9fc6d2;
   font-size: 11px;
   line-height: 1.4;
 }
 .render-menu__note {
   margin-top: 4px;
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .titlebar__learn {
   display: flex;
@@ -4217,6 +4455,252 @@ button:not(:disabled):hover {
 }
 .titlebar__play {
   display: block;
+}
+
+/* Reporting (BugReport.tsx): the title bar button, and its form in About's dark box style. */
+.titlebar__report {
+  display: flex;
+  align-items: center;
+  padding: 2px 6px;
+}
+.titlebar__report .titlebar__bug {
+  display: block;
+}
+/* Short of room before the title (a narrow window, or a Mac's window buttons on the left), measured on
+   the links row itself (15 Dec, rule: nothing cut off or overlapping): the loading bar keeps just its
+   count and its x. */
+.titlebar__links {
+  container-type: inline-size;
+}
+@container (max-width: 470px) {
+  .titlebar__report {
+    padding: 2px 4px;
+  }
+  .titlebar__coffee {
+    padding: 2px 4px;
+  }
+  .titlebar__scan {
+    margin-left: 0;
+    gap: 5px;
+  }
+  .titlebar__scan .titlebar__scan-label,
+  .titlebar__scan .handback-progress__bar {
+    display: none;
+  }
+}
+
+/* The coffee cup (Chris, 16 Dec): a solid yellow button with a black cup, the same in every mode and theme,
+   hover included. The one title bar button that doesn't follow the mode's accent colour. */
+.titlebar__coffee {
+  display: flex;
+  align-items: center;
+  padding: 2px 6px;
+  background: #ffcc33;
+  border-color: #ffcc33;
+  color: #000;
+}
+/* Beats the app-wide orange hover (button:not(:disabled):hover, its border is !important). */
+button.titlebar__coffee:not(:disabled):hover,
+button.titlebar__coffee:focus-visible {
+  border-color: #ffcc33 !important;
+  color: #000;
+  box-shadow: 0 0 6px rgba(255, 204, 51, 0.7), 0 0 14px rgba(255, 204, 51, 0.3);
+  outline-color: #ffcc33;
+}
+.titlebar__coffee svg {
+  display: block;
+  stroke-width: 2.25;
+}
+.bug-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(560px, 92vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 20px 22px 18px;
+  border: 1px solid rgba(var(--c-accent), 0.4);
+  border-radius: 10px;
+  background: #101010;
+  box-shadow: 0 0 22px rgba(var(--c-accent), 0.16), inset 0 0 14px rgba(var(--c-accent), 0.05);
+  font-family: "Exo 2", system-ui, sans-serif;
+  font-size: 13px;
+  color: #d8d8de;
+}
+.bug-box__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-right: 24px;
+  font-size: 17px;
+  font-weight: 600;
+  color: rgb(var(--c-accent));
+}
+.bug-box__intro,
+.bug-box__sent p,
+.bug-box__note,
+.bug-box__error {
+  margin: 0;
+  line-height: 1.45;
+}
+.bug-box__intro,
+.bug-box__note {
+  font-size: 12px;
+  color: #9a9aa4;
+}
+.bug-box__sent {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bug-box__error {
+  font-size: 12px;
+  color: #ff8080;
+}
+.bug-box__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bug-box__field > span,
+.bug-box__details-head {
+  font-size: 12px;
+  color: rgb(var(--c-accent));
+}
+.bug-box__field input,
+.bug-box__field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  background: #18181c;
+  border: 1px solid rgba(var(--c-accent), 0.25);
+  border-radius: 4px;
+  color: #e8e8ee;
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.bug-box__field input:focus,
+.bug-box__field textarea:focus {
+  outline: none;
+  border-color: rgba(var(--c-accent), 0.7);
+}
+.bug-box__field ::placeholder {
+  color: #5c5c66;
+}
+.bug-box__details {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid rgba(var(--c-accent), 0.15);
+  border-radius: 4px;
+}
+.bug-box__check {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bug-box__check input {
+  flex: none;
+  accent-color: rgb(var(--c-accent));
+}
+.bug-box__check-label {
+  flex: none;
+  color: #b8b8c2;
+}
+.bug-box__check-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #e8e8ee;
+}
+.bug-box__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.bug-box__buttons button {
+  padding: 5px 14px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bug-box__secondary {
+  background: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #c8c8d0;
+}
+.bug-box__secondary:hover {
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
+}
+.bug-box__send {
+  background: rgba(var(--c-accent), 0.12);
+  border: 1px solid rgb(var(--c-accent));
+  color: rgb(var(--c-accent));
+}
+.bug-box__send:hover:not(:disabled) {
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
+}
+.bug-box__send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.bug-box__link {
+  padding: 0;
+  background: none;
+  border: none;
+  color: rgb(var(--c-accent));
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.bug-box__link:hover {
+  color: rgb(var(--c-hot));
+}
+.bug-box__link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* The app log's lines, as they'd be added to the report. */
+.bug-box__log {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px 8px;
+  background: #18181c;
+  border: 1px solid rgba(var(--c-accent), 0.15);
+  border-radius: 4px;
+  font-family: ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #b8b8c2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* "RapidOne closed unexpectedly last time": the short ask before the form. */
+.bug-box--ask {
+  width: min(440px, 92vw);
+}
+.bug-box__log-tools {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  font-size: 12px;
+}
+.bug-box__copied {
+  color: #9a9aa4;
 }
 
 /* About: as RapidRetouch's (Chris's photo left, the text right), neon style. */
@@ -4237,10 +4721,10 @@ button:not(:disabled):hover {
   width: min(1040px, 92vw);
   height: min(720px, 88vh);
   overflow: hidden;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 10px;
   background: #101010;
-  box-shadow: 0 0 22px rgba(62, 230, 255, 0.16), inset 0 0 14px rgba(62, 230, 255, 0.05);
+  box-shadow: 0 0 22px rgba(var(--c-accent), 0.16), inset 0 0 14px rgba(var(--c-accent), 0.05);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 13px;
   color: #d8d8de;
@@ -4300,8 +4784,8 @@ button:not(:disabled):hover {
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: #3ee6ff;
-  text-shadow: 0 0 8px rgba(62, 230, 255, 0.4);
+  color: rgb(var(--c-accent));
+  text-shadow: 0 0 8px rgba(var(--c-accent), 0.4);
 }
 .about-box__version {
   font-size: 12px;
@@ -4314,14 +4798,14 @@ button:not(:disabled):hover {
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .about-box h4 {
   margin: 8px 0 3px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   opacity: 0.8;
 }
 .about-box p {
@@ -4329,11 +4813,11 @@ button:not(:disabled):hover {
   line-height: 1.38;
 }
 .about-box a {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   text-decoration: none;
 }
 .about-box a:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .about-box__links {
   display: flex;
@@ -4347,7 +4831,7 @@ button:not(:disabled):hover {
 }
 .about-box__part {
   padding-top: 2px;
-  border-top: 1px solid rgba(62, 230, 255, 0.15);
+  border-top: 1px solid rgba(var(--c-accent), 0.15);
   margin-top: 10px;
 }
 .about-box__group ul {
@@ -4361,7 +4845,7 @@ button:not(:disabled):hover {
 .about-box__licence {
   margin-left: 4px;
   font-size: 11px;
-  color: rgb(255, 150, 70);
+  color: rgb(var(--c-hot2));
 }
 .about-box__small {
   color: #9a9a9a;
@@ -4370,9 +4854,9 @@ button:not(:disabled):hover {
 .about-box__coffee {
   margin-top: 14px;
   padding: 10px 12px;
-  border: 1px solid rgba(62, 230, 255, 0.25);
+  border: 1px solid rgba(var(--c-accent), 0.25);
   border-radius: 8px;
-  background: rgba(62, 230, 255, 0.05);
+  background: rgba(var(--c-accent), 0.05);
 }
 .about-box__coffee button {
   display: inline-flex;
@@ -4380,14 +4864,14 @@ button:not(:disabled):hover {
   gap: 6px;
   padding: 4px 12px;
   background: none;
-  border: 1px solid rgb(255, 122, 26);
+  border: 1px solid rgb(var(--c-hot));
   border-radius: 4px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   cursor: pointer;
 }
 .about-box__coffee button:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 /* Lens corrections: one small panel under the Lens button. Black, neon-orange stroke, cyan text. */
@@ -4402,12 +4886,12 @@ button:not(:disabled):hover {
   width: 340px;
   padding: 10px 12px;
   background: #000;
-  border: 1px solid rgb(255, 122, 26);
+  border: 1px solid rgb(var(--c-hot));
   border-radius: 6px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.6);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 .lensmenu__on {
   display: flex;
@@ -4419,13 +4903,13 @@ button:not(:disabled):hover {
   display: none;
 }
 .toggle--on {
-  border-color: #3ee6ff;
-  background: rgba(62, 230, 255, 0.25);
-  box-shadow: 0 0 6px rgba(62, 230, 255, 0.45);
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.25);
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.45);
 }
 .toggle--on .toggle__knob {
   left: 16px;
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
 }
 .lensmenu__lens {
   display: flex;
@@ -4438,9 +4922,9 @@ button:not(:disabled):hover {
 .lensmenu__scope button {
   padding: 2px 7px;
   background: none;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -4450,7 +4934,7 @@ button:not(:disabled):hover {
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  border: 1px solid rgba(62, 230, 255, 0.45);
+  border: 1px solid rgba(var(--c-accent), 0.45);
   border-radius: 4px;
 }
 .lensmenu__search input {
@@ -4475,20 +4959,20 @@ button:not(:disabled):hover {
 }
 .lensmenu__hits button:hover,
 .lensmenu__hits button.is-current {
-  background: rgba(62, 230, 255, 0.14);
-  color: rgb(255, 150, 70);
+  background: rgba(var(--c-accent), 0.14);
+  color: rgb(var(--c-hot2));
 }
 .lensmenu__scope {
   display: flex;
   align-items: center;
   gap: 4px;
   padding-top: 8px;
-  border-top: 1px solid rgba(62, 230, 255, 0.2);
+  border-top: 1px solid rgba(var(--c-accent), 0.2);
   color: #8a8b96;
 }
 .lensmenu__scope button.is-on {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .lensmenu__scope button:disabled {
   opacity: 0.35;
@@ -4496,7 +4980,7 @@ button:not(:disabled):hover {
 }
 .lensmenu__lens button:hover,
 .lensmenu__scope button:not(:disabled):hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .lensmenu__db {
   display: flex;
@@ -4510,14 +4994,14 @@ button:not(:disabled):hover {
 .lensmenu__db button {
   padding: 1px 6px;
   background: none;
-  border: 1px solid rgba(62, 230, 255, 0.35);
+  border: 1px solid rgba(var(--c-accent), 0.35);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   cursor: pointer;
 }
 .lensmenu__db button:hover:not(:disabled) {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .lensmenu__photo {
   display: flex;
@@ -4525,7 +5009,7 @@ button:not(:disabled):hover {
   justify-content: space-between;
   gap: 10px;
   padding: 6px 0;
-  border-top: 1px solid rgba(62, 230, 255, 0.2);
+  border-top: 1px solid rgba(var(--c-accent), 0.2);
 }
 .lensmenu__lens {
   flex-direction: column;
@@ -4546,9 +5030,9 @@ button:not(:disabled):hover {
 .lensmenu__load {
   padding: 2px 7px;
   background: none;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 3px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -4558,12 +5042,12 @@ button:not(:disabled):hover {
 }
 .lensmenu__search button:hover,
 .lensmenu__load:hover {
-  color: rgb(255, 122, 26);
-  border-color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
+  border-color: rgb(var(--c-hot));
 }
 
 .lensmenu__missing {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .lensmenu__on.is-disabled {
   opacity: 0.4;
@@ -4592,7 +5076,7 @@ button:not(:disabled):hover {
   justify-content: space-between;
   /* Dimmed by colour, not opacity, so the Show mask switch beside it stays bright. */
   opacity: 1;
-  color: rgba(62, 230, 255, 0.7);
+  color: rgba(var(--c-accent), 0.7);
 }
 .masklayers__show {
   display: inline-flex;
@@ -4601,13 +5085,13 @@ button:not(:disabled):hover {
   text-transform: none;
   letter-spacing: 0;
   font-size: 11px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   opacity: 1;
   cursor: pointer;
 }
 .masklayers__show input {
   margin: 0;
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 /* In a tool bar (the Bokeh brush's): not the bar's wide text box (.removebar input, 360 px), which
    left a big gap round the tick box (29 Nov). */
@@ -4622,7 +5106,7 @@ button:not(:disabled):hover {
 }
 /* The legacy vignette's switch: an orange ring while the photo has a legacy vignette set. */
 .mini-btn.mini-btn--used:not(.mini-btn--on) {
-  box-shadow: 0 0 0 1px rgb(255, 122, 26);
+  box-shadow: 0 0 0 1px rgb(var(--c-hot));
 }
 
 /* The loupe's zoom in the top bar: Fit, and the percentage as a dropdown. */
@@ -4636,7 +5120,7 @@ button:not(:disabled):hover {
 }
 .topbar__zoomsel {
   padding: 3px 4px;
-  border: 1px solid #1a4552;
+  border: 1px solid rgb(var(--c-dark2));
   border-radius: 4px;
   background: #0b0b0b;
   color: #e8e8ec;
@@ -4669,7 +5153,7 @@ button:not(:disabled):hover {
   touch-action: none;
 }
 .bokehbrush-keep {
-  fill: rgba(62, 230, 255, 0.32);
+  fill: rgba(var(--c-accent), 0.32);
 }
 .bokehbrush-blur {
   fill: rgba(176, 108, 255, 0.34);
@@ -4685,7 +5169,7 @@ button:not(:disabled):hover {
   filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
 }
 .bokehbrush-cursor--keep {
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
 }
 .bokehbrush-cursor--blur {
   stroke: rgb(176, 108, 255);
@@ -4712,29 +5196,29 @@ button:not(:disabled):hover {
   pointer-events: none;
 }
 .patch-area {
-  fill: rgba(62, 230, 255, 0.06);
-  stroke: rgba(62, 230, 255, 0.6);
+  fill: rgba(var(--c-accent), 0.06);
+  stroke: rgba(var(--c-accent), 0.6);
   stroke-width: 1.2;
   stroke-dasharray: 5 4;
 }
 .patch-area--on {
-  fill: rgba(62, 230, 255, 0.12);
-  stroke: #3ee6ff;
+  fill: rgba(var(--c-accent), 0.12);
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.6;
 }
 .patch-source {
-  fill: rgba(255, 122, 26, 0.1);
-  stroke: rgb(255, 122, 26);
+  fill: rgba(var(--c-hot), 0.1);
+  stroke: rgb(var(--c-hot));
   stroke-width: 1.6;
   stroke-dasharray: 5 4;
 }
 .patch-pin {
   fill: #0b0b0b;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.5;
 }
 .patch-pin--on {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
 }
 
 /* Patch's Feather (Clone): a short slider and its value in the toolbar. */
@@ -4752,11 +5236,11 @@ button:not(:disabled):hover {
   padding: 0;
   border: none;
   background: none;
-  accent-color: #3ee6ff;
+  accent-color: rgb(var(--c-accent));
 }
 .patchbar__value {
   min-width: 28px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-variant-numeric: tabular-nums;
 }
 
@@ -4766,7 +5250,7 @@ button:not(:disabled):hover {
   touch-action: none;
 }
 .cropbar__grip:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .masklayers__name {
   display: inline-flex;
@@ -4782,7 +5266,7 @@ button:not(:disabled):hover {
   z-index: 20;
   display: inline-flex;
   align-items: center;
-  border: 1px solid rgba(62, 230, 255, 0.55);
+  border: 1px solid rgba(var(--c-accent), 0.55);
   border-radius: 4px;
   background: rgba(6, 12, 20, 0.85);
   font-family: "Exo 2", system-ui, sans-serif;
@@ -4792,7 +5276,7 @@ button:not(:disabled):hover {
 .update-chip button {
   border: none;
   background: none;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: pointer;
 }
 
@@ -4806,7 +5290,7 @@ button:not(:disabled):hover {
 }
 
 .update-chip button:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 /* Style button while Train Style / Increase training / Apply Style runs: it fills left to right
@@ -4826,7 +5310,7 @@ button:not(:disabled):hover {
   bottom: 0;
   left: 0;
   width: 0;
-  background: linear-gradient(90deg, rgb(255, 122, 26), #3ee6ff);
+  background: linear-gradient(90deg, rgb(var(--c-hot)), rgb(var(--c-accent)));
   opacity: 0.6;
   transition: width 0.4s ease;
   pointer-events: none;
@@ -4857,7 +5341,7 @@ button:not(:disabled):hover {
 }
 
 .topbar__menu > button.subject-all__cancel:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 /* "Finding subject" over the top of the viewer while the photo's subject is found for a subject
@@ -4872,10 +5356,10 @@ button:not(:disabled):hover {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 6px;
   background: rgba(8, 8, 8, 0.85);
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 12px;
   pointer-events: none;
 }
@@ -4999,14 +5483,14 @@ button:not(:disabled):hover {
   max-width: 220px;
   margin: 2px 0 3px;
   overflow: hidden;
-  color: #9fc9d3;
+  color: rgb(var(--c-muted2));
   font-size: 10.5px;
   line-height: 13px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .creative-status__busy {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 .creative-problem {
   display: block;
@@ -5018,7 +5502,7 @@ button:not(:disabled):hover {
   max-width: 220px;
   margin: 1px 0 3px;
   overflow: hidden;
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 10.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -5034,19 +5518,19 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.28);
   border-radius: 4px;
   background: #0b0b0b;
-  color: #9fc9d3;
+  color: rgb(var(--c-muted2));
   font-family: inherit;
   font-size: 10px;
   cursor: pointer;
 }
 .creative-buttons button:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .creative-buttons button.is-on {
-  border-color: #3ee6ff;
-  background: rgba(62, 230, 255, 0.14);
-  color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.14);
+  color: rgb(var(--c-accent));
 }
 .light-icon {
   display: block;
@@ -5094,10 +5578,10 @@ button:not(:disabled):hover {
   cursor: grab;
 }
 .relight-gizmo__ring--yaw path:not(.relight-gizmo__ring-hit) {
-  stroke: rgba(62, 230, 255, 0.62);
+  stroke: rgba(var(--c-accent), 0.62);
 }
 .relight-gizmo__ring--pitch path:not(.relight-gizmo__ring-hit) {
-  stroke: rgba(255, 122, 26, 0.62);
+  stroke: rgba(var(--c-hot), 0.62);
 }
 .relight-gizmo__ring:hover path:not(.relight-gizmo__ring-hit) {
   stroke-opacity: 1;
@@ -5115,7 +5599,7 @@ button:not(:disabled):hover {
   pointer-events: all;
 }
 .relight-gizmo__handle--yaw circle:not(.relight-gizmo__handle-hit) {
-  fill: #3ee6ff;
+  fill: rgb(var(--c-accent));
 }
 .relight-gizmo__handle--pitch circle:not(.relight-gizmo__handle-hit) {
   fill: #ff7a1a;
@@ -5130,7 +5614,7 @@ button:not(:disabled):hover {
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(4, 10, 13, 0.6);
-  color: #9fc9d3;
+  color: rgb(var(--c-muted2));
   font-size: 9.5px;
   line-height: 14px;
   pointer-events: none;
@@ -5161,7 +5645,7 @@ button:not(:disabled):hover {
   padding: 4px 6px;
   border-bottom: 1px solid rgba(var(--neon), 0.25);
   background: linear-gradient(180deg, rgba(var(--neon), 0.12), rgba(var(--neon), 0.02));
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: move;
   touch-action: none;
 }
@@ -5231,15 +5715,15 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.3);
   border-radius: 3px;
   background: #0b0b0b;
-  color: #9fc9d3;
+  color: rgb(var(--c-muted2));
   font-family: inherit;
   font-size: 9px;
   line-height: 12px;
   cursor: pointer;
 }
 .relight-pad__mode.is-tilt {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .relight-pad__mode.is-depth {
   border-color: #5d8aff;
@@ -5260,14 +5744,14 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.25);
   border-radius: 3px;
   background: #0b0b0b;
-  color: #bdf3ff;
+  color: rgb(var(--c-ice));
   font-size: 10px;
   line-height: 1;
   cursor: pointer;
 }
 .relight-pad__grid button:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .relight-pad__grid button:disabled {
   opacity: 0.3;
@@ -5275,15 +5759,15 @@ button:not(:disabled):hover {
 }
 .relight-pad__grid button:disabled:hover {
   border-color: rgba(var(--neon), 0.25);
-  color: #bdf3ff;
+  color: rgb(var(--c-ice));
 }
 .relight-pad__dot {
   place-self: center;
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #3ee6ff;
-  box-shadow: 0 0 5px #3ee6ff;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 5px rgb(var(--c-accent));
 }
 .relight-scope__aim {
   position: absolute;
@@ -5319,7 +5803,7 @@ button:not(:disabled):hover {
   filter: brightness(1.25);
 }
 .relight-rig.is-selected {
-  filter: drop-shadow(0 0 1.5px rgba(62, 230, 255, 0.9));
+  filter: drop-shadow(0 0 1.5px rgba(var(--c-accent), 0.9));
 }
 .relight-gizmo__beam {
   fill-opacity: 0.09;
@@ -5348,7 +5832,7 @@ button:not(:disabled):hover {
 }
 .relight-gizmo__aim-arrows {
   fill: none;
-  stroke: #3ee6ff;
+  stroke: rgb(var(--c-accent));
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -5356,7 +5840,7 @@ button:not(:disabled):hover {
 }
 .relight-gizmo__aim:hover .relight-gizmo__aim-ring,
 .relight-gizmo__aim:hover .relight-gizmo__aim-arrows {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 .relight-gizmo__aim-dot {
   fill: var(--light, #fff);
@@ -5390,7 +5874,7 @@ button:not(:disabled):hover {
 }
 .relight-gizmo__knob:hover rect,
 .relight-gizmo__knob:hover path {
-  stroke: rgb(255, 122, 26);
+  stroke: rgb(var(--c-hot));
 }
 /* Each light's number beside its rig. */
 .relight-scope__tag {
@@ -5399,13 +5883,13 @@ button:not(:disabled):hover {
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.65);
-  color: #bdf3ff;
+  color: rgb(var(--c-ice));
   font-size: 10px;
   line-height: 13px;
   pointer-events: none;
 }
 .relight-scope__tag.is-selected {
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
   color: #041014;
 }
 .relight-scope__hint {
@@ -5428,7 +5912,7 @@ button:not(:disabled):hover {
   display: grid;
   place-items: center;
   padding: 8px;
-  color: #8fb9c4;
+  color: rgb(var(--c-muted3));
   font-size: 10.5px;
   text-align: center;
 }
@@ -5487,7 +5971,7 @@ button:not(:disabled):hover {
 }
 .lighthandle--on .lighthandle__ring {
   border-width: 3px;
-  box-shadow: 0 0 10px rgba(62, 230, 255, 0.55), 0 0 6px rgba(0, 0, 0, 0.8);
+  box-shadow: 0 0 10px rgba(var(--c-accent), 0.55), 0 0 6px rgba(0, 0, 0, 0.8);
   opacity: 1;
 }
 .lighthandle--on {
@@ -5580,7 +6064,7 @@ button:not(:disabled):hover {
   overflow: hidden;
 }
 .creative-light.is-on {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
 }
 .creative-light.is-off {
   opacity: 0.55;
@@ -5588,7 +6072,7 @@ button:not(:disabled):hover {
 .creative-light button {
   border: 0;
   background: transparent;
-  color: #9fc9d3;
+  color: rgb(var(--c-muted2));
   font-family: inherit;
   font-size: 10px;
   padding: 2px 4px;
@@ -5600,14 +6084,14 @@ button:not(:disabled):hover {
 .creative-light__pick:hover,
 .creative-light__on:hover,
 .creative-light__x:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 .creative-light__on {
   border-left: 1px solid rgba(var(--neon), 0.2) !important;
   font-size: 9px;
 }
 .creative-light.is-on .creative-light__on {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 .creative-light__x {
   border-left: 1px solid rgba(var(--neon), 0.2) !important;
@@ -5615,7 +6099,7 @@ button:not(:disabled):hover {
 }
 .creative-focus {
   overflow: hidden;
-  color: #8fb9c4;
+  color: rgb(var(--c-muted3));
   font-size: 10px;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -5667,15 +6151,15 @@ button:not(:disabled):hover {
 .creative-side > button:hover:not(:disabled),
 .relight-side__row > button:hover:not(:disabled),
 .relight-side__types > button:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .creative-side > button.is-on,
 .relight-side__row > button.is-on,
 .relight-side__types > button.is-on {
-  border-color: #3ee6ff;
-  background: rgba(62, 230, 255, 0.14);
-  color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.14);
+  color: rgb(var(--c-accent));
 }
 .creative-side button:disabled {
   opacity: 0.35;
@@ -5691,7 +6175,7 @@ button:not(:disabled):hover {
 }
 .creative-side__note {
   overflow: hidden;
-  color: #8fb9c4;
+  color: rgb(var(--c-muted3));
   font-size: 9.5px;
   line-height: 12px;
   overflow-wrap: anywhere;
@@ -5778,7 +6262,7 @@ button:not(:disabled):hover {
 }
 .relight-side__count {
   flex: 1.2;
-  color: #bdf3ff;
+  color: rgb(var(--c-ice));
   font-size: 10px;
   text-align: center;
 }
@@ -5791,13 +6275,13 @@ button:not(:disabled):hover {
 }
 /* Add a light: the strongest button in the column. */
 .relight-side__row > button.relight-side__add {
-  border-color: #3ee6ff;
-  color: #3ee6ff;
-  background: rgba(62, 230, 255, 0.12);
+  border-color: rgb(var(--c-accent));
+  color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.12);
 }
 .relight-side__row > button.relight-side__add:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 /* The docked scope fills what's left of the panel's height. */
 .creative-scope {
@@ -5809,7 +6293,7 @@ button:not(:disabled):hover {
 }
 .creative-scope__note {
   padding: 8px;
-  color: #8fb9c4;
+  color: rgb(var(--c-muted3));
   font-size: 10.5px;
 }
 .creative-scope__pop {
@@ -5824,14 +6308,14 @@ button:not(:disabled):hover {
   border: 1px solid rgba(var(--neon), 0.3);
   border-radius: 4px;
   background: rgba(8, 12, 15, 0.85);
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-family: inherit;
   font-size: 9.5px;
   cursor: pointer;
 }
 .creative-scope__pop:hover {
-  border-color: rgb(255, 122, 26);
-  color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot));
 }
 .creative-scope__open {
   align-self: flex-start;
@@ -5912,29 +6396,29 @@ button:not(:disabled):hover {
 button.btn-undock,
 .creative-side > button.btn-undock,
 .depthscope__tools button.btn-undock {
-  border-color: #3ee6ff;
-  background: linear-gradient(180deg, #5ff0ff, #1fb8d0);
+  border-color: rgb(var(--c-accent));
+  background: linear-gradient(180deg, rgb(var(--c-bright)), rgb(var(--c-deep)));
   color: #041014;
   font-weight: 600;
 }
 button.btn-undock:hover,
 .creative-side > button.btn-undock:hover:not(:disabled),
 .depthscope__tools button.btn-undock:hover {
-  border-color: #3ee6ff;
+  border-color: rgb(var(--c-accent));
   color: #ffffff;
 }
 button.btn-redock,
 .creative-side > button.btn-redock,
 .depthscope__tools button.btn-redock {
-  border-color: rgb(255, 122, 26);
-  background: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
+  background: rgb(var(--c-hot));
   color: #101010;
   font-weight: 600;
 }
 button.btn-redock:hover,
 .creative-side > button.btn-redock:hover:not(:disabled),
 .depthscope__tools button.btn-redock:hover {
-  border-color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
   color: #ffffff;
 }
 
@@ -5948,6 +6432,31 @@ button.btn-redock:hover,
 .panel-switch-col .panel-switch {
   flex: 1 1 auto;
 }
+/* Three ways (Stretch's Colour: Dual-band, Broadband, Off; Chris, 9 Dec). */
+.panel-switch.panel-switch--three {
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+.panel-switch.panel-switch--three .modeswitch__slider {
+  height: calc((100% - 6px) / 3);
+}
+/* Colour: Off alone (an SO stack on its own, Chris 15 Dec: no type is what it is). */
+.panel-switch.panel-switch--one {
+  grid-template-rows: minmax(0, 1fr);
+}
+.panel-switch.panel-switch--one .modeswitch__slider {
+  height: calc(100% - 6px);
+}
+/* Colour: Off with three types (a plain colour file). */
+.panel-switch.panel-switch--four {
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+.panel-switch.panel-switch--four .modeswitch__slider {
+  height: calc((100% - 6px) / 4);
+}
+/* Colour off: its sliders do nothing until it's back on. */
+.stretch-body--colour-off .vslider {
+  opacity: 0.4;
+}
 .tablet-link {
   position: relative;
   display: inline-flex;
@@ -5957,15 +6466,15 @@ button.btn-redock:hover,
   width: 32px;
   height: 32px;
   padding: 0;
-  background: linear-gradient(180deg, #1a4552, #0e2a33);
-  border: 1px solid rgba(62, 230, 255, 0.45);
+  background: linear-gradient(180deg, rgb(var(--c-dark2)), #0e2a33);
+  border: 1px solid rgba(var(--c-accent), 0.45);
   border-radius: 5px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   cursor: pointer;
 }
 .tablet-link:hover {
-  color: rgb(255, 122, 26);
-  border-color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
+  border-color: rgb(var(--c-hot));
 }
 .tablet-link__dot {
   position: absolute;
@@ -5977,8 +6486,8 @@ button.btn-redock:hover,
   background: #8a8a8a;
 }
 .tablet-link--connected .tablet-link__dot {
-  background: #3ee6ff;
-  box-shadow: 0 0 6px #3ee6ff;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 6px rgb(var(--c-accent));
 }
 .tablet-box {
   position: relative;
@@ -5990,10 +6499,10 @@ button.btn-redock:hover,
   max-height: 90vh;
   overflow: auto;
   padding: 22px 26px;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 10px;
   background: #101010;
-  box-shadow: 0 0 22px rgba(62, 230, 255, 0.16), inset 0 0 14px rgba(62, 230, 255, 0.05);
+  box-shadow: 0 0 22px rgba(var(--c-accent), 0.16), inset 0 0 14px rgba(var(--c-accent), 0.05);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 13px;
   color: #d8d8de;
@@ -6009,7 +6518,7 @@ button.btn-redock:hover,
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 .tablet-box__qr {
   width: 240px;
@@ -6049,7 +6558,7 @@ button.btn-redock:hover,
   color: #8a8a8a;
 }
 .tablet-box__error {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 /* Linux with a firewall on: the one command that lets the home network in (click copies it). */
 .tablet-box__firewall {
@@ -6061,30 +6570,30 @@ button.btn-redock:hover,
 .tablet-box__command {
   display: block;
   padding: 6px 8px;
-  border: 1px solid rgba(62, 230, 255, 0.35);
+  border: 1px solid rgba(var(--c-accent), 0.35);
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.35);
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-size: 11.5px;
   user-select: all;
   overflow-wrap: anywhere;
   cursor: copy;
 }
 .tablet-box__command:hover {
-  border-color: rgb(255, 122, 26);
+  border-color: rgb(var(--c-hot));
 }
 .tablet-box__stop {
   padding: 7px 18px;
   background: none;
-  border: 1px solid rgba(62, 230, 255, 0.45);
+  border: 1px solid rgba(var(--c-accent), 0.45);
   border-radius: 5px;
   color: #d8d8de;
   font: inherit;
   cursor: pointer;
 }
 .tablet-box__stop:hover {
-  color: rgb(255, 122, 26);
-  border-color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
+  border-color: rgb(var(--c-hot));
 }
 
 /* While another device is connected: this window waits under a cover (TabletLink.tsx). */
@@ -6103,17 +6612,17 @@ button.btn-redock:hover,
   align-items: center;
   gap: 16px;
   padding: 8px 14px;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 8px;
   background: rgba(16, 16, 16, 0.94);
-  box-shadow: 0 0 22px rgba(62, 230, 255, 0.16);
+  box-shadow: 0 0 22px rgba(var(--c-accent), 0.16);
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 13px;
   color: #d8d8de;
 }
 .stream-cover__title {
   font-weight: 600;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 /* ---- RapidOne Streaming: the interface in the other device's browser (html.streaming, remote/shim.js) ---- */
@@ -6140,23 +6649,14 @@ button.btn-redock:hover,
   display: none !important;
 }
 /* Cull's big photo takes the phone page's gestures (remote/shim.js): the browser doesn't scroll or
-   zoom the page for them. The zoomed copy sits over the module's own photo. */
+   zoom the page for them. Touch and hold, then drag: Cull's own magnifier. */
 .streaming .rapidculling .loupe__main {
   position: relative;
   touch-action: none;
-}
-.streaming .rapidculling .stream-cull-zoom {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  overflow: hidden;
-  background: #101010;
-}
-.streaming .rapidculling .stream-cull-zoom img {
-  position: absolute;
-  object-fit: contain;
-  transform-origin: 0 0;
-  cursor: default;
+  /* Touch and hold opens the magnifier: not the browser's own picture menu or a text selection. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 /* A tablet's browser: 100vh is its height with its own address and tool bars hidden, so with them
    showing the bottom of the app (the sliders) went off the screen (iPad Safari, 27 Nov). dvh is
@@ -6214,11 +6714,2162 @@ button.btn-redock:hover,
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border: 1px solid rgba(62, 230, 255, 0.4);
+  border: 1px solid rgba(var(--c-accent), 0.4);
   border-radius: 6px;
   background: rgba(8, 8, 8, 0.85);
-  color: #a6dde9;
+  color: rgb(var(--c-muted));
   font-size: 12px;
   pointer-events: none;
   white-space: nowrap;
+}
+
+/* A luminosity mask's band bar: the depth bar, dark to bright. */
+.depthbar--luminosity {
+  background: linear-gradient(90deg, #000, #fff);
+}
+
+/* A colour mask's picked colours, in the mask bar. */
+.gradientbar__swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gradientbar__swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------------------------
+   Home screen mode row and Astro mode (astro plan, phase 1).
+   --------------------------------------------------------------------------- */
+
+/* The mode row: photography / astrophotography / timelapse, typed like the
+   other lines; the chosen one in the terminal's box style. */
+.terminal__modes {
+  display: flex;
+  align-items: center;
+  gap: 1.2em;
+  /* A blank terminal line between the mode row and the choices below (Chris, 26 Nov). */
+  margin: 2px 0 calc(6px + 1.3em);
+}
+
+.terminal__mode {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: pre;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: rgba(var(--c-ice2), 0.45);
+  text-shadow: none;
+  transition: color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.terminal__mode svg {
+  flex-shrink: 0;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+
+.terminal__mode--on {
+  color: rgb(var(--neon));
+  border-color: rgba(var(--neon), 0.75);
+  text-shadow: 0 0 6px rgba(var(--neon), 0.6);
+  box-shadow: 0 0 6px rgba(var(--neon), 0.4), inset 0 0 8px rgba(var(--neon), 0.12);
+}
+
+.terminal__mode--on svg {
+  opacity: 1;
+  filter: drop-shadow(0 0 3px rgba(var(--neon), 0.9));
+}
+
+.terminal__mode:hover:not(.terminal__mode--on) {
+  color: rgb(var(--c-hot2));
+  text-shadow: 0 0 8px rgba(var(--neon-orange), 0.9);
+}
+
+.terminal__mode:hover:not(.terminal__mode--on) svg {
+  opacity: 1;
+}
+
+/* Not ready yet (Timelapse): dimmer still, even when chosen. */
+.terminal__mode--later {
+  font-style: italic;
+}
+
+.terminal__mode--later.terminal__mode--on {
+  color: rgba(var(--c-ice2), 0.6);
+  border-style: dashed;
+}
+
+.terminal__line--ask {
+  color: rgb(var(--neon));
+  margin-top: 2px;
+}
+
+.terminal__line--later {
+  color: rgba(var(--c-ice2), 0.38);
+  font-style: italic;
+}
+
+.terminal__alt--off,
+.terminal__alt--off:hover {
+  cursor: default;
+  color: rgba(var(--c-ice2), 0.42);
+  text-shadow: none;
+}
+
+/* Stack / Stretch tabs: the home screen's corridor, filling the tab. */
+.astro-tab__screen {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Astro mode: the Hubble (SHO) palette in place of cyan and orange, on <html> so it reaches the
+   whole app, Edit and menus included (Chris, 26 Nov): gold accent, oxygen teal on hover. Deep space
+   navy backgrounds only on the home screen and the Stack / Stretch tabs. */
+.astro {
+  /* Hubble (SHO): sulphur gold for the accent and its tints, oxygen teal on hover. */
+  --c-accent: 255, 181, 71;
+  --c-bright: 255, 208, 138;
+  --c-deep: 224, 154, 44;
+  --c-pale: 255, 243, 224;
+  --c-ice: 255, 226, 178;
+  --c-ice2: 255, 232, 196;
+  --c-muted: 233, 211, 166;
+  --c-muted2: 214, 196, 160;
+  --c-muted3: 196, 178, 140;
+  --c-dark: 58, 44, 20;
+  --c-dark2: 74, 58, 28;
+  --c-dark3: 50, 38, 16;
+  --c-hot: 47, 184, 211;
+  --c-hot2: 123, 215, 234;
+  --neon: var(--c-accent);
+  --neon-orange: var(--c-hot);
+  --astro-navy: 6, 11, 26;
+}
+
+.astro .terminal {
+  --neon: 255, 181, 71;
+  color: rgb(255, 232, 196);
+  background: rgba(8, 8, 8, 0.75);
+  box-shadow: 0 0 14px rgba(var(--neon), 0.15), inset 0 0 18px rgba(120, 90, 200, 0.08);
+}
+
+.astro .terminal__prompt:hover,
+.astro .terminal__prompt:focus-visible {
+  --neon: 47, 184, 211;
+  border-color: rgb(210, 255, 250);
+}
+
+.astro .terminal__cursor {
+  background: rgb(47, 184, 211);
+  box-shadow: 0 0 8px rgba(47, 184, 211, 0.8);
+}
+
+.astro .terminal__alt,
+.astro .terminal__mode:not(.terminal__mode--on),
+.astro .terminal__line--later,
+.astro .terminal__alt--off {
+  color: rgba(255, 232, 196, 0.5);
+}
+
+.astro .terminal__alt:not(.terminal__alt--off):hover,
+.astro .terminal__alt:not(.terminal__alt--off):focus-visible,
+.astro .terminal__mode:hover:not(.terminal__mode--on) {
+  color: rgb(123, 215, 234);
+  text-shadow: 0 0 8px rgba(47, 184, 211, 0.9);
+}
+
+/* The tunnel keeps its neutral D65 lines and halo in Astro mode too (Chris, 26 Nov). */
+
+/* The screens (Stack, Stretch, the home tunnel) in photography's neutral viewer grey (Chris, 30 Nov);
+   the tools keep astro's colours. */
+.astro .viewer__empty,
+.astro .astro-tab__screen {
+  background: #101010;
+}
+
+/* The top switch: a gold slider on a navy face. */
+.astro .modeswitch {
+  background: linear-gradient(180deg, #4a3a1c, #2a2010);
+}
+
+.astro .modeswitch__slider {
+  background: linear-gradient(180deg, #ffd08a, #e09a2c);
+  box-shadow: 0 0 12px rgba(255, 181, 71, 0.6);
+}
+
+.astro .modeswitch__option:hover:not(.modeswitch__option--on) {
+  color: rgb(123, 215, 234) !important;
+}
+
+/* Stretch's bottom panel (Edit's .panel), under the screen: the screen takes the room left,
+   the panel keeps its height (.module-host > * would stretch it). Hubble colours from .astro. */
+.astro-tab > .astro-panel {
+  flex: 0 0 auto;
+  min-height: 222px;
+}
+
+.astro .astro-panel {
+  border-top-color: rgba(var(--neon), 0.35);
+  box-shadow: 0 -1px 10px rgba(var(--neon), 0.12);
+}
+
+.astro .astro-panel .panel__group {
+  background-color: rgb(var(--astro-navy));
+}
+
+
+/* Stack tab, once a kind is chosen: a title line, then a card per frame set, over the corridor. */
+.stack-screen {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 18px 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.stack-head,
+.stack-sets {
+  position: relative;
+  z-index: 1;
+}
+
+.stack-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.stack-head__title {
+  color: rgb(var(--neon));
+  text-transform: uppercase;
+}
+
+.stack-sets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.stack-set {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 250px;
+  max-height: 100%;
+  padding: 10px 12px;
+  background: rgba(var(--astro-navy, 8, 8, 8), 0.8);
+  border: 1px solid rgba(var(--neon), 0.3);
+  border-radius: 6px;
+  box-shadow: 0 0 10px rgba(var(--neon), 0.1);
+}
+
+.stack-set--needed {
+  border-style: dashed;
+}
+
+.stack-set__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.stack-set__name {
+  color: rgb(var(--neon));
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.stack-set__count {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.stack-set__about {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.65;
+}
+
+.stack-set__list {
+  flex: 1;
+  min-height: 0;
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+  font-size: 11px;
+}
+
+.stack-set__list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 2px;
+}
+
+.stack-set__list li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stack-set__list li button {
+  all: unset;
+  cursor: pointer;
+  opacity: 0.45;
+  display: flex;
+}
+
+.stack-set__list li button:hover {
+  opacity: 1;
+  color: rgb(var(--neon-orange));
+}
+
+.stack-set__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.stack-set__actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* The bottom panel's Combine choice and the Stack button. */
+.stack-methods {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  padding: 4px 6px;
+}
+
+.stack-methods .mini-btn {
+  padding: 5px 12px;
+  font-size: 11px;
+}
+
+.stack-go {
+  align-items: center;
+}
+
+.stack-go__button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 6px 6px 0;
+  padding: 0 22px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+/* Stretch's big Edit button (Chris, 11 Dec): a Hubble fade, sulphur gold into oxygen teal, top to bottom, with a
+   star-and-arrow icon; brighter with a teal glow on hover. Astro Stretch only. */
+.stack-go__button--edit,
+.stack-go__button--edit:disabled {
+  background: linear-gradient(180deg, #ffcf7a 0%, #ffb547 40%, #5fc3c9 80%, #2fb8d3 100%);
+  border-color: #ffd08a;
+  color: #0b0906;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 0 18px rgba(255, 181, 71, 0.3);
+}
+.stack-go__button--edit:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffe0a6 0%, #ffc76b 40%, #7fd3d8 80%, #52c8e0 100%);
+  border-color: #fff1d6;
+  color: #0b0906;
+  box-shadow: 0 0 26px rgba(47, 184, 211, 0.55);
+}
+
+.stack-go__note {
+  margin: 4px 0 6px;
+  font-size: 10px;
+  opacity: 0.55;
+}
+
+/* Stack opens on its frames: a plain deep-space backdrop (no tunnel), the Landscape | Deep space switch in the title line. */
+.stack-head {
+  align-items: center;
+  justify-content: center;
+}
+
+.stack-kind {
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, 110px);
+}
+
+.stack-kind .modeswitch__slider {
+  width: calc((100% - 6px) / 2);
+}
+
+/* Landscape "coming soon" (Chris, 11 Dec): its box widens for the note, greyed out and not clickable;
+   the slider keeps Deep space's width (it's the only one that can be on). */
+.stack-kind--soon {
+  grid-template-columns: 110px 180px;
+}
+
+.stack-kind--soon .modeswitch__slider {
+  width: 109px;
+}
+
+.stack-kind .modeswitch__option--soon,
+.astro .stack-kind .modeswitch__option--soon:hover,
+.stack-kind .modeswitch__option--soon:hover {
+  opacity: 0.4;
+  color: #8a8b96 !important;
+  cursor: default;
+}
+
+.stack-kind__soon {
+  margin-left: 5px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+/* Astro mode's Edit hides the RAW | Creative switch (display: grid would show it despite [hidden]). */
+.panel-switch[hidden] {
+  display: none;
+}
+
+/* Deep space's folder rule: where things are saved, and a set breaking the rule. */
+.stack-where {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.stack-where span {
+  opacity: 0.85;
+  font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+}
+
+.stack-set--problem {
+  border-color: rgba(255, 90, 90, 0.7);
+}
+
+.stack-set__problem {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #ff8080;
+}
+
+/* Astro's home: "> edit" with its own two choices (resume / open a folder) stacked to its right. */
+.terminal__split {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.terminal__sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(var(--neon), 0.3);
+}
+
+/* > edit while the cursor is in its choices: still marked, but quieter. */
+.terminal__prompt--parent {
+  border-color: rgba(var(--neon), 0.35);
+  box-shadow: none;
+}
+
+/* Deep space's rows (Manual; Ha captured separately): a label, then that row's frame boxes. */
+.stack-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stack-row__label {
+  text-align: center;
+  color: rgb(var(--neon));
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.stack-row .stack-set {
+  width: 220px;
+}
+
+.stack-row .stack-set__list {
+  max-height: 110px;
+}
+
+/* OIII / SII darks and bias reusing Ha's: a quieter box with its tick box. */
+.stack-set--reused {
+  border-style: dotted;
+  opacity: 0.85;
+}
+
+.stack-set__reuse {
+  font-size: 11px;
+}
+
+/* A Seestar folder's summary under its name: frames, exposure, filters, size. */
+.stack-set__summary {
+  display: block;
+  white-space: normal;
+  opacity: 0.75;
+  font-size: 10px;
+}
+
+.stack-set__list li span:has(.stack-set__summary) {
+  white-space: normal;
+}
+
+/* A DwarfLab session's Broadband | HO | SO switch, under its summary. */
+.stack-set__lines {
+  display: flex;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+/* Stack running / done: a terminal panel over the frames, with the result's preview. */
+.stack-run {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  max-width: min(900px, 100%);
+}
+
+.stack-run__line {
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+/* The result box: long lines (the saved path) wrap inside it rather than run out of the frame. */
+.stack-run .terminal__line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stack-run__line--rejected {
+  color: #ff8080;
+}
+
+.stack-run__preview {
+  display: block;
+  max-width: 100%;
+  max-height: 50vh;
+  margin: 8px auto;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.stack-run__actions {
+  display: flex;
+  /* The boxed "> on to Stretch" and the plain "> back to frames" on one line (Chris, 30 Nov). */
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.stack-run__actions > * {
+  margin: 0;
+}
+
+/* "Back to frames": just the arrow (Chris, 30 Nov), its name on hover. */
+.stack-run__back {
+  display: inline-flex;
+  align-items: center;
+  /* .terminal__alt pins itself to the top (align-self: flex-start): centre it in the row. */
+  align-self: center;
+  margin: 0;
+  padding: 4px 6px;
+}
+
+/* Stretch showing the stack it was handed (seiza's preview stretch for now). */
+.stretch-stack {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-height: 100%;
+}
+
+.stretch-stack img {
+  max-width: 90%;
+  max-height: calc(100% - 40px);
+  object-fit: contain;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.stretch-stack figcaption {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+/* Deep space: "What did you capture?" buttons, the result line, optional rows quieter. */
+.stack-captures {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  /* One dashed group round the whole choice: Your setup, Standard | Advanced and the setups (Chris, 30 Nov). */
+  padding: 8px 14px;
+  border: 1px dashed rgba(var(--neon), 0.45);
+  border-radius: 6px;
+}
+
+.stack-captures__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The setups that fit the choices above, on their own row. */
+.stack-captures__group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.stack-captures__label {
+  color: rgb(var(--neon));
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-right: 4px;
+}
+
+.stack-captures__btn {
+  padding: 4px 9px;
+  font-size: 11px;
+}
+
+.stack-captures__btn--pending {
+  font-style: italic;
+}
+
+.stack-result-line {
+  max-width: 34em;
+  text-align: center;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.stack-row--optional .stack-row__label {
+  opacity: 0.7;
+}
+
+/* Deep space: Manual | Smart scope, above the setup buttons. */
+.stack-source {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  grid-template-columns: repeat(2, 120px);
+}
+
+.stack-source .modeswitch__slider {
+  width: calc((100% - 6px) / 2);
+}
+
+/* Standard | Advanced: a small two-word switch before the Manual setups. */
+.stack-level {
+  display: inline-flex;
+  margin-right: 8px;
+  border: 1px solid rgba(var(--neon), 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.stack-level__btn {
+  all: unset;
+  cursor: pointer;
+  padding: 6px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(var(--c-ice2), 0.6);
+}
+
+.stack-level__btn--on {
+  color: #101010;
+  background: rgb(var(--neon));
+}
+
+.stack-level__btn:hover:not(.stack-level__btn--on) {
+  color: rgb(var(--c-hot2));
+}
+
+/* A blank line between the choices: Deep space | Landscape, Manual | Smart scope, and Your setup (Chris, 30 Nov). */
+/* (The small line of type sits right under Deep space | Landscape, then the gap.) */
+.stack-where,
+.stack-source {
+  margin-bottom: 1.2em;
+}
+
+/* Second-level switches on the Stack page in teal (Hubble's oxygen; nudged towards cyan, 190°, #2FB8D3, to sit
+   opposite the gold as film's teal and orange do, Chris 30 Nov), the top tabs staying gold (Chris, 30 Nov):
+   Deep space | Landscape, Manual | Smart scope, Standard | Advanced. Hover there is a light gold, as teal is the
+   usual hover colour in astro mode. */
+.astro .stack-kind,
+.astro .stack-source {
+  background: linear-gradient(180deg, #1a3f4a, #0e2530);
+}
+
+.astro .stack-kind .modeswitch__slider,
+.astro .stack-source .modeswitch__slider {
+  background: linear-gradient(180deg, #81d4e4, #259ab1);
+  box-shadow: 0 0 12px rgba(47, 184, 211, 0.6);
+}
+
+.astro .stack-kind .modeswitch__option:hover:not(.modeswitch__option--on):not(:disabled),
+.astro .stack-source .modeswitch__option:hover:not(.modeswitch__option--on) {
+  color: rgb(255, 208, 138) !important;
+}
+
+.astro .stack-level {
+  border-color: rgba(47, 184, 211, 0.55);
+}
+
+.astro .stack-level__btn--on {
+  background: linear-gradient(180deg, #81d4e4, #259ab1);
+}
+
+.astro .stack-level__btn:hover:not(.stack-level__btn--on) {
+  color: rgb(255, 208, 138);
+}
+
+/* …and the rest of that second level in teal too (Chris, 30 Nov): the setup buttons, the "Your setup" and row
+   headings, the result line, and the dashed group line. */
+.astro .stack-captures {
+  border-color: rgba(47, 184, 211, 0.5);
+}
+
+.astro .stack-captures__label,
+.astro .stack-row__label {
+  color: rgb(123, 215, 234);
+}
+
+.astro .stack-captures__btn {
+  border-color: rgba(47, 184, 211, 0.45);
+  color: rgba(190, 236, 246, 0.85);
+}
+
+.astro .stack-captures__btn.mini-btn--on {
+  background: linear-gradient(180deg, #81d4e4, #259ab1);
+  border-color: #81d4e4;
+  color: #061c22;
+  box-shadow: 0 0 8px rgba(47, 184, 211, 0.5);
+}
+
+.astro .stack-captures__btn:hover:not(.mini-btn--on) {
+  color: rgb(255, 208, 138);
+  border-color: rgba(255, 208, 138, 0.7);
+}
+
+/* The stacking animation: the tunnel fills the screen above the counters while seiza runs. */
+.stack-live {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 260px;
+}
+
+/* The stacking view: the home tunnel with the stack so far as its picture (StackTunnel.tsx). */
+.stack-view {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.stack-view .scene__picture img {
+  filter: none;
+}
+
+.stack-view__wait {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.5);
+  font: 500 13px "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+}
+
+/* Where the frame landed on the stack: a gold outline that flashes, then fades. */
+.stack-view__landed {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  animation: stack-landed 1.2s ease-out forwards;
+}
+
+.stack-view__landed polygon {
+  fill: rgba(255, 181, 71, 0.06);
+  stroke: rgb(255, 181, 71);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 6px rgba(255, 181, 71, 0.8));
+}
+
+@keyframes stack-landed {
+  0% { opacity: 0; }
+  15% { opacity: 1; }
+  100% { opacity: 0.25; }
+}
+
+/* The frame on its way in: gold-outlined, its triangles on it, swinging into its place on the stack. */
+.stack-view__fly {
+  position: absolute;
+  z-index: 4;
+  border: 1.5px solid rgb(255, 181, 71);
+  box-shadow: 0 0 12px rgba(255, 181, 71, 0.6);
+  background: #03050c;
+  transform-origin: center;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.stack-view__fly img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0.85;
+}
+
+.stack-view__fly--rejected {
+  border-color: #ff5a5a;
+  box-shadow: 0 0 12px rgba(255, 90, 90, 0.6);
+}
+
+/* The current frame, on the left: its matched stars flash as gold constellations. */
+.stack-view__frame {
+  position: absolute;
+  z-index: 2;
+  left: 3%;
+  top: 50%;
+  width: 15%;
+  min-width: 110px;
+  margin: 0;
+  transform: translateY(-50%);
+  animation: stack-frame-in 0.7s ease-out;
+}
+
+.stack-view__pic {
+  position: relative;
+  width: 100%;
+  border: 1.5px solid rgb(255, 181, 71);
+  box-shadow: 0 0 10px rgba(255, 181, 71, 0.55);
+  background: #03050c;
+}
+
+.stack-view__pic img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.stack-view__stars {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* The frame's constellation draws itself slowly. */
+.stack-view__stars line {
+  stroke: rgba(255, 181, 71, 0.85);
+  stroke-width: 1;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: stack-draw 0.8s ease-in-out forwards;
+}
+
+.stack-view__stars circle {
+  animation: stack-stars 0.64s ease-out forwards;
+}
+
+/* Seiza's last passes (no frames to show): a slow gold band sweeps down the stack. */
+.stack-view__refine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 3;
+  height: 18%;
+  background: linear-gradient(to bottom, transparent, rgba(255, 181, 71, 0.16) 70%, rgba(255, 214, 150, 0.55) 98%, transparent);
+  animation: stack-refine 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes stack-refine {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(560%); }
+}
+
+/* Says what the tunnel's picture is: a live quick look, not the result. */
+.stack-view__tag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 3;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(8, 8, 8, 0.65);
+  color: rgba(255, 255, 255, 0.75);
+  font: 11px "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  letter-spacing: 0.04em;
+}
+
+/* The alignment lines, from the frame's stars to their places on the stack: slow and gentle. */
+.stack-view__reach {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.stack-view__reach path {
+  fill: none;
+  stroke: rgba(255, 181, 71, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: stack-reach 2.6s ease-in-out forwards;
+}
+
+.stack-view__reach circle {
+  fill: none;
+  stroke: rgb(255, 214, 150);
+  stroke-width: 1;
+  opacity: 0;
+  animation: stack-dot 1.4s ease-out forwards;
+}
+
+@keyframes stack-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes stack-reach {
+  0% { stroke-dashoffset: 1; opacity: 0.9; }
+  50% { stroke-dashoffset: 0; opacity: 0.9; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+@keyframes stack-dot {
+  0% { opacity: 0; r: 1; }
+  30% { opacity: 1; }
+  100% { opacity: 0; r: 7; }
+}
+
+.stack-view__stars circle {
+  fill: none;
+  stroke: #fff6dc;
+  stroke-width: 0.004;
+}
+
+@keyframes stack-stars {
+  0% { opacity: 0; }
+  35% { opacity: 1; }
+  100% { opacity: 0.55; }
+}
+
+@keyframes stack-frame-in {
+  from { opacity: 0; transform: translate(-6px, -50%); }
+  to { opacity: 1; transform: translate(0, -50%); }
+}
+
+.stack-view__frame figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  font: 11px "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.stack-view__frame figcaption span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stack-view__note {
+  color: rgb(255, 181, 71);
+}
+
+.stack-view__frame--rejected .stack-view__pic {
+  border-color: #ff5a5a;
+  box-shadow: 0 0 10px rgba(255, 90, 90, 0.6);
+}
+
+.stack-view__frame--rejected .stack-view__note {
+  color: #ff8080;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stack-view__landed,
+  .stack-view__stars circle,
+  .stack-view__frame {
+    animation: none;
+  }
+
+  .stack-view__fly {
+    opacity: 0.6;
+  }
+
+  .stack-view__stars line {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .stack-view__reach {
+    display: none;
+  }
+}
+
+/* The readout while stacking: the home screen's terminal, low over the tunnel so the animation shows. */
+.stack-live .stack-run {
+  position: absolute;
+  left: 50%;
+  bottom: 3%;
+  z-index: 5;
+  transform: translateX(-50%);
+  width: min(640px, 92%);
+  min-width: 0;
+}
+
+.stack-live .stack-run .terminal__line {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The progress bar: gold fill for the frames, then a sweeping segment while seiza refines. */
+.stack-run__bar {
+  position: relative;
+  height: 4px;
+  margin: 2px 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(var(--neon), 0.15);
+}
+
+.stack-run__bar span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgb(var(--neon));
+  box-shadow: 0 0 8px rgba(var(--neon), 0.7);
+  transition: width 0.6s ease-out;
+}
+
+.stack-run__bar--refining span {
+  width: 30%;
+  animation: stack-bar-sweep 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes stack-bar-sweep {
+  from { left: 0; }
+  to { left: 70%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stack-run__bar--refining span {
+    animation: none;
+    width: 100%;
+    opacity: 0.6;
+  }
+}
+
+.stack-live .stack-run__line {
+  /* The home terminal's size, not the smaller result-box lines (Chris, 30 Nov: "same font style"). */
+  font-size: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Stretch's panel (Chris, 1 Dec): Edit's panel, Stretch's groups. */
+.stretch-toggle {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 70px;
+}
+
+.stretch-toggle small {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.stretch-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: stretch;
+}
+
+.stretch-hist {
+  display: block;
+  width: 128px;
+  height: 54px;
+  margin: 2px auto 4px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(var(--neon), 0.25);
+  border-radius: 3px;
+}
+
+.stretch-hist--empty {
+  opacity: 0.4;
+}
+
+.stretch-hist__mark {
+  stroke: rgba(255, 255, 255, 0.7);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.stretch-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* StarNet 2's licence and download, over everything. */
+.starnet-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.starnet-dialog__box {
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.starnet-dialog__box p {
+  margin: 4px 0;
+  font-size: 13px;
+}
+
+.starnet-dialog__licence {
+  max-height: 46vh;
+  overflow: auto;
+  margin: 6px 0;
+  padding: 10px;
+  white-space: pre-wrap;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(var(--neon), 0.25);
+  border-radius: 4px;
+}
+
+.starnet-dialog__actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 6px;
+}
+
+.starnet-dialog__actions > * {
+  align-self: center;
+  margin: 0;
+}
+
+.stretch-ha-file {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+/* Stretch's Import and merge (8 Dec): one row per stacked file, its type beside it. */
+.merge-dialog__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.merge-dialog__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.merge-dialog__file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+/* The type toggle: the top switch's look, three parts (Ha | OIII | SII). */
+/* Ten types (Chris, 12 Dec: mono L, R, G, B beside Broad, Ha, OIII, SII; 15 Dec: dual-band HO and SO). */
+.merge-dialog__kind {
+  grid-template-columns: repeat(10, 40px);
+}
+.merge-dialog__kind .modeswitch__slider {
+  width: calc((100% - 6px) / 10);
+}
+/* Colour's look (Hubble gold | Hubble standard, or one name): only as wide as its two names. */
+.stretch-look {
+  width: 250px;
+}
+.merge-dialog__kind .modeswitch__option {
+  padding: 3px 0;
+  font-size: 11px;
+  text-transform: none;
+}
+
+.merge-dialog__remove {
+  display: inline-flex;
+  background: none;
+  border: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.merge-dialog__remove:hover {
+  opacity: 1;
+}
+
+.merge-dialog__add {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.merge-dialog__problem {
+  color: rgb(255, 160, 120);
+}
+
+/* The narrowband set's files beside Combine's buttons. */
+.stretch-nb-files {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: 120px;
+  font-size: 10.5px;
+  opacity: 0.75;
+}
+
+.stretch-nb-files span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Stack's Start, under the folders. */
+.stack-start {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.stack-start__button {
+  align-self: center;
+  font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 15px;
+  padding: 6px 22px;
+}
+
+.stack-start__button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.stack-start__note {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+/* A panel hidden by its attribute stays hidden (its own display: flex would win otherwise). */
+.panel[hidden] {
+  display: none !important;
+}
+
+/* A warning pop-up (Back to Stretch): amber edge and title. */
+.stretch-warning {
+  border-color: rgba(255, 160, 40, 0.85);
+  box-shadow: 0 0 18px rgba(255, 160, 40, 0.35);
+}
+
+.stretch-warning .terminal__line--title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgb(255, 176, 64);
+}
+
+/* Stretch's groups (Chris, 3 Dec): choices on the LEFT of the sliders, never above them, so the panel
+   keeps Edit's height. */
+.stretch-body {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+}
+
+.stretch-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.stretch-side .stretch-choices {
+  gap: 4px;
+}
+
+/* Deblur's readout (what it measured, its re-blur check): small lines left of its sliders. */
+.stretch-readout {
+  font-size: 10px;
+  line-height: 1.25;
+  opacity: 0.8;
+  white-space: nowrap;
+  gap: 3px;
+}
+
+.stretch-readout--warn {
+  color: rgb(255, 176, 64);
+  opacity: 1;
+}
+
+/* Astro's TIF layers (TifLayersPanel): the masks' panel look; each layer's blend on its right. */
+.tiflayers__blend {
+  font-size: 10px;
+  opacity: 0.6;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Stack's Frames group: the All | Best switch on its end, the height of the slider beside it (Chris, 7 Dec). */
+.stack-frames-switch {
+  align-self: stretch;
+  padding: 4px 0;
+}
+
+/* Stretch's Auto balance (Chris, 7 Dec): its name on two lines, a bigger button. */
+.mini-btn--tall {
+  white-space: pre-line;
+  justify-content: center;
+  text-align: center;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/* Stretch's six presets (Chris, 7 Dec): square thumbnails from the centre, 3 x 2, the picked one lit. */
+.stretch-presets {
+  display: grid;
+  /* Four presets (Chris, 9 Dec), two by two. */
+  grid-template-columns: repeat(2, 56px);
+  grid-auto-rows: 56px;
+  gap: 5px;
+  align-self: center;
+}
+.stretch-preset {
+  position: relative;
+  display: block;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgba(var(--neon), 0.28);
+  border-radius: 4px;
+  background: #050505;
+}
+.stretch-preset img,
+.stretch-preset__wait {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.stretch-preset__name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1px 2px;
+  font-size: 9px;
+  line-height: 11px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  color: #e6e6ea;
+  background: rgba(0, 0, 0, 0.6);
+}
+.stretch-preset--on {
+  border-color: rgb(var(--c-accent));
+  box-shadow: 0 0 0 1px rgb(var(--c-accent)), 0 0 8px rgba(var(--c-accent), 0.5);
+}
+.stretch-hist.stretch-hist--big {
+  width: 190px;
+  height: 117px;
+  margin: 0 4px;
+  align-self: center;
+}
+
+/* Astro's testing access code box (Chris, 8 Dec). */
+.astro-access__input {
+  width: 160px;
+  margin: 4px 0 6px;
+  padding: 4px 8px;
+  font: inherit;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #e6e6ea;
+  background: #050505;
+  border: 1px solid rgba(var(--neon), 0.4);
+  border-radius: 4px;
+}
+
+/* Stack's reading count: the numbers and slash in astro gold (Chris, 8 Dec). */
+.stack-view__count {
+  color: rgb(var(--c-accent));
+}
+
+/* Stretch's Exact | Soft: the top switch's look, two halves, fitting the Stars group's side column (Chris, 8 Dec). */
+.stretch-blend {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+.stretch-blend .modeswitch__slider {
+  width: calc((100% - 6px) / 2);
+}
+/* Colour's name when its data has only one look (Chris, 12 Dec): Natural colour, Hubble HOO. A lit label, nothing to pick. */
+.stretch-look--one {
+  grid-template-columns: minmax(0, 1fr);
+}
+.stretch-look--one .modeswitch__slider {
+  width: calc(100% - 6px);
+}
+.stretch-look--one .modeswitch__option {
+  display: flex;
+  align-items: center;
+  cursor: default;
+}
+.stretch-blend .modeswitch__option {
+  min-width: 0;
+  /* Clear of the switch's pointed ends, so no letter is cut off (Chris, 9 Dec: EXACT showed as "XACT"). */
+  padding: 3px 9px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* Astro Edit's TIF Layers (Chris, 8 Dec): a wide gold button with its name, before Masks. Astro only (the button
+   only exists there); astro's accent is its gold. */
+.topbar button.topbar__tiflayers {
+  padding-left: 10px;
+  padding-right: 12px;
+  color: rgb(var(--c-accent));
+  border-color: rgba(var(--c-accent), 0.7);
+}
+.topbar button.topbar__tiflayers:hover:not(:disabled),
+.topbar button.topbar__tiflayers.is-on {
+  color: #ffffff;
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.18);
+}
+.topbar__tiflayers-name {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* Stretch's lit buttons and switch halves are gold: the orange key letter vanished on them (Chris, 9 Dec: the R
+   of Remove stars and the E of EXACT looked cut off). Dark on gold there, still underlined. Stretch only. */
+.stretch-body .mini-btn--on .panel__key,
+.stretch-body .modeswitch__option--on .panel__key {
+  color: #05080c;
+  text-shadow: none;
+}
+/* Stars' Preview button (Chris, 9 Dec), below Exact | Soft: small, the switch's width. */
+.stretch-side .stretch-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  align-self: stretch;
+  min-height: 0;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+/* Stretch's stars eye (Chris, 9 Dec), Retouch's eye toggle: green on, red off, the slider dimmed when off. */
+.stretch-eyed { position: relative; display: flex; flex-direction: column; align-items: center; }
+/* In the slider's own number row, left of Brightness's value: clear of the panel's title above (Chris, 9 Dec:
+   it sat on "STARS" once Stars came under the title). */
+.stretch-eye { position: absolute; top: 1px; left: calc(50% - 21px); transform: none; padding: 0; margin: 0; border: none; background: none; box-shadow: none; color: #4fa95b; line-height: 0; cursor: pointer; }
+.stretch-eye:hover { color: #6fcf7a; }
+.stretch-eyed--off .stretch-eye { color: #c2414b; }
+.stretch-eyed--off .vslider__track { opacity: 0.35; }
+
+/* Stack's Combine group (Chris, 15 Dec): the Auto-combine multiple stacks tick box, on two lines. */
+.stack-combine {
+  align-items: center;
+  padding: 0 6px;
+}
+.stack-combine .masklayers__show {
+  max-width: 120px;
+  line-height: 14px;
+  align-items: flex-start;
+}
+.stack-combine .masklayers__show input {
+  margin-top: 1px;
+}
+
+/* ---- Timelapse mode (Chris, 15 Dec 2026): the timeline across the top, the Standard | Holy Grail switch. ---- */
+
+/* Standard | Holy Grail (coming soon): two wide boxes, the note in the same capitals as the name (as the promo mockup). */
+.timelapse-kind.stack-kind--soon {
+  grid-template-columns: 190px 230px;
+}
+
+.timelapse-kind.stack-kind--soon .modeswitch__slider {
+  width: 187px;
+}
+
+.timelapse-kind .stack-kind__soon {
+  margin-left: 0;
+  font-size: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+.timeline {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  /* 120px unless dragged (TimelapseTimeline sets it). */
+  height: 120px;
+  background: linear-gradient(180deg, #0a0e10, #050708);
+  border-bottom: 1px solid rgba(var(--c-accent), 0.22);
+  font-family: "Exo 2", system-ui, sans-serif;
+  user-select: none;
+}
+
+/* The strip's bottom edge, dragged to change its height. */
+.timeline__resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -3px;
+  z-index: 2;
+  height: 7px;
+  cursor: ns-resize;
+}
+.timeline__resize:hover {
+  background: linear-gradient(180deg, transparent 2px, rgba(255, 122, 26, 0.8) 2px, rgba(255, 122, 26, 0.8) 4px, transparent 4px);
+}
+
+.timeline__info {
+  display: flex;
+  flex-direction: column;
+  width: 168px;
+  flex-shrink: 0;
+  padding: 8px 10px 6px;
+  border-right: 1px solid rgba(var(--c-accent), 0.14);
+  min-width: 0;
+}
+
+.timeline__title {
+  color: rgb(var(--c-accent));
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.timeline__count {
+  margin-top: 4px;
+  color: #9fb3ba;
+  font-size: 13px;
+}
+
+.timeline__count b {
+  color: #f2fbfd;
+  font-weight: 600;
+}
+
+.timeline__file {
+  overflow: hidden;
+  color: #7d8a90;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The info column's lines keep their height (Chris, 16 Dec: the strip looked squashed). */
+.timeline__info > * {
+  flex-shrink: 0;
+}
+
+/* A note (fewer than two keyframes, measuring): one line over the plot's top left. */
+.timeline__note {
+  position: absolute;
+  top: 6px;
+  left: 28px;
+  max-width: calc(100% - 56px);
+  overflow: hidden;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: rgba(5, 7, 8, 0.8);
+  color: rgb(var(--c-hot2));
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.timeline__progress {
+  position: absolute;
+  top: 30px;
+  left: 28px;
+  right: 28px;
+  height: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(62, 230, 255, 0.45);
+  border-radius: 3px;
+  background: rgba(5, 7, 8, 0.8);
+  pointer-events: none;
+}
+
+.timeline__progress-fill {
+  height: 100%;
+  background: #3ee6ff;
+  box-shadow: 0 0 6px rgba(62, 230, 255, 0.7);
+  transition: width 0.3s linear;
+}
+
+/* Count not known yet (reading the edits, blending): a short block sweeping across. */
+.timeline__progress--busy .timeline__progress-fill {
+  width: 25%;
+  animation: timeline-progress-sweep 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes timeline-progress-sweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(300%); }
+}
+
+.timeline__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: auto;
+  color: #9fb3ba;
+  font-size: 10px;
+}
+
+.timeline__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.timeline__legend-item i {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+}
+
+.timeline__legend-item i.timeline__legend-band {
+  height: 7px;
+  background: rgba(var(--c-deep), 0.55);
+}
+
+.timeline__plot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.timeline__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Astro's 3D Fly-through (13 Dec): its button beside Export, in the TIF Layers button's look. */
+.topbar button.topbar__flythrough {
+  gap: 6px;
+  padding-left: 10px;
+  padding-right: 12px;
+  color: rgb(var(--c-accent));
+  border-color: rgba(var(--c-accent), 0.7);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.topbar button.topbar__flythrough:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: rgb(var(--c-accent));
+  background: rgba(var(--c-accent), 0.18);
+}
+
+/* Its dialog: the pictures on the left (the still to click a focus point on, the preview and its
+   scrubber), the settings on the right. */
+.starnet-dialog__box.flythrough {
+  /* A share of the screen at any size, 60% unless dragged by its corner (FlyThroughDialog sets
+     width/height; Chris, 16 Dec); the preview scales inside it. */
+  position: relative;
+  box-sizing: border-box;
+  width: 60vw;
+  height: 60vh;
+  /* Never so small that the controls overlap (the drag can't go below this either). */
+  min-width: min(900px, 96vw);
+  min-height: min(600px, 92vh);
+  max-width: none;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  outline: none;
+}
+.flythrough__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  gap: 4%;
+  align-items: stretch;
+}
+.flythrough__pictures {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.flythrough__videos {
+  margin: 0;
+}
+/* A label beside a switch, the switch itself centred (the label hangs off to its left). */
+.flythrough__centred {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+}
+.flythrough__quality {
+  align-self: stretch;
+  font-size: 12.5px;
+}
+.flythrough__centred > .flythrough__label {
+  justify-self: end;
+}
+.flythrough__previews {
+  /* The preview fills what's left of the pop-up, at the video's shape, with room above for the Videos
+     switch and below for the scrubber, which hang off it (padding: container units leave it out). */
+  flex: 1 1 auto;
+  min-height: 160px;
+  padding: calc(36px * var(--fly-zoom, 1)) 0 calc(78px * var(--fly-zoom, 1));
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.flythrough__focus {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border: 2px solid rgb(var(--c-accent));
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(var(--c-accent), 0.8);
+  pointer-events: none;
+}
+.flythrough__hint {
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 12px;
+  color: rgb(var(--c-muted));
+}
+.flythrough__above,
+.flythrough__below {
+  position: absolute;
+  left: 50%;
+  width: 100cqw;
+  transform: translateX(-50%);
+  line-height: 1.45;
+  cursor: default;
+}
+.flythrough__above {
+  bottom: 100%;
+  padding-bottom: 6px;
+}
+.flythrough__below {
+  top: 100%;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.flythrough__preview img {
+  cursor: crosshair;
+}
+.flythrough__preview {
+  position: relative;
+  line-height: 0;
+  display: grid;
+  place-items: center;
+  background: #000;
+  border: 1px solid rgba(var(--neon), 0.25);
+}
+.flythrough__preview--landscape {
+  width: min(100cqw, 100cqh * 16 / 9);
+  aspect-ratio: 16 / 9;
+}
+.flythrough__preview--portrait {
+  width: min(100cqw, 100cqh * 9 / 16);
+  aspect-ratio: 9 / 16;
+}
+.flythrough__loading {
+  padding: 12px;
+  line-height: 1.4;
+  font-size: 12px;
+  text-align: center;
+  color: rgb(var(--c-muted));
+}
+.flythrough__preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.flythrough__scrub {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.flythrough__switch {
+  grid-template-columns: repeat(2, 84px);
+}
+.flythrough__switch .modeswitch__slider {
+  width: calc((100% - 6px) / 2);
+}
+.flythrough__switch .modeswitch__option {
+  padding: 2px 10px;
+  font-size: 11px;
+}
+.flythrough button.flythrough__close,
+.tl-render button.flythrough__close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  font-size: 22px;
+  line-height: 1;
+  color: rgb(var(--c-accent));
+  cursor: pointer;
+  z-index: 2;
+}
+.flythrough button.flythrough__close:hover:not(:disabled),
+.tl-render button.flythrough__close:hover:not(:disabled) {
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: rgb(255, 122, 26);
+}
+.flythrough__done {
+  margin-top: 8px !important;
+  text-align: center;
+  color: rgb(var(--c-accent));
+  word-break: break-all;
+}
+.flythrough .starnet-dialog__actions {
+  flex-shrink: 0;
+  justify-content: center;
+}
+.flythrough__progress {
+  flex-shrink: 0;
+}
+.flythrough__panel {
+  align-self: center;
+  padding-bottom: 4px;
+  cursor: default;
+}
+/* Full names under the sliders (Chris, 16 Dec): a little wider than the panels' columns. */
+.flythrough__panel .vslider {
+  width: 56px;
+}
+.flythrough__resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, rgba(var(--c-accent), 0.55) 50%, rgba(var(--c-accent), 0.55) 60%, transparent 60%, transparent 70%, rgba(var(--c-accent), 0.55) 70%, rgba(var(--c-accent), 0.55) 80%, transparent 80%);
+  z-index: 2;
+}
+.flythrough__resize:hover {
+  background: linear-gradient(135deg, transparent 50%, rgb(255, 122, 26) 50%, rgb(255, 122, 26) 60%, transparent 60%, transparent 70%, rgb(255, 122, 26) 70%, rgb(255, 122, 26) 80%, transparent 80%);
+}
+.flythrough__settings {
+  /* Scales with the pop-up, within reason; everything in it centred, the column itself centred
+     against the preview (Chris, 16 Dec). */
+  flex: 0 0 clamp(290px, 28%, 380px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+.flythrough__row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.flythrough__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.flythrough__label {
+  font-size: 12px;
+  color: rgb(var(--c-muted));
+}
+.flythrough__group {
+  padding: 6px 8px 8px;
+  border: 1px solid rgba(var(--neon), 0.18);
+  border-radius: 4px;
+}
+.flythrough__group.is-on {
+  border-color: rgb(var(--c-accent));
+  box-shadow: 0 0 8px rgba(var(--c-accent), 0.35);
+}
+.flythrough__group-title {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+.flythrough__slider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  margin: 3px 0;
+}
+.flythrough__slider-name {
+  width: 62px;
+  white-space: nowrap;
+}
+.flythrough__value {
+  width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.flythrough__saved {
+  font-size: 11.5px !important;
+  line-height: 1.5;
+  color: rgb(var(--c-muted));
+  overflow-wrap: anywhere;
+}
+.flythrough__saved span {
+  color: rgb(var(--c-ice2));
+}
+.flythrough__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.flythrough__bar {
+  flex: 1;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.flythrough__bar span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--c-accent));
+}
+
+/* Timelapse Render (Chris, 16 Dec): the panel in the picture's top right corner, and the 16:9 video
+   frame on the picture (the rest dimmed), dragged to choose what the video keeps. */
+.tl-render {
+  position: fixed;
+  z-index: 1001;
+  width: 380px;
+  box-sizing: border-box;
+  white-space: normal;
+  line-height: 1.45;
+}
+.tl-render .terminal__line--title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tl-render p {
+  margin: 4px 0;
+  font-size: 12.5px;
+}
+.tl-render__note {
+  color: rgb(var(--c-muted));
+}
+.tl-render__block {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  cursor: progress;
+}
+.tl-render__clip {
+  position: fixed;
+  z-index: 999;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tl-render__dim {
+  position: absolute;
+  background: rgba(0, 0, 0, 0.6);
+}
+.tl-render__frame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid rgb(var(--c-accent));
+  box-shadow: 0 0 10px rgba(var(--c-accent), 0.35);
+  pointer-events: auto;
+}
+.tl-render__frame--drag {
+  cursor: move;
+}
+.tl-render__frame--drag:hover {
+  border-color: rgb(255, 122, 26);
+}
+.tl-render__tag {
+  position: absolute;
+  left: 6px;
+  top: 4px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgb(var(--c-accent));
+  text-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+
+/* The fly-through's "needs a layered TIFF" pop-up: short, everything centred (Chris, 16 Dec). */
+.starnet-dialog__box.flythrough-needs {
+  width: min(460px, 92vw);
+  align-items: center;
+  text-align: center;
+  outline: none;
+}
+.flythrough-needs .starnet-dialog__actions {
+  justify-content: center;
+}
+/* Render's Frame rate (five) and Colour (one, more later) switches. */
+.tl-render__fps {
+  grid-template-columns: repeat(5, 40px);
+}
+.tl-render__fps .modeswitch__slider {
+  width: calc((100% - 6px) / 5);
+}
+.tl-render__colour {
+  grid-template-columns: 84px;
+}
+.tl-render__colour .modeswitch__slider {
+  width: calc(100% - 6px);
+}
+.tl-render .flythrough__row {
+  flex-wrap: nowrap;
+}
+.tl-render .flythrough__label {
+  min-width: 74px;
 }

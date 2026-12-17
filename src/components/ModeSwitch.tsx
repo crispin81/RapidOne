@@ -2,10 +2,11 @@
  * The persona switch (after Affinity's): Cull | Edit | Retouch, centred in the
  * top bar, with hexagonal ends and a lit hexagonal slider that glides to the
  * chosen one. Cull and Retouch are Chris's RapidCulling and RapidRetouch,
- * embedded as modules; Edit is RapidOne's own editor.
+ * embedded as modules; Edit is RapidOne's own editor. In Astro mode the same
+ * switch reads Stack | Stretch | Edit.
  */
 
-export type Mode = "cull" | "edit" | "retouch";
+export type Mode = "cull" | "edit" | "retouch" | "stack" | "stretch";
 
 export const MODES: { id: Mode; label: string }[] = [
   { id: "cull", label: "Cull" },
@@ -13,12 +14,26 @@ export const MODES: { id: Mode; label: string }[] = [
   { id: "retouch", label: "Retouch" },
 ];
 
-export default function ModeSwitch({ mode, onMode }: { mode: Mode; onMode: (m: Mode) => void }) {
-  const index = MODES.findIndex((m) => m.id === mode);
+export const ASTRO_MODES: { id: Mode; label: string }[] = [
+  { id: "stack", label: "Stack" },
+  { id: "stretch", label: "Stretch" },
+  { id: "edit", label: "Edit" },
+];
+
+export default function ModeSwitch({
+  mode,
+  onMode,
+  modes = MODES,
+}: {
+  mode: Mode;
+  onMode: (m: Mode) => void;
+  modes?: { id: Mode; label: string }[];
+}) {
+  const index = Math.max(0, modes.findIndex((m) => m.id === mode));
   return (
     <div className="modeswitch" role="tablist" aria-label="Mode">
       <span className="modeswitch__slider" style={{ transform: `translateX(${index * 100}%)` }} aria-hidden="true" />
-      {MODES.map((m) => (
+      {modes.map((m) => (
         <button
           key={m.id}
           type="button"

@@ -43,6 +43,9 @@ export interface ScopeFrame {
   fogHeight: number;
   /** Tint the points in the band and dim the rest. */
   tint: boolean;
+  /** Colour the points by their depth instead of the photo's colours: warm near, cool far, as the
+   *  depth picture over the photo (Show depth); with `tint`, the band yellow as it is there. */
+  depthColours?: boolean;
   /** The ground grid and the sky ring. */
   grid: boolean;
   /** A point to mark (the photo's cursor, or a hovered point). */
@@ -78,6 +81,7 @@ uniform float uBandNear;
 uniform float uBandFar;
 uniform float uBandFade;
 uniform float uTint;
+uniform float uDepthColours;
 uniform float uPick;
 out vec3 vColor;
 flat out vec3 vPick;
@@ -88,7 +92,8 @@ float bandWeight(float c) {
   float d = clamp(uBandFade, 0.0, 1.0);
   if (d <= 1e-4) return (c >= f && c <= n) ? 1.0 : 0.0;
   if (c > n) return 1.0 - smoothstep(n, n + d, c);
-  if (c < f) return 1.0 - smoothstep(f - d, f, c);
+  // Past the far plane it eases out over the fade, as gradient.rs's band_weight (the mask).
+  if (c < f) return smoothstep(f - d, f, c);
   return 1.0;
 }
 
@@ -97,10 +102,15 @@ void main() {
   float dist = max(length(aPos - uEye), 0.02);
   gl_PointSize = clamp(uSize / dist, 1.0, 4.0) * uDpr;
   vColor = aColor;
-  if (uTint > 0.5) {
-    float z = max(aPos.z, 1e-4);
-    float denom = log(uDFar / uDNear);
-    float c = abs(denom) > 1e-6 ? 1.0 - clamp(log(z / uDNear) / denom, 0.0, 1.0) : 0.5;
+  float z = max(aPos.z, 1e-4);
+  float denom = log(uDFar / uDNear);
+  float c = abs(denom) > 1e-6 ? 1.0 - clamp(log(z / uDNear) / denom, 0.0, 1.0) : 0.5;
+  if (uDepthColours > 0.5) {
+    // The depth picture's own colours (commands.rs depth_overlay): far (40, 74, 158) to near
+    // (255, 176, 96), times 0.72; the band, where the mask is at least half on, its yellow.
+    vec3 ramp = mix(vec3(40.0, 74.0, 158.0), vec3(255.0, 176.0, 96.0), c) / 255.0 * 0.72;
+    vColor = (uTint > 0.5 && bandWeight(c) >= 0.5) ? vec3(1.0, 230.0 / 255.0, 0.0) : ramp;
+  } else if (uTint > 0.5) {
     float w = bandWeight(c);
     vec3 inside = mix(aColor, vec3(1.0, 0.9, 0.0), 0.8);
     vColor = mix(aColor * 0.4, inside, w);
@@ -322,7 +332,7 @@ export class ScopeRenderer {
     const gl = this.gl;
     if (!gl) return;
     this.points = program(gl, POINT_VS, POINT_FS, [
-      "uMVP", "uEye", "uSize", "uDpr", "uDNear", "uDFar", "uBandNear", "uBandFar", "uBandFade", "uTint", "uPick",
+      "uMVP", "uEye", "uSize", "uDpr", "uDNear", "uDFar", "uBandNear", "uBandFar", "uBandFade", "uTint", "uDepthColours", "uPick",
     ]);
     this.quad = program(gl, QUAD_VS, QUAD_FS, ["uMVP", "uColor", "uAlpha", "uEdge"]);
     this.line = program(gl, LINE_VS, LINE_FS, ["uMVP"]);
@@ -436,6 +446,7 @@ export class ScopeRenderer {
       gl.uniform1f(p.uniforms.uBandFar, frame.far);
       gl.uniform1f(p.uniforms.uBandFade, frame.fade);
       gl.uniform1f(p.uniforms.uTint, frame.tint ? 1 : 0);
+      gl.uniform1f(p.uniforms.uDepthColours, frame.depthColours ? 1 : 0);
       gl.uniform1f(p.uniforms.uPick, 0);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);

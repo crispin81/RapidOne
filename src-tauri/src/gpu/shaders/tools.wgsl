@@ -482,7 +482,7 @@ fn vig_map_at(u: f32, v: f32) -> f32 {
 }
 
 // tools::Prepared::apply_after_mixer
-fn apply_after_mixer(c0: vec3f, u: f32, v: f32) -> vec3f {
+fn apply_after_mixer(c0: vec3f, u0: f32, v0: f32) -> vec3f {
     var c = c0;
     if on(R_PARAMETRIC) {
         let e = powf3(clamp(ap3(M(K_PP_TO), c), vec3f(0.0), vec3f(1.0)), 1.0 / 2.2);
@@ -524,6 +524,13 @@ fn apply_after_mixer(c0: vec3f, u: f32, v: f32) -> vec3f {
     if vignette != 0.0 {
         let rnd = P(R_VIG_ROUND);
         let aspect = P(R_ASPECT);
+        // Post-crop: on the finished picture (crop::through).
+        var u = u0;
+        var v = v0;
+        if on(R_VIG_FRAME) {
+            let q = ap3(M(R_VIG_FRAME_M), vec3f(u0, v0, 1.0));
+            if q.z > 1e-6 { u = q.x / q.z; v = q.y / q.z; } else { u = 1e3; v = 1e3; }
+        }
         var r: f32;
         if rnd > 0.0 {
             let k = rnd * P(K_VIG_ROUND_POS);
@@ -551,7 +558,14 @@ fn apply_after_mixer(c0: vec3f, u: f32, v: f32) -> vec3f {
         }
     }
     if P(R_ADAPTIVE) != 0.0 && on(R_VIG_MAP + 3u) {
-        a += P(R_ADAPTIVE) / 100.0 * P(TT_VIG_AMOUNT) * vig_map_at(u, v);
+        // Post-crop: the weights are on the finished picture (subject::VignetteMap::at_photo).
+        var mu = u0;
+        var mv = v0;
+        if on(R_VIG_MAP_FRAME) {
+            let q = ap3(M(R_VIG_MAP_FRAME_M), vec3f(u0, v0, 1.0));
+            if q.z > 1e-6 { mu = q.x / q.z; mv = q.y / q.z; } else { mu = 1e3; mv = 1e3; }
+        }
+        a += P(R_ADAPTIVE) / 100.0 * P(TT_VIG_AMOUNT) * vig_map_at(mu, mv);
     }
     if a != 0.0 {
         c = c * exp2(a);

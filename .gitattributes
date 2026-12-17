@@ -4,3 +4,4 @@
 *.ico binary
 *.icns binary
 *.bin binary
+*.onnx binary

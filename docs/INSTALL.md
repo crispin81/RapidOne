@@ -3,7 +3,7 @@
 Download the latest build for your system from the release page. The AI models for
 Edit (subject masks, denoise, Remove Lite, finding objects) are inside the installer, so
 those work straight away, offline. The **Retouch** tab downloads its AI engine the first
-time it opens: about 3 GB with an NVIDIA graphics card, about 1 GB without, once.
+time it opens: about 1 GB, once.
 
 These builds aren't code-signed yet, so your system may warn that the publisher is
 unverified on first launch. That's expected, not a sign anything's wrong.

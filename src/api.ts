@@ -10,6 +10,223 @@ import type { AutoTransform } from "./transform";
 import type { FullPreview, PhotoInfo, ScanProgress } from "./types";
 import { DEFAULT_CREATIVE, type Bokeh, type Creative, type Light } from "./creative";
 
+/** Astro Stack: a folder of FITS frames summed up from their headers (a Seestar `_sub` folder first). */
+export function astroScanFolder(folder: string): Promise<import("./stack").FolderSummary> {
+  return invoke("astro_scan_folder", { folder });
+}
+
+/** Astro Stack: stack a folder of FITS lights with seiza (Seestar first); progress comes as `astro-stack` events. */
+export function astroStack(folder: string, method: string, sigmaLow: number, sigmaHigh: number, keepBest: number): Promise<import("./stack").StackResult> {
+  return invoke("astro_stack", { folder, method, sigmaLow, sigmaHigh, keepBest });
+}
+
+/** DwarfLab: the session folders' raw frames, each session's line (Broadband | HO | SO; unset = from its files), with
+ * CALI_FRAME's matching dark when it's given. HO and SO sessions together come back as one SHO file. */
+export function astroStackDwarf(sessions: string[], lines: Record<string, string>, cali: string | null, method: string, sigmaLow: number, sigmaHigh: number, keepBest: number): Promise<import("./stack").StackResult> {
+  return invoke("astro_stack_dwarf", { sessions, lines, cali, method, sigmaLow, sigmaHigh, keepBest });
+}
+
+/** Stop a running stack. */
+/** A manual stack (your own camera): each row's masters built, every row aligned to the first's reference. */
+export function astroStackManual(
+  root: string,
+  rows: { name: string; lights: string; darks: string | null; flats: string | null; bias: string | null; line?: string | null }[],
+  method: string,
+  sigmaLow: number,
+  sigmaHigh: number,
+  keepBest: number,
+): Promise<import("./stack").StackResult[]> {
+  return invoke("astro_stack_manual", { root, rows, method, sigmaLow, sigmaHigh, keepBest });
+}
+
+export function astroStackCancel(): Promise<boolean> {
+  return invoke("astro_stack_cancel");
+}
+
+/** Listen to a running stack's progress lines. */
+/** Stretch's preview of a linear picture with all its settings (`stretch.rs`). */
+export interface StretchPreview {
+  url: string;
+  width: number;
+  height: number;
+  /** 256 bins of red, then green, then blue. */
+  histogram: number[];
+  /** StarNet's starless copy was used. */
+  starless: boolean;
+}
+
+/** What Deblur found and did on the last picture it ran on (`stretch.rs`), for Stretch's panel. */
+export interface DeblurReport {
+  starsFound: number;
+  starsMeasured: number;
+  starsTightened: number;
+  /** The stars' middle width before, px, and how long they are for their width (1: round). */
+  width: number;
+  elongation: number;
+  /** The re-blur check, in units of the stack's noise (about 1 or under: nothing invented). */
+  reblur: number;
+  engine: string;
+  /** Why it couldn't run, when it couldn't. */
+  error: string | null;
+}
+
+/** What Stretch's engine is doing right now ("" for nothing slow): GraXpert, Deblur, StarNet or HOO / Hubble. */
+export function astroStretchStage(): Promise<string> {
+  return invoke("astro_stretch_stage");
+}
+
+export function astroDeblurReport(): Promise<DeblurReport | null> {
+  return invoke("astro_deblur_report");
+}
+
+export function astroStretchPreview(path: string, params: ReturnType<typeof import("./stretch").stretchParams>): Promise<StretchPreview> {
+  return invoke("astro_stretch_preview", { path, params });
+}
+
+/** Stretch's six presets on the picture: a square thumbnail from the centre each, and the Levels each one sets. */
+export function astroStretchPresets(
+  path: string,
+  params: ReturnType<typeof import("./stretch").stretchParams>,
+  ids: string[],
+  size: number,
+): Promise<{ id: string; black: number; midtones: number; url: string }[]> {
+  return invoke("astro_stretch_presets", { path, params, ids, size });
+}
+
+/** Zoomed in: the part on screen (rect: left, top, right, bottom as fractions) at full resolution, as the final render has it. */
+export function astroStretchDetail(path: string, params: ReturnType<typeof import("./stretch").stretchParams>, rect: [number, number, number, number], width: number, height: number): Promise<string> {
+  return invoke("astro_stretch_detail", { path, params, rect, width, height });
+}
+
+/** The colour stack and its Ha partner beside a file (either may be the one given). */
+/** A colour stack's type read from its stars when its header doesn't say (`astro_type_guess`): `pick` only when
+ * certain, else null (ask). Null altogether when the header says (or it isn't a colour FITS). */
+export interface TypeGuess {
+  pick: "ho" | "broadband" | null;
+  reason: string;
+  starGbSpread: number | null;
+  nebulaGbSpread: number | null;
+  stars: number;
+  corrRb: number;
+  frames: number | null;
+}
+export function astroTypeGuess(path: string): Promise<TypeGuess | null> {
+  return invoke("astro_type_guess", { path });
+}
+
+export function astroStackPair(path: string): Promise<{ colour: string; ha: string | null; oiii: string | null; sii: string | null; dualBand: boolean; sho?: boolean; seestar?: boolean; soOnly?: boolean }> {
+  return invoke("astro_stack_pair", { path });
+}
+
+/** The mono narrowband set a stack belongs to (its Ha, OIII and SII stacks from one Stack run), if it's one. */
+/** Import and merge: stacks from elsewhere lined up by their stars onto `reference`'s grid (reference first). */
+export function astroAlignStacks(reference: string, others: string[]): Promise<string[]> {
+  return invoke("astro_align_stacks", { reference, others });
+}
+
+/** Other stacks in a stack's folder (FITS / TIFF stacks, not frames), each with a guessed type. */
+export function astroFolderStacks(path: string): Promise<{ path: string; kind: string | null }[]> {
+  return invoke("astro_folder_stacks", { path });
+}
+
+/**
+ * Mono R, G and B stacks (and an L stack) put together into one colour stack (Chris, 12 Dec), on one grid already:
+ * `<target>_RGB.fits` / `<target>_LRGB.fits` beside `namedAfter` (the R stack as picked). Returns its path.
+ */
+export function astroCombineRgb(red: string, green: string, blue: string, lum: string | null, namedAfter: string): Promise<string> {
+  return invoke("astro_combine_rgb", { red, green, blue, lum, namedAfter });
+}
+
+/** Import and merge (Chris, 15 Dec): an HO and an SO stack, lined up, as one SHO file beside `namedAfter`. */
+export function astroCombineSho(ho: string, so: string, namedAfter: string): Promise<string> {
+  return invoke("astro_combine_sho", { ho, so, namedAfter });
+}
+
+/** What a stack is (rgb, ha, oiii, sii; mono l, r, g, b; dual-band ho, so), from its name or header; null: unknown. */
+export function astroStackKind(path: string): Promise<string | null> {
+  return invoke("astro_stack_kind", { path });
+}
+
+export function astroNarrowbandSet(path: string): Promise<{ ha: string; oiii: string; sii: string | null } | null> {
+  return invoke("astro_narrowband_set", { path });
+}
+
+/** Saves a stack's 32-bit data beside it as `<name>.fits` (unless it's a FITS already, or one is there). */
+export function astroKeepFits(path: string): Promise<string> {
+  return invoke("astro_keep_fits", { path });
+}
+
+/** The move to Edit: the stack rendered through Stretch as one 32-bit, two-layer TIFF (Nebula, Stars); its FITS kept. */
+export function astroStretchRender(
+  path: string,
+  params: ReturnType<typeof import("./stretch").stretchParams>,
+): Promise<{ tif: string; fits: string | null }> {
+  return invoke("astro_stretch_render", { path, params });
+}
+
+/** StarNet 2 (downloaded on demand, licence accepted in the app): "ready", "not-installed" or "unsupported". */
+export function starnetStatus(): Promise<{ state: string; revision: string | null }> {
+  return invoke("starnet_status");
+}
+
+/** Downloads StarNet 2 from starnetastro.com and returns its licence text (nothing installed yet). */
+export function starnetPrepare(): Promise<string> {
+  return invoke("starnet_prepare");
+}
+
+export function onStarnetDownload(cb: (have: number, total: number) => void): Promise<UnlistenFn> {
+  return listen<[number, number]>("starnet-download", (e) => cb(e.payload[0], e.payload[1]));
+}
+
+export function starnetAccept(): Promise<{ state: string; revision: string | null }> {
+  return invoke("starnet_accept");
+}
+
+export function starnetDecline(): Promise<void> {
+  return invoke("starnet_decline");
+}
+
+/** GraXpert (Stretch's Background and Noise AI): installed and accepted, not yet, or no package here. */
+/** Astro's testing access, saved in the app's data folder (every run on this computer shares it). */
+export function astroAccess(): Promise<boolean> {
+  return invoke("astro_access");
+}
+
+/** Checks a typed code (only its fingerprint is in the app); when right, it's remembered on this computer. */
+export function astroAccessTry(code: string): Promise<boolean> {
+  return invoke("astro_access_try", { code });
+}
+
+export function graxpertStatus(): Promise<{ state: string; revision: string | null }> {
+  return invoke("graxpert_status");
+}
+
+/** Downloads GraXpert's release from GitHub and returns its licences' text (nothing installed yet). */
+export function graxpertPrepare(): Promise<string> {
+  return invoke("graxpert_prepare");
+}
+
+export function onGraxpertDownload(cb: (have: number, total: number) => void): Promise<() => void> {
+  return listen<[number, number]>("graxpert-download", (e) => cb(e.payload[0], e.payload[1]));
+}
+
+export function graxpertAccept(): Promise<{ state: string; revision: string | null }> {
+  return invoke("graxpert_accept");
+}
+
+export function graxpertDecline(): Promise<void> {
+  return invoke("graxpert_decline");
+}
+
+/** How far through seiza's refining passes the stack is (0–1), measured on Linux; none elsewhere. */
+export function onAstroStackRefine(cb: (f: number) => void): Promise<UnlistenFn> {
+  return listen<number>("astro-stack-refine", (e) => cb(e.payload));
+}
+
+export function onAstroStackProgress(cb: (p: import("./stack").StackProgress) => void): Promise<UnlistenFn> {
+  return listen<import("./stack").StackProgress>("astro-stack", (e) => cb(e.payload));
+}
+
 /** Resolves with the paths that failed to decode once the whole scan is done. */
 export function scanFolder(folder: string, scan: number): Promise<string[]> {
   return invoke("scan_folder", { folder, scan });
@@ -21,6 +238,16 @@ export function getFullPreview(path: string): Promise<FullPreview> {
 
 export function setRatingAndPick(path: string, rating: number, pick: boolean): Promise<void> {
   return invoke("set_rating_and_pick", { path, rating, pick });
+}
+
+/** Sets a photo's colour label in its `.rpd` ("" takes it off). */
+export function setLabel(path: string, label: string): Promise<void> {
+  return invoke("set_label", { path, label });
+}
+
+/** The computer's memory ran low (or recovered): memguard.rs has emptied Edit's caches. */
+export function onMemoryLow(handler: (m: { low: boolean; availableMb: number; totalMb: number }) => void): Promise<UnlistenFn> {
+  return listen<{ low: boolean; availableMb: number; totalMb: number }>("memory-low", (event) => handler(event.payload));
 }
 
 export function cancelScan(): Promise<void> {
@@ -263,6 +490,8 @@ export function engineSettingsFrom(
 ): RenderSettings {
   const settings = {
     ...Object.fromEntries(ENGINE_SLIDERS.map((k) => [k, values[k] ?? 0])),
+    // Astro's Cast (8 Dec): sent only when set, so every other photo's settings stay exactly as they were.
+    ...(values.cast ? { cast: values.cast } : {}),
     // A user's own profile: by name, falling back to Shinobi Colour where it
     // doesn't cover the camera. Adobe's two ids go as they are (the engine
     // asks for the user's profiles of those names).
@@ -295,6 +524,9 @@ export function engineSettingsFrom(
   if (lensOn > 0) (settings as Record<string, unknown>).lensRev = lensPrefs.rev;
   // Defringe (Lens menu): Lightroom's Amount and hue range per colour.
   for (const id of DEFRINGE_IDS) (settings as Record<string, unknown>)[id] = values[id] ?? DEFRINGE_NEUTRALS[id];
+  // An edit saved before the vignette followed the crop keeps it on the whole photo (sidecar.ts).
+  if ((values.vignetteWholeFrame ?? 0) > 0) (settings as Record<string, unknown>).vignetteWholeFrame = 1;
+  if ((values.adaptiveWholeFrame ?? 0) > 0) (settings as Record<string, unknown>).adaptiveWholeFrame = 1;
   if (withWhiteBalance) {
     settings.temperature = values.temperature;
     settings.tint = values.tint;
@@ -486,8 +718,8 @@ export function ratedSubfolder(folder: string): Promise<string | null> {
   return invoke("rated_subfolder", { folder });
 }
 
-/** The stars and pick of these photos as their sidecars now say (after rating in Cull), as [path, rating, pick]. */
-export function readFlags(paths: string[]): Promise<[string, number, boolean][]> {
+/** The stars, pick and colour label of these photos as their sidecars now say (after rating in Cull), as [path, rating, pick, label]. */
+export function readFlags(paths: string[]): Promise<[string, number, boolean, string][]> {
   return invoke("read_flags", { paths });
 }
 
@@ -523,6 +755,11 @@ export function findObjects(path: string, words: string, area?: [number, number,
 }
 
 /** Develops a photo into the engine's cache ahead of time (a neighbour of the one on screen). */
+/** Tells the engine which photo the viewer has open, so work queued for photos already left gives up. */
+export function setOpenPhoto(path: string): Promise<void> {
+  return invoke("set_open_photo", { path });
+}
+
 export function prefetchScene(path: string): Promise<void> {
   return invoke("prefetch_scene", { path });
 }
@@ -586,9 +823,47 @@ export function writeSidecar(path: string, contents: string): Promise<void> {
 
 /** Finds the photo's subject mask in the background (for the subject-aware vignette). */
 /** A mask (any kind, combined or not) as a red overlay over the whole frame (PNG data URL); null without what it needs. */
-export function maskOverlay(path: string, mask: import("./gradients").Gradient, long?: number): Promise<string | null> {
+export function maskOverlay(path: string, mask: import("./gradients").Gradient, long?: number, settings?: RenderSettings | null): Promise<string | null> {
   // `long`: the overlay's long side in pixels, as big as the photo is on screen (1024..4096).
-  return invoke("mask_overlay", { path, mask, long: long ? Math.round(long) : null });
+  // `settings`: the photo's, for the exposure a luminosity or colour mask reads its colours at.
+  return invoke("mask_overlay", { path, mask, long: long ? Math.round(long) : null, settings: settings ?? null });
+}
+
+/** Where a mask's pin goes: the point deepest inside what it masks (fractions of the photo), null
+ *  when it's nowhere over half. `settings`: as `maskOverlay`'s. */
+export function maskPin(path: string, mask: import("./gradients").Gradient, settings?: RenderSettings | null): Promise<[number, number] | null> {
+  return invoke("mask_pin", { path, mask, settings: settings ?? null });
+}
+
+/** An Object mask's object: what was painted round or over (`strokes`, as a brush mask's), found
+ *  on the photo; a PNG (base64) over the whole upright uncropped photo, or null if nothing's there. */
+export function objectMask(path: string, strokes: import("./gradients").Stroke[]): Promise<string | null> {
+  return invoke("object_mask", { path, strokes });
+}
+
+/** A Parts mask's people parts (`parts`: PEOPLE_PARTS ids) found on the photo: a PNG (base64) over
+ *  the whole upright uncropped photo. Rejects with a reason (the parts model not installed). */
+export function partsMask(path: string, parts: string[], people?: number[]): Promise<string | null> {
+  // `people`: just these people (`peopleOn`'s order); none or empty: everyone.
+  return invoke("parts_mask", { path, parts, people: people?.length ? people : null });
+}
+
+/** The people on the photo, left to right: each one's head box [x0, y0, x1, y1], fractions of the
+ *  upright uncropped photo (Person 1 is the first). Empty without a subject or the parts model. */
+export function peopleOn(path: string): Promise<[number, number, number, number][]> {
+  return invoke("people_on", { path });
+}
+
+/** The photo's subject mask of just the people `people` (PNG, base64), for a People mask with some
+ *  people picked; null without a subject. */
+export function peopleSubject(path: string, people: number[]): Promise<string | null> {
+  return invoke("people_subject", { path, people });
+}
+
+/** The photo's colour at a position (fractions of the upright, uncropped photo) as the luminosity
+ *  and colour masks read it: OKLab (lightness 0..1, a, b), at the photo's exposure (`settings`). */
+export function rangeAt(path: string, x: number, y: number, settings?: RenderSettings | null): Promise<[number, number, number]> {
+  return invoke("range_at", { path, x, y, settings: settings ?? null });
 }
 
 /** The photo's subject mask as a PNG (base64), to freeze into a combined mask when it's copied. */
@@ -847,8 +1122,56 @@ export function exportPhoto(
   out: string,
   format: "jpeg" | "tiff",
   longEdge: number | null,
+  /** Astro's layered TIFF with its TIF layers edited: each layer's own edit (layers left out otherwise). */
+  layers: LayerRender[] | null = null,
 ): Promise<string> {
-  return invoke("export_photo", { path, settings, out, format, longEdge });
+  return invoke("export_photo", { path, settings, out, format, longEdge, ...(layers ? { layers } : {}) });
+}
+
+/** A layer of astro's layered TIFF (layertiff.rs): its name and how it goes onto the ones below. */
+export interface TifLayer {
+  name: string;
+  blend: string;
+}
+
+/** One layer as Edit renders it: its own edit, its eye, its blend. */
+export interface LayerRender {
+  name: string;
+  settings: RenderSettings;
+  visible: boolean;
+  blend: string;
+}
+
+/** The photo's TIF layers (bottom first), or null when it isn't Stretch's layered TIFF. */
+export function astroTifLayers(path: string): Promise<TifLayer[] | null> {
+  return invoke("astro_tif_layers", { path });
+}
+
+/** The key Edit's per-photo state keeps one layer's edit under (no real file has a NUL in its path). */
+export function tifLayerPath(file: string, name: string): string {
+  return `${file}\u0000layer:${name}`;
+}
+
+/** Whether a key is one layer's (`tifLayerPath`), not a photo. */
+export function isTifLayerPath(path: string): boolean {
+  return path.includes("\u0000layer:");
+}
+
+/** Edit's picture of a layered TIFF: each layer rendered with its own edit, put together (render_layers). */
+export function renderLayers(path: string, layers: LayerRender[], interactive = false, shownLong?: number): Promise<DevelopedPreview> {
+  return invoke("render_layers", { path, layers, interactive, shownLong: shownLong ?? null });
+}
+
+/** Zoomed-in detail of a layered TIFF at full resolution, each layer with its own edit (render_layers_detail). */
+export function renderLayersDetail(
+  path: string,
+  layers: LayerRender[],
+  rect: [number, number, number, number],
+  width: number,
+  height: number,
+  interactive = false,
+): Promise<string> {
+  return invoke("render_layers_detail", { path, layers, rect, width, height, interactive });
 }
 
 /** An Auto Style style (a model learned from the photographer's edits). */
@@ -1037,4 +1360,126 @@ export function tabletStatus(): Promise<TabletLinkInfo> {
 /** The folder and photo open in Edit and the photo's engine settings, for RapidOne Streaming. */
 export function tabletSetPhoto(folder: string | null, path: string | null, settings: unknown): Promise<void> {
   return invoke("remote_set_photo", { folder, path, settings });
+}
+
+/** Upscale (the photo menu's 1.5x / 2x, `upscale.rs`): whether its model (RealPLKSR, MIT) is here,
+ *  and the size of the one-time download if not. */
+export interface UpscalerStatus {
+  installed: boolean;
+  download_bytes: number;
+}
+export function upscalerStatus(): Promise<UpscalerStatus> {
+  return invoke("upscaler_status");
+}
+/** Downloads the upscaler's model; `onProgress` gets bytes done / total. Rejects with "cancelled" if stopped. */
+export async function downloadUpscaler(onProgress: (done: number, total: number, checking: boolean) => void): Promise<void> {
+  const unlisten = await listen<{ done: number; total: number; checking: boolean }>("upscaler-download", (e) => onProgress(e.payload.done, e.payload.total, e.payload.checking));
+  try {
+    await invoke("download_upscaler");
+  } finally {
+    unlisten();
+  }
+}
+export function cancelUpscalerDownload(): Promise<void> {
+  return invoke("cancel_upscaler_download");
+}
+export type UpscaleFactor = "1.5" | "2";
+/** What one Upscale made. */
+export interface UpscaleMade {
+  path: string;
+  width: number;
+  height: number;
+  seconds: number;
+  device: string;
+}
+/** Upscales `path` (its original, before edits) into a new file beside it, the edit copied across.
+ *  `taken`: paths the library has (never written over). Rejects with "cancelled" if stopped. */
+export async function upscalePhoto(path: string, factor: UpscaleFactor, taken: string[], onProgress: (p: number, what: string) => void): Promise<UpscaleMade> {
+  const unlisten = await listen<{ path: string; progress: number; what: string }>("upscale-progress", (e) => {
+    if (e.payload.path === path) onProgress(e.payload.progress, e.payload.what);
+  });
+  try {
+    return await invoke("upscale_photo", { path, factor, taken });
+  } finally {
+    unlisten();
+  }
+}
+export function cancelUpscale(): Promise<void> {
+  return invoke("cancel_upscale");
+}
+export function releaseUpscaler(): Promise<void> {
+  return invoke("release_upscaler");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Astro Edit's 3D Fly-through (flythrough.rs, Chris 13 Dec): the layered TIFF as a parallax video.
+// ---------------------------------------------------------------------------------------------
+
+export interface FlyThroughOptions {
+  landscape: boolean;
+  portrait: boolean;
+  /** Landscape at 3840×2160 instead of 1920×1080. */
+  uhd: boolean;
+  /** Seconds of fly-through, 8–60. */
+  duration: number;
+  /** Depth factor (1 = as designed, 0 = flat). */
+  depth: number;
+  /** Push in factor (1 = as designed, 0 = no zoom). */
+  push: number;
+  /** Fractions of the picture's width and height, or null. */
+  focus: [number, number] | null;
+  reveal: boolean;
+  quality: "standard" | "high";
+}
+
+export interface FlyThroughPrepared {
+  key: string;
+  width: number;
+  height: number;
+  stars: number;
+  /** Edit's picture, small (a JPEG data URL). */
+  still: string;
+}
+
+export interface FlyThroughFrame {
+  image: string;
+  /** The most magnification over the clip (output px per picture px). */
+  magnification: number;
+  /** Over about 3x: the video gets soft. */
+  soft: boolean;
+  /** The part of the picture this frame shows (left, top, right, bottom), as fractions. */
+  view: [number, number, number, number];
+}
+
+/** Renders Edit's picture (and its Nebula, and its stars) at full size once, for the dialog's preview and render. */
+export function flythroughPrepare(path: string, layers: LayerRender[]): Promise<FlyThroughPrepared> {
+  return invoke("flythrough_prepare", { path, layers });
+}
+
+export function flythroughPreview(key: string, output: "landscape" | "portrait", options: FlyThroughOptions, t: number): Promise<FlyThroughFrame> {
+  return invoke("flythrough_preview", { key, output, options, t });
+}
+
+/** Renders the chosen videos next to the TIFF; resolves with the files written. Progress: "flythrough-progress". */
+/** `saveTo`: the file the save dialog picked (one video); null saves next to the TIFF. */
+export function flythroughRender(key: string, path: string, options: FlyThroughOptions, label: string | null, saveTo: string | null = null): Promise<string[]> {
+  return invoke("flythrough_render", { key, path, options, label, saveTo });
+}
+
+/** The dialog closed: the engine lets its full-size pictures go. */
+export function flythroughRelease(): Promise<void> {
+  return invoke("flythrough_release");
+}
+
+export function flythroughCancel(): Promise<void> {
+  return invoke("flythrough_cancel");
+}
+
+/** Whether ffmpeg (the video encoder) was found. */
+export function flythroughFfmpeg(): Promise<boolean> {
+  return invoke("flythrough_ffmpeg");
+}
+
+export function onFlythroughProgress(cb: (p: { fraction: number; message: string }) => void): Promise<UnlistenFn> {
+  return listen<{ fraction: number; message: string }>("flythrough-progress", (e) => cb(e.payload));
 }

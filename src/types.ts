@@ -7,6 +7,8 @@ export interface PhotoInfo {
   /** -1 = rejected, 0 = none, 1-5 = stars. */
   rating: number;
   pick: boolean;
+  /** Its colour label ("Red", "Yellow", "Green", "Blue", "Purple"; "" or absent = none): labels.ts. */
+  label?: string;
   /** Its saved picture is rendered with its current edit (the sparkle, after a reopen). */
   rendered?: boolean;
   /** It has an edit when the folder was read (the "edited" icon until its edit is loaded). */

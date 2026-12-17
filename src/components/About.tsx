@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Coffee, Globe, X } from "lucide-react";
 import { openExternal } from "../openExternal";
 import aboutPhoto from "../assets/about.jpg";
+import aboutAstroPhoto from "../assets/about-astro.jpg";
+import { HomeModeContext, shownOnlyInAstro } from "../astroMode";
 
 export const COFFEE_URL = "https://buymeacoffee.com/chriscorkphotography";
 const WEBSITE_URL = "https://www.chriscorkphotography.co.uk";
@@ -12,7 +14,7 @@ const AGPL_URL = "https://www.gnu.org/licenses/agpl-3.0.html";
 
 /** One thing the app uses: its name, licence, what it does here, and where it's from. */
 type Item = { name: string; licence: string; does: string; url: string };
-/** A part of the app (Cull, Edit, Retouch, or the shell around them), by category. */
+/** A part of the app (Cull, Edit, Retouch, Astro, or the shell around them), by category. */
 type Part = { title: string; intro: string; groups: { heading: string; items: Item[] }[] };
 
 const PARTS: Part[] = [
@@ -50,8 +52,10 @@ const PARTS: Part[] = [
           { name: "BiRefNet (lite)", licence: "MIT", does: "The Subject mask, the subject-aware vignette, and keeping people out of removals", url: "https://github.com/ZhengPeng7/BiRefNet" },
           { name: "SCUNet", licence: "Apache-2.0", does: "AI noise reduction (and the small model trained from it)", url: "https://github.com/cszn/SCUNet" },
           { name: "LaMa", licence: "Apache-2.0", does: "Fills in what Remove (CPU) takes away", url: "https://github.com/advimman/lama" },
+          { name: "RealPLKSR", licence: "MIT", does: "Upscale (1.5x / 2x)", url: "https://github.com/dslisleedh/PLKSR" },
           { name: "RORem (optional download)", licence: "Apache-2.0 code; weights CreativeML OpenRAIL++-M (from Stable Diffusion XL), converted to ONNX by RapidOne", does: "Fills in what Remove (GPU) takes away, on the graphics card", url: "https://github.com/leeruibin/RORem" },
-          { name: "MobileSAM", licence: "MIT", does: "Outlines the object in a box drawn for Remove", url: "https://github.com/ChaoningZhang/MobileSAM" },
+          { name: "MobileSAM", licence: "MIT", does: "Outlines the object in a box drawn for Remove, and finds the object painted for an Object mask", url: "https://github.com/ChaoningZhang/MobileSAM" },
+          { name: "MediaPipe Multi-class Selfie Segmentation", licence: "Apache-2.0, converted to ONNX by RapidOne", does: "Finds face skin, body skin, hair and clothes for the People parts mask", url: "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter" },
           { name: "Grounding DINO (tiny)", licence: "Apache-2.0", does: "Finds objects by name for Remove (\"sign\", \"bin\")", url: "https://github.com/IDEA-Research/GroundingDINO" },
         ],
       },
@@ -98,6 +102,33 @@ const PARTS: Part[] = [
           { name: "Transformers, Hugging Face Hub", licence: "Apache-2.0", does: "Loads and downloads the models", url: "https://huggingface.co/docs/transformers" },
           { name: "Pillow, tifffile", licence: "MIT-CMU / BSD-3-Clause", does: "Reads and writes images, 16-bit TIFFs", url: "https://python-pillow.org" },
           { name: "uv", licence: "MIT / Apache-2.0", does: "Sets up the retouching engine on first run", url: "https://github.com/astral-sh/uv" },
+        ],
+      },
+    ],
+  },
+  {
+    title: "Astro",
+    intro: "Astro mode: stacking a night's frames, then stretching and separating stars from nebula.",
+    groups: [
+      {
+        heading: "Stacking",
+        items: [
+          { name: "seiza", licence: "Apache-2.0 (unmodified; its licences and credits ship in the licences/seiza folder)", does: "Stacks the frames: registers them on the stars, weights and rejects outliers", url: "https://github.com/theatrus/seiza" },
+          { name: "Inter (inside seiza)", licence: "SIL Open Font License 1.1", does: "The typeface built into the seiza program", url: "https://github.com/rsms/inter" },
+          { name: "Constellation Lines dataset (inside seiza)", licence: "CC BY 4.0", does: "Copyright (c) 2005-2023 Marc van der Sluys, hemel.waarnemen.com, DOI 10.5281/zenodo.10397192; built into the seiza program, unmodified", url: "https://github.com/MarcvdSluys/ConstellationLines" },
+        ],
+      },
+      {
+        heading: "Fly-through videos",
+        items: [
+          { name: "FFmpeg (version 8.0.1) with x264", licence: "GPL-2.0-or-later (this build includes x264). Unmodified; licences, build settings and where to get the exact source are in the licences/ffmpeg folder, and the source is attached to each release", does: "Encodes the 3D Fly-through's frames into MP4 videos. Bundled as its own program (rapidone-ffmpeg), started by RapidOne", url: "https://ffmpeg.org" },
+        ],
+      },
+      {
+        heading: "Optional downloads",
+        items: [
+          { name: "StarNet 2 (version 2.6.2), by Mikita Misiura", licence: "Its own licence, shown in full for acceptance before it installs", does: "Separates the stars from the nebula in Stretch. Downloaded from its official site and run as its own program; not part of RapidOne", url: "https://www.starnetastro.com" },
+          { name: "GraXpert (version 4.0.0), by the GraXpert Development Team", licence: "GPL-3.0; its Background Extraction and Denoising AI models CC BY-NC-SA 4.0. All three licences are shown before it installs", does: "Takes out the background gradient and the noise in Stretch. Downloaded from its official releases and run as its own program; not part of RapidOne", url: "https://github.com/Dark-Matters-Astro/GraXpert" },
         ],
       },
     ],
@@ -155,10 +186,13 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
 
 /**
  * About RapidOne: Chris's photo on the left; on the right who made it, links, the licence,
- * and everything each part (Cull, Edit, Retouch, the app) is built on, by category, with
+ * and everything each part (Cull, Edit, Retouch, Astro, the app) is built on, by category, with
  * each one's licence and what it does here. Esc or a click outside closes it.
  */
 export default function About({ onClose }: { onClose: () => void }) {
+  // Astro mode shows the Pleiades instead of the portrait (astroMode.tsx ASTRO_ADDS); photography is unchanged.
+  const homeMode = useContext(HomeModeContext)?.homeMode ?? "photography";
+  const astroPhoto = shownOnlyInAstro(homeMode, "aboutPhoto");
   const [version, setVersion] = useState<string | null>(null);
   useEffect(() => {
     getVersion().then(setVersion, () => undefined);
@@ -181,7 +215,11 @@ export default function About({ onClose }: { onClose: () => void }) {
           <X size={15} />
         </button>
         <div className="about-box__photo">
-          <img src={aboutPhoto} alt="A portrait by Chris Cork Photography" draggable={false} />
+          {astroPhoto ? (
+            <img src={aboutAstroPhoto} alt="The Pleiades (M45), by Chris Cork Photography" draggable={false} style={{ objectPosition: "50% 50%" }} />
+          ) : (
+            <img src={aboutPhoto} alt="A portrait by Chris Cork Photography" draggable={false} />
+          )}
           <div className="about-box__watermark">Chris Cork Photography</div>
         </div>
         <div className="about-box__text">

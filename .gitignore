@@ -11,6 +11,9 @@ Thumbs.db
 # Except our own noise model (12 MB, distilled from SCUNet, Apache-2.0), which lives only here.
 models/*
 !models/denoise-student.onnx
+# The Parts mask's people parts model (MediaPipe Multi-class Selfie Segmentation, Apache-2.0), converted to
+# ONNX by scripts/convert-selfie-parts.py: committed (16 MB) so every build and installer has it (Chris, 7 Dec).
+!models/selfie-multiclass-256.onnx
 __pycache__/
 
 # Release builds: uv and RapidRetouch's engine source, staged by scripts/prepare-release.sh.
@@ -24,3 +27,5 @@ release/
 # Before/after comparison pictures (local only, never committed).
 comparisons/
 src-tauri/target-*/
+# scripts/build-ffmpeg.sh: the sources and its build.
+src-tauri/ffmpeg-build/

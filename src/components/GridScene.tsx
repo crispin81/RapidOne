@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import storr from "../assets/backdrop/storr.jpg";
 
 /**
@@ -39,7 +39,13 @@ export interface Box {
   b: number;
 }
 
-const MIDDLE_HALF: Box = { l: INNER, t: INNER, r: 100 - INNER, b: 100 - INNER };
+/**
+ * The home screen's picture inset (0-100 box): 20% bigger than the middle half
+ * (60% of the width and height; Chris, 26 Nov). The editor's photo stays on INNER's rings.
+ */
+const HOME_INNER = 20;
+
+const MIDDLE_HALF: Box = { l: HOME_INNER, t: HOME_INNER, r: 100 - HOME_INNER, b: 100 - HOME_INNER };
 
 /**
  * The corridor's lines (SVG path, 0-100 box): floor, ceiling, walls and the
@@ -83,9 +89,10 @@ export function corridorFalloff(p: Box): CSSProperties {
 /**
  * `image`: the picture to show (the photo being edited on the home screen);
  * Storr by default. `bottomInset`: the slider panel's height docked over the
- * bottom; the corridor runs on under it, the picture stays above it.
+ * bottom; the corridor runs on under it, the picture stays above it. `children`: drawn over the
+ * picture, filling its frame (the stacking view's landing outline).
  */
-export default function GridScene({ image, bottomInset = 0 }: { image?: string; bottomInset?: number }) {
+export default function GridScene({ image, bottomInset = 0, children }: { image?: string; bottomInset?: number; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 1200, h: 800 });
   // The picture on screen and its shape (width / height). A new picture goes up only once it's
@@ -118,7 +125,7 @@ export default function GridScene({ image, bottomInset = 0 }: { image?: string; 
   }, []);
   // The middle half of the area above the panel, in the 0-100 box...
   const above = Math.max(0.2, 1 - bottomInset / size.h);
-  const middle: Box = { l: INNER, r: 100 - INNER, t: INNER * above, b: (100 - INNER) * above };
+  const middle: Box = { l: HOME_INNER, r: 100 - HOME_INNER, t: HOME_INNER * above, b: (100 - HOME_INNER) * above };
   // ...and the picture's own shape fitted inside it, so a portrait or a
   // panorama isn't cropped, and the corridor runs to its edges (as in the editor).
   const end = aspect ? fitBox(middle, aspect, size.w, size.h) : middle;
@@ -132,6 +139,7 @@ export default function GridScene({ image, bottomInset = 0 }: { image?: string; 
         style={{ left: `${end.l}%`, top: `${end.t}%`, width: `${end.r - end.l}%`, height: `${end.b - end.t}%` }}
       >
         {shown && <img src={shown} alt="" draggable={false} style={shown !== storr ? { objectPosition: "center" } : undefined} />}
+        {children}
       </div>
     </div>
   );

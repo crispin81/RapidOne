@@ -56,13 +56,22 @@ pub fn settings_key(path: &str, settings: &RenderSettings) -> String {
 }
 
 impl MeasuredCache {
-    pub fn put(&self, key: String, m: Measured) {
+    /// Kept, and handed back (so a caller needn't look it up again: memguard.rs may empty the
+    /// cache in between, and the lookup then gave empty measures).
+    pub fn put(&self, key: String, m: Measured) -> Arc<Measured> {
+        let m = Arc::new(m);
         let mut e = self.entries.lock().unwrap();
         e.retain(|(k, _)| *k != key);
-        e.push((key, Arc::new(m)));
+        e.push((key, m.clone()));
         if e.len() > MEASURED_KEPT {
             e.remove(0);
         }
+        m
+    }
+
+    /// All dropped (memory low, memguard.rs).
+    pub fn clear(&self) {
+        self.entries.lock().unwrap().clear();
     }
 
     pub fn get(&self, key: &str) -> Option<Arc<Measured>> {
@@ -367,6 +376,7 @@ pub fn prepare_area(
     s.region = Some(Arc::new(Region {
         frame: Frame { x0: ax0 as f32 * ps, y0: ay0 as f32 * ps_y, full_w: w as f32 * ps, full_h: h as f32 * ps_y },
         measured,
+        geometry: (settings.crop, settings.keystone),
     }));
     s.measure_into = None;
     // Patches and removals are done above, in order (render_image would do the removals again).
@@ -375,7 +385,9 @@ pub fn prepare_area(
     s.keystone = crate::keystone::Keystone::default();
     if s.tools.adaptive_vignette != 0.0 && s.tools.vignette_map.is_none() {
         let mask = preview.subject_mask.get_or_init(|| crate::mask::subject(&preview.image).map(Arc::new));
-        s.tools.vignette_map = mask.as_ref().and_then(|m| crate::subject::from_mask(m, preview.image.width, preview.image.height)).map(Arc::new);
+        // On the shown (finished) picture, from the whole photo's geometry (`settings`, not the part's).
+        let frame = crate::subject::frame_for(settings, preview.image.width, preview.image.height);
+        s.tools.vignette_map = mask.as_ref().and_then(|m| crate::subject::from_mask_framed(m, preview.image.width, preview.image.height, frame)).map(Arc::new);
     }
     if s.subject_mask.is_none() && (s.gradients.iter().any(crate::gradient::needs_subject) || (s.creative.bokeh.enabled && (s.creative.bokeh.focus_auto || s.creative.bokeh.protect_subject > 0.0)) || (s.creative.mist.enabled && s.creative.mist.protect_subject > 0.0)) {
         s.subject_mask = preview.subject_refined();

@@ -146,6 +146,13 @@ pub fn develop_superpixel(path: &Path) -> Result<Developed, String> {
     let decode_ms = started.elapsed().as_millis();
     let started = Instant::now();
 
+    // A linear DNG with no picture of its own inside (Upscale's from a RAW that had none): developed
+    // and rendered as Edit shows it, at a preview's size. Every other RAW goes on below as before.
+    if matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw) {
+        let scene = develop_scene(path, 2048)?;
+        let image = crate::commands::render_image(&scene, &crate::pipeline::RenderSettings::default());
+        return Ok(Developed { image, camera: scene.camera.clone(), decode_ms, develop_ms: started.elapsed().as_millis() });
+    }
     let cfa = match &raw.photometric {
         RawPhotometricInterpretation::Cfa(config) => config.cfa.clone(),
         _ => return Err("not a colour-filter-array RAW (e.g. a linear DNG) - not supported yet".into()),
@@ -470,7 +477,8 @@ pub fn develop_scene_export(path: &Path, max_dim: usize) -> Result<Scene, String
 
 fn develop_scene_with(path: &Path, max_dim: usize, always_full: bool) -> Result<Scene, String> {
     // A TIFF or JPEG is opened as it is (imagefile.rs), not developed from sensor data.
-    if crate::imagefile::is_image_file(path) {
+    // So is one layer of astro's layered TIFF (its layer path, layertiff.rs).
+    if crate::imagefile::is_image_file(path) || crate::layertiff::is_layer_path(path) {
         return crate::imagefile::develop_scene(path, max_dim);
     }
     let started = Instant::now();
@@ -488,6 +496,13 @@ fn develop_scene_with(path: &Path, max_dim: usize, always_full: bool) -> Result<
     let started = Instant::now();
     let p_demosaic = crate::prof::span("decode: demosaic");
 
+    // A linear DNG (three colours a pixel, already demosaiced: e.g. Upscale's, `upscale.rs`): no
+    // demosaic, the same scene steps from there. Every other RAW goes on below exactly as before.
+    if matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw) {
+        drop(p_demosaic);
+        let offset = rapidone_baseline_exposure(decoder.as_ref());
+        return linear_scene(raw, max_dim, always_full, orientation, lens_shot, offset, decode_ms, started);
+    }
     let cfa = match &raw.photometric {
         RawPhotometricInterpretation::Cfa(config) => config.cfa.clone(),
         _ => return Err("not a colour-filter-array RAW (e.g. a linear DNG) - not supported yet".into()),
@@ -627,6 +642,112 @@ fn develop_scene_with(path: &Path, max_dim: usize, always_full: bool) -> Result<
     })
 }
 
+/// A linear DNG's scene (see `develop_scene_with`): its three channels are the sensor's own values,
+/// so they're white balanced and go through `pipeline::scene_from_camera` (highlight rebuild, camera
+/// colour) as a demosaiced RAW's do. Shrunk by whole blocks first (averaged, in linear light) when a
+/// small scene is wanted, as the superpixel path does for a CFA RAW.
+#[allow(clippy::too_many_arguments)]
+fn linear_scene(
+    mut raw: RawImage,
+    max_dim: usize,
+    always_full: bool,
+    orientation: u16,
+    lens: Option<crate::lensprofile::LensShot>,
+    exposure_offset: f32,
+    decode_ms: u128,
+    started: Instant,
+) -> Result<Scene, String> {
+    use rayon::prelude::*;
+    if raw.cpp != 3 {
+        return Err(format!("a linear DNG with {} channels isn't supported", raw.cpp));
+    }
+    raw.apply_scaling().map_err(|e| e.to_string())?;
+    let RawImageData::Float(data) = &raw.data else {
+        return Err("scaling didn't produce float data".into());
+    };
+    let area: Rect = raw.crop_area.or(raw.active_area).unwrap_or_else(|| Rect::new(rawler::imgop::Point::new(0, 0), raw.dim()));
+    let (ax, ay, aw, ah) = (area.p.x, area.p.y, area.d.w, area.d.h);
+    if aw == 0 || ah == 0 {
+        return Err("empty image area".into());
+    }
+    let wb = if raw.wb_coeffs[0].is_nan() || raw.wb_coeffs[1] <= 0.0 {
+        [1.0, 1.0, 1.0]
+    } else {
+        let g = raw.wb_coeffs[1];
+        [raw.wb_coeffs[0] / g, 1.0, raw.wb_coeffs[2] / g]
+    };
+    let sensor_long = aw.max(ah);
+    let block = if always_full { 1 } else { (sensor_long / max_dim.max(1)).max(1) };
+    let (out_w, out_h) = (aw / block, ah / block);
+    let width = raw.width;
+    let cam: Vec<[f32; 3]> = (0..out_w * out_h)
+        .into_par_iter()
+        .map(|i| {
+            let (bx, by) = (ax + (i % out_w) * block, ay + (i / out_w) * block);
+            let mut sum = [0.0f32; 3];
+            for dy in 0..block {
+                let row = (by + dy) * width;
+                for dx in 0..block {
+                    let j = (row + bx + dx) * 3;
+                    sum[0] += data[j];
+                    sum[1] += data[j + 1];
+                    sum[2] += data[j + 2];
+                }
+            }
+            let n = (block * block) as f32;
+            std::array::from_fn(|c| sum[c] / n * wb[c])
+        })
+        .collect();
+    let white_balance = white_balance_of(&raw, wb);
+    let to_rec2020 = white_balance.map(|w| w.camera_to_rec2020(w.shot_kelvin, w.shot_tint)).unwrap_or_else(|| camera_to_rec2020(&raw));
+    let mut scene = crate::pipeline::scene_from_camera(out_w, out_h, &cam, wb, &to_rec2020).downscaled(max_dim).oriented(orientation);
+    scene.source_long = sensor_long;
+    Ok(Scene {
+        image: scene,
+        camera: format!("{} {}", raw.clean_make, raw.clean_model),
+        make: raw.clean_make.clone(),
+        wb: white_balance,
+        exposure_offset,
+        display_referred: false,
+        lens,
+        decode_ms,
+        develop_ms: started.elapsed().as_millis(),
+        subject_mask: std::sync::OnceLock::new(),
+        subject_refined: std::sync::OnceLock::new(),
+        depth_map: std::sync::OnceLock::new(),
+        scene3d: std::sync::OnceLock::new(),
+        scene_refined: std::sync::OnceLock::new(),
+        denoised: std::sync::OnceLock::new(),
+        colour_cleaned: Default::default(),
+    })
+}
+
+/// The BaselineExposure (stops) of a DNG RapidOne wrote (Upscale carries a Fujifilm photo's own
+/// exposure offset in it); 0 for any other file, whose BaselineExposure means something else.
+fn rapidone_baseline_exposure(decoder: &dyn rawler::decoders::Decoder) -> f32 {
+    use rawler::decoders::WellKnownIFD;
+    use rawler::formats::tiff::Value;
+    let ours = decoder
+        .ifd(WellKnownIFD::Root)
+        .ok()
+        .flatten()
+        .and_then(|ifd| ifd.get_entry(rawler::tags::TiffCommonTag::Software).cloned())
+        .is_some_and(|e| matches!(&e.value, Value::Ascii(a) if a.first().is_some_and(|s| s.starts_with("RapidOne"))));
+    if !ours {
+        return 0.0;
+    }
+    decoder
+        .ifd(WellKnownIFD::VirtualDngRootTags)
+        .ok()
+        .flatten()
+        .and_then(|ifd| ifd.get_entry(rawler::tags::DngTag::BaselineExposure).cloned())
+        .and_then(|e| match e.value {
+            Value::SRational(v) => v.first().filter(|r| r.d != 0).map(|r| r.n as f32 / r.d as f32),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
 /// Decodes just enough to inspect a RAW's metadata (developer tools).
 pub fn decode_for_info(path: &Path) -> Result<RawImage, String> {
     let mut raw = rawler::decode_file(path).map_err(|e| e.to_string())?;
@@ -667,5 +788,10 @@ pub fn white_balance_of(raw: &RawImage, wb: [f32; 3]) -> Option<crate::whitebala
 /// Fuji samples, the brightness Lightroom gives matches -(bias + 0.72) within
 /// ~0.1 stop (GFX 100 II -1.72 -> +1.0, X-T30 +0.28 -> -1.0).
 fn exposure_offset(raf: &[u8]) -> f32 {
-    crate::fuji::exposure_info(raf).and_then(|e| e.raw_exposure_bias).map(|b| -(b + 0.72)).unwrap_or(0.0)
+    fuji_exposure_offset(raf).unwrap_or(0.0)
+}
+
+/// `exposure_offset`, None when the file doesn't say (Upscale carries it into its DNG).
+pub fn fuji_exposure_offset(raf: &[u8]) -> Option<f32> {
+    crate::fuji::exposure_info(raf).and_then(|e| e.raw_exposure_bias).map(|b| -(b + 0.72))
 }

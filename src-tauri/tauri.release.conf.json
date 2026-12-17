@@ -2,7 +2,9 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "externalBin": [
-      "binaries/uv"
+      "binaries/uv",
+      "binaries/rapidone-ffmpeg",
+      "binaries/seiza"
     ],
     "resources": {
       "../models/birefnet-lite.onnx": "models/birefnet-lite.onnx",
@@ -11,12 +13,15 @@
       "../models/moge-2-vitb-normal.onnx": "models/moge-2-vitb-normal.onnx",
       "../models/NOTICE-DINOv2.txt": "models/NOTICE-DINOv2.txt",
       "../models/denoise-student.onnx": "models/denoise-student.onnx",
+      "../models/selfie-multiclass-256.onnx": "models/selfie-multiclass-256.onnx",
       "../models/grounding-dino-tiny-int8.onnx": "models/grounding-dino-tiny-int8.onnx",
       "../models/grounding-dino-tokenizer.json": "models/grounding-dino-tokenizer.json",
       "../models/lama_fp32.onnx": "models/lama_fp32.onnx",
+      "../models/realplksr-x2.onnx": "models/realplksr-x2.onnx",
       "../models/mobile_sam_image_encoder.onnx": "models/mobile_sam_image_encoder.onnx",
       "../models/sam_mask_decoder_multi.onnx": "models/sam_mask_decoder_multi.onnx",
       "../models/MODELS-LICENCES.txt": "models/MODELS-LICENCES.txt",
+      "../licences/": "licences/",
       "retouch-engine/pyproject.toml": "engine/pyproject.toml",
       "retouch-engine/uv.lock": "engine/uv.lock",
       "retouch-engine/README.md": "engine/README.md",

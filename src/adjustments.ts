@@ -40,10 +40,15 @@ export interface SliderDef {
   scale?: "linear" | "mired";
   /** Run the other way up the track (the light's Kelvin: low K is warm, at the top). */
   reverse?: boolean;
+  /** The name under the slider in full, instead of its short form (astro Stack's "Spread"; Edit's sliders leave it unset). */
+  fullName?: boolean;
   /** Hover text, when it should say more than the label ("Kelvin (Temperature)"). */
   tooltip?: string;
   /** Value meaning "unchanged" (0 for most; 100 for Scale). */
   neutral: number;
+  /** Where the coloured bar starts, when not at `neutral` (Stretch's Stars, Chris 9 Dec: at 100 the bar is
+   *  full and comes down with the strength, so it fills from 0). The double-click still resets to `neutral`. */
+  fillFrom?: number;
   /** The readout in other units than the value (a flash's power in watt-seconds), and a typed
    *  number in those units back to a value. */
   format?: (value: number) => string;
@@ -89,6 +94,15 @@ export const SLIDER_GROUPS: SliderGroup[] = [
   {
     name: "W/B",
     sliders: [
+      // Astro only (ASTRO_SLIDERS, Chris 8 Dec): a colour cast taken out, the standard way (green capped at the
+      // average of red and blue; magenta the other way round). 0 off; up removes green, down removes magenta.
+      s("cast", "Cast", "C", "none", {
+        min: -100,
+        max: 100,
+        tooltip: "Cast: up removes a green cast, down removes a magenta cast, only where that colour is too strong (0: off)",
+        // Green at the top, magenta at the bottom (Chris, 8 Dec).
+        trackGradient: "linear-gradient(to top, #c45cb8, #c0c0c0, #5fae58)",
+      }),
       // Same colour scales as RapidRetouch, turned vertical: blue (cooler) at the bottom to amber (warmer) at the top.
       // Kelvin, Lightroom's RAW range. Higher = warmer picture (the light is
       // assumed bluer). The neutral is per photo: its as-shot value.
@@ -279,8 +293,11 @@ export function panelForKey(code: string): string | undefined {
 }
 
 /** The letter that selects a panel with Shift (upper case): its first. */
+/** Groups whose first letter is taken by a neighbour: astro Stretch's (Chris, 7 Dec). Edit's groups have none. */
+const PANEL_KEYS: Record<string, string> = { Combine: "M", Stars: "T", Next: "X" };
+
 export function panelKey(name: string): string {
-  return name[0].toUpperCase();
+  return PANEL_KEYS[name] ?? name[0].toUpperCase();
 }
 
 /** The photo's own sliders that are really its subject mask's (the "People Mask" group). */
@@ -292,6 +309,9 @@ export function sliderInPanel(panel: string, code: string): SliderDef | undefine
 }
 
 export const ALL_SLIDERS: SliderDef[] = SLIDER_GROUPS.flatMap((g) => g.sliders);
+
+/** Sliders that only show (and only take keys) in astro mode's Edit (Chris, 8 Dec). */
+export const ASTRO_SLIDERS = new Set(["cast"]);
 
 /** Neutral value for each slider. */
 export const DEFAULTS: Record<string, number> = Object.fromEntries(ALL_SLIDERS.map((d) => [d.id, d.neutral]));

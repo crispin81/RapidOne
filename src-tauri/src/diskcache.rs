@@ -36,6 +36,18 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// changes, so pictures cached with the old one are rendered again rather than shown (their settings
 /// key, the app's, doesn't change with the engine). 1: the S curve halved; 2: Yellow +10 -> +5 (2026-11-01). 8: one clipped channel keeps its colour (2026-11-01). 9: two clipped channels ease to neutral from 78%, not brightened (2026-11-11). 10: clipped channels estimated from the others (highlights.rs, 2026-11-12). 11: blue curve halved (2026-11-29). 3: Colour noise reduction; 4, 5: its strength and method; 6: it follows edges, and sharpening keeps colour; 7: sharpening refitted, 2026-11-01.
 const ENGINE_LOOK: u32 = 11;
+/// FITS stacks' pictures also carry the row-order rule they were made with (Chris, 9 Dec: Seestar and
+/// Dwarf stacks opened upside down first, from a picture saved before the rule, then flipped round).
+const FITS_ORIENTATION: u32 = 1;
+
+/// The stamp a photo's cached picture must carry: the engine's look, and for a FITS the row-order rule.
+fn look_for(photo: &Path) -> u32 {
+    if crate::stretch::is_fits_file(photo) {
+        ENGINE_LOOK + 1000 * FITS_ORIENTATION
+    } else {
+        ENGINE_LOOK
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PreviewMeta {
@@ -50,7 +62,7 @@ struct PreviewMeta {
 /// The cached picture's details, if it was rendered with the engine's current look.
 fn read_meta(photo: &Path) -> Option<PreviewMeta> {
     let meta: PreviewMeta = serde_json::from_str(&std::fs::read_to_string(file(photo, "preview.json")?).ok()?).ok()?;
-    (meta.look == ENGINE_LOOK).then_some(meta)
+    (meta.look == look_for(photo)).then_some(meta)
 }
 
 /// A cached engine picture and the settings key it was rendered with. The
@@ -122,7 +134,7 @@ pub fn save_preview(photo: &Path, key: &str, preview: &DevelopedPreview) -> Resu
     let data = preview.image_base64.split_once("base64,").map_or(preview.image_base64.as_str(), |(_, d)| d);
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
     write(&file(photo, "preview.jpg").ok_or("no cache folder")?, &jpeg)?;
-    let meta = PreviewMeta { look: ENGINE_LOOK, key: key.to_string(), preview: DevelopedPreview { image_base64: String::new(), ..preview.clone() } };
+    let meta = PreviewMeta { look: look_for(photo), key: key.to_string(), preview: DevelopedPreview { image_base64: String::new(), ..preview.clone() } };
     write(&file(photo, "preview.json").ok_or("no cache folder")?, serde_json::to_string(&meta).map_err(|e| e.to_string())?.as_bytes())
 }
 

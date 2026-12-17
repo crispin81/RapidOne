@@ -1,6 +1,6 @@
 [package]
 name = "rapidone"
-version = "1.3.2"
+version = "1.3.3"
 description = "RapidOne RAW editor"
 authors = ["Chris Cork Photography"]
 edition = "2021"
@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Free memory, for how many photos Export does at once (already in the tree via the Cull module; MIT).
 sysinfo = "0.32"
+# The log's folder before Tauri starts (applog.rs). MIT OR Apache-2.0, already in the tree via Tauri.
+dirs = "7"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
 kamadak-exif = "0.5"
 rawler = "0.8.0"
@@ -40,6 +42,8 @@ half = "2.7"
 # own root certificates; rustls Apache-2.0 OR ISC OR MIT, webpki-roots CDLA-Permissive-2.0).
 ureq = { version = "3", default-features = false, features = ["native-tls", "rustls"] }
 sha2 = "0.10"
+# StarNet 2's command-line package arrives as a .zip from its official site (astro Stretch, on demand). MIT.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # 16-bit TIFFs: the hand-off to RapidRetouch (handoff.rs) and examples/chartkit.rs. Already in the build via `image`. MIT.
 tiff = "0.11"
 # The render engine on the GPU (gpu/): Metal, Vulkan or DirectX 12. MIT OR Apache-2.0; everything it
@@ -73,6 +77,9 @@ tauri-plugin-rapidretouch = { git = "https://github.com/crispin81/RapidRetouch-m
 # (it falls back to the CPU without one). Same ort, one more feature.
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["directml", "half"] }
+# The log (applog.rs): prints into the log (SetStdHandle), a hard crash's code (SetUnhandledExceptionFilter,
+# WriteFile). MIT OR Apache-2.0, already in the tree via Tauri.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 # Linux: ONNX Runtime's WebGPU build (Vulkan underneath), so AI noise reduction runs on NVIDIA,
 # AMD or Intel graphics with no CUDA install (it falls back to the CPU without one).
@@ -91,6 +98,8 @@ webkit2gtk = { version = "2.0", features = ["v2_34"] }
 # (Metal underneath) for the depth models, which CoreML can't run (`ortgpu`).
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["coreml", "webgpu", "half"] }
+# The system's memory pressure level (memguard.rs, sysctlbyname). MIT / Apache-2.0, already in the tree.
+libc = "0.2"
 
 [profile.release]
 codegen-units = 1

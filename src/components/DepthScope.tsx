@@ -79,6 +79,10 @@ export interface DepthScopeProps {
   /** Docked: the panel's own buttons and notes, at the top of the scope's left column (its view
    *  buttons follow), as every Creative panel keeps its buttons down the left. */
   side?: React.ReactNode;
+  /** The depth mask's scope: a Depth button, on at first, that colours the points by their
+   *  distance (warm near, cool far, the band yellow) as Show depth does on the photo, with a
+   *  legend. Without it (Creative), the points keep the photo's colours as before. */
+  depthColours?: boolean;
 }
 
 /** A Relight light's place in the scope's camera space (metres): a point light on its plane at its
@@ -153,7 +157,7 @@ function metresText(m: number | null): string {
  * It is a plain WebGL2 component with no knowledge of the masks UI: `planes` in, `onPlanesChange`
  * out, so the Creative tab can dock it later.
  */
-export default function DepthScope({ path, planes, onPlanesChange, onPick, hoverUV, onHoverUV, onRedock, onClose, onUndock, docked = false, lights = [], side }: DepthScopeProps) {
+export default function DepthScope({ path, planes, onPlanesChange, onPick, hoverUV, onHoverUV, onRedock, onClose, onUndock, docked = false, lights = [], side, depthColours = false }: DepthScopeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -165,6 +169,8 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
   const [problem, setProblem] = useState<string | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [tint, setTint] = useState(true);
+  const [byDepth, setByDepth] = useState(true);
+  const coloured = depthColours && byDepth;
   const [cursor, setCursor] = useState<{ metres: number; control: number } | null>(null);
   const [box, setBox] = useState<PanelBox | null>(() => loadBox());
 
@@ -184,6 +190,8 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
   sizeRef.current = size;
   const tintRef = useRef(tint);
   tintRef.current = tint;
+  const colouredRef = useRef(coloured);
+  colouredRef.current = coloured;
   const pathRef = useRef(path);
   pathRef.current = path;
 
@@ -235,6 +243,7 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
       fogFar: planesRef.current.fogFar ?? null,
       fogHeight: b.fogHeight,
       tint: tintRef.current,
+      depthColours: colouredRef.current,
       // The ground grid and the sky ring always show (their button is hidden: Chris, 22 Nov).
       grid: true,
       marker,
@@ -432,7 +441,7 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
   // --- What changed, drawn next frame --------------------------------------------------------
   useEffect(() => {
     schedule();
-  }, [planes.near, planes.far, planes.fadeNear, planes.fadeFar, planes.focus, planes.fog, planes.fogFar, planes.fogHeight, tint, size, cloud, info, lights, schedule]);
+  }, [planes.near, planes.far, planes.fadeNear, planes.fadeFar, planes.focus, planes.fog, planes.fogFar, planes.fogHeight, tint, coloured, size, cloud, info, lights, schedule]);
 
   // --- Hovering the photo: the matching point here, and the cursor's distance ----------------
   const hoverQueue = useRef<{ u: number; v: number } | null>(null);
@@ -989,7 +998,12 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
           <button type="button" onClick={() => viewFrom("top")} title="Look at the scene from above">
             Top
           </button>
-          <button type="button" className={tint ? "is-on" : undefined} onClick={() => setTint((v) => !v)} title="Tint the points in the band and dim the rest">
+          {depthColours && (
+            <button type="button" className={byDepth ? "is-on" : undefined} onClick={() => setByDepth((v) => !v)} title="Colour the points by distance, as Show depth does on the photo: warm near, cool far (off: the photo's own colours)">
+              Depth
+            </button>
+          )}
+          <button type="button" className={tint ? "is-on" : undefined} onClick={() => setTint((v) => !v)} title={coloured ? "Show the mask's band yellow" : "Tint the points in the band and dim the rest"}>
             Tint
           </button>
           <button type="button" className={docked ? "btn-undock" : onRedock ? "btn-redock" : undefined} onClick={docked ? onUndock : leave} title={docked ? "Float the Depth Scope over the photo" : onRedock ? "Put the Depth Scope back in its panel (Esc)" : "Close the Depth Scope (Esc)"}>
@@ -1024,6 +1038,19 @@ export default function DepthScope({ path, planes, onPlanesChange, onPick, hover
         <div className="depthscope__label depthscope__label--far" ref={farLabel} onPointerDown={(e) => startPlane("far", e, e.currentTarget)} title="Far plane: drag to move it">
           {metresText(farZ)}
         </div>
+        {coloured && (
+          <div className="depthscope__legend" aria-label="Colour key">
+            <span>Near</span>
+            <span className="depthscope__ramp" />
+            <span>Far</span>
+            {tint && (
+              <>
+                <span className="depthscope__swatch" />
+                <span>Mask</span>
+              </>
+            )}
+          </div>
+        )}
         {problem && <div className="depthscope__note">{problem}</div>}
         {!problem && (!cloud || !info) && (
           <div className="scope-loading" role="status">

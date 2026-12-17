@@ -27,6 +27,7 @@ Part of a family of apps by Chris Cork Photography: RapidOne brings
 
 **[⬇ Download the latest version](https://github.com/crispin81/RapidOne/releases/latest)**
 
+- **2026-12-17 (v1.3.3, all desktop platforms):** New masks: **Luminosity**, **Colour**, **Object**, **People parts** (skin, hair, clothes and more) and **Sky**, and People and Parts masks can pick one person at a time. Drag outside a radial mask to rotate it. **Colour labels** (right-click or keys 6 to 9, with a filter). **Upscale** 1.5x / 2x from the right-click menu (RAW to linear DNG). The vignette follows the crop. Stepping quickly through big folders no longer fills the memory (fixes crashes on 16 GB machines), editing carries on with the processor when the graphics card runs out of memory, and there is an app log and a **Report a bug** button. Cull's magnifier loads full size as you move. Retouch no longer gets stuck on folder names with letters like Ç (#10). Mac: the Edit menu acts on photos (#8). **Coming soon:** Astrophotography (1.4, Christmas Eve) and Timelapse (1.5, New Year's Eve) are already inside, behind an access code for further testing and development.
 - **2026-12-05 (v1.3.2, all desktop platforms):** **Streaming** now has **Cull** as well as Edit: switch with Cull | Edit at the top, and the big photo takes the phone page's gestures (swipe between photos, pinch to zoom). **Paste** never locks editing: pasted photos update in the background, nearest first, and pasting with nothing to paste to says so. Masks, Remove, Patch and the Bokeh brush now show the photo as edited (crop, rotation, keystone). Only one photo tool is open at a time. Shift locks a linear gradient to 45° steps. Clone's Feather updates live. Bokeh: no dark block behind a near, see-through blur. Remove: no cyan flash while the brush works, and no words box on GPU (Smarter). Windows: GPU (Smarter) runs at 1024 px so it stays in the graphics card's memory (much faster).
 - **2026-11-29 (v1.3.1, all desktop platforms):** New **RapidOne Streaming**: click the QR button beside RAW / Creative, scan it with a tablet's camera (or type the address and 6-digit code on a laptop), and Edit and Creative open in its web browser while your computer does all the processing, with pinch to zoom and swipe between photos. Both devices just need to be on the same home network; on Linux, if ufw or firewalld is on, the pop-up shows the one command that lets the tablet connect. **Bokeh** gets a Keep sharp / Blur / Erase brush, Protect subject and Refine edges, cleaner subject edges and smoother zooming. RAWs start at Sharpen 40 (existing edits unchanged), skin is a touch warmer, and zoom from 200% shows whole pixels. Every brush shares the same keys (`[` / `]` size, Shift for feather, Space to pan). Retouch: no faint square round a retouched face, the Presets menu stays on screen, and presets import and export. Also: import/export learned styles, the Depth Scope loads ahead, and Windows no longer tests every graphics device at launch.
 - **2026-11-24 (v1.3.0, all desktop platforms):** A new **Creative** panel in Edit works out the 3D shape of the scene from the photo: see it as a point cloud in the Depth Scope, add lens-aware **Bokeh**, depth and ground **Fog**, and **Relight** with studio lights (softbox, umbrella, beauty dish, strip box and more) or the sun and moon placed in a 3D view. **Remove: GPU (Smarter)** rebuilds what was behind an object on your graphics card (a one-time download: 4.4 GB on Windows and Linux, 7.9 GB on a Mac). Numbered pins undo one removal at a time. **Retouch: Hair remove (beta)** takes out stray hairs. Kodak DCR RAWs open, and TIFF export is tagged sRGB at 300 ppi with the camera's details. Fixes: straightening turning some straight photos, and filtering the filmstrip sending Edit back home.
@@ -162,7 +163,8 @@ Three tabs, one folder of photos:
     Texture, Clarity, Dehaze, Vibrance, Saturation, tone curves, colour Mixer, colour
     grading wheels, sharpening, vignette and grain.
   - Crop and straighten, auto level and keystone, lens corrections (Lensfun).
-  - Masks: Subject (automatic), Brush, Linear and Radial, combined and inverted.
+  - Masks: Subject and People (automatic, one person at a time), People parts, Sky, Object,
+    Luminosity, Colour, Brush, Linear and Radial, combined and inverted.
   - Erase: drag a box or paint over an object to remove it, or find it by name. GPU (Smarter)
     rebuilds what was behind it on your graphics card (a one-time download). Patch: Heal or
     Clone, Photoshop-style.
@@ -187,14 +189,14 @@ Photos never leave your home network.
 
 **Coming next**
 
+- Astro mode, with stacking and stretching (1.4, Christmas Eve 2026)
+- Timelapse rendering with keyframes (1.5, New Year's Eve 2026)
 - Multi-face detection in Retouch
 - Liquify
 - Plugins: add your own tools
 
 **Future goals**
 
-- Astro mode, with stacking and stretching
-- Timelapse rendering with keyframes
 - Tethered shooting: shoot straight into RapidOne from your camera
 - RapidOne on Meta VR glasses
 
@@ -211,6 +213,8 @@ Only permissively licensed models are used. Edit's models come in the download.
 | RapidOne denoise (distilled from SCUNet) | AI Denoise | Apache-2.0 |
 | MoGe-2 (ViT-S, ViT-B) | Creative: the scene's 3D shape | MIT (DINOv2 backbone: Apache-2.0) |
 | Depth Anything V2 Small | Creative: depth | Apache-2.0 |
+| MediaPipe Selfie Multiclass | People parts mask | Apache-2.0 |
+| RealPLKSR 2x | Upscale | MIT |
 | Depth Anything 3 Mono-Large (optional download) | Creative: High quality depth | Apache-2.0 |
 | FLUX.2 Klein 4B + object-remove LoRA (download on first use) | Erase: GPU (Smarter) | Apache-2.0 |
 

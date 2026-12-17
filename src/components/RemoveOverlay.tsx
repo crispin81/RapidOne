@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { themeColour } from "../theme";
 import { Brush, Eraser, Loader2, RefreshCw, SquareDashed, X } from "lucide-react";
 import { cancelGpuRemoverDownload, getGpuRemoverDownload, startGpuRemoverDownload, subscribeGpuRemoverDownload, type Outline, type RemovalMode, type RemovalModes } from "../api";
 import { BarGrip, useFloatingBar } from "../floatingBar";
@@ -153,7 +154,7 @@ export default function RemoveOverlay({ image, frame, busy, count, canFind, onRe
     const ctx = c.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
-    paint(ctx, strokes, c.width, c.height, "rgba(62, 230, 255, 0.45)");
+    paint(ctx, strokes, c.width, c.height, themeColour("accent", 0.45));
   });
 
   const submitPainted = () => {

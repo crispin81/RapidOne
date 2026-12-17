@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { themeColour } from "../theme";
 import { cropToRatio, fitCrop, towards, type Crop, type Rect } from "../crop";
 
 /**
@@ -15,7 +16,8 @@ type Handle = "move" | "rotate" | "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "
 const HANDLE_PX = 12; // how close the pointer must be to grab an edge or corner
 const MIN_FRACTION = 0.03; // smallest crop, as a fraction of the photo
 const MAX_ANGLE = 45;
-const CYAN = "#3ee6ff";
+/** The frame and readout colour: the accent (cyan, or gold in Astro mode). */
+const cyan = () => themeColour("accent");
 // A quarter-circle double arrow with solid heads, white edged in black (as Lightroom's), for turning the photo
 // from outside the frame. Drawn bulging to the top right; turned to bulge away from whichever corner the pointer is nearest.
 const ROTATE_ARROW =
@@ -27,8 +29,8 @@ const rotateCursor = (turn: number) =>
       `<g stroke="black" stroke-width="4" fill="black">${ROTATE_ARROW}</g>` +
       `<g stroke="white" stroke-width="1.6" fill="white">${ROTATE_ARROW}</g></g></svg>`,
   )}") 8 8, crosshair`;
-// Top right, bottom right, bottom left, top left.
-const ROTATE_CURSORS = [0, 90, 180, 270].map(rotateCursor);
+// Top right, bottom right, bottom left, top left. (Also the Masks tool's, for turning a radial mask.)
+export const ROTATE_CURSORS = [0, 90, 180, 270].map(rotateCursor);
 
 const CURSORS: Record<Handle, string> = {
   move: "move",
@@ -156,13 +158,13 @@ export default function CropOverlay({ image, width, height, crop, ratio, onChang
       }
       ctx.stroke();
     };
-    if (turning) grid(9, "rgba(190, 246, 255, 0.18)");
-    grid(3, "rgba(190, 246, 255, 0.4)");
+    if (turning) grid(9, themeColour("ice2", 0.18));
+    grid(3, themeColour("ice2", 0.4));
     // The frame: cyan with a soft glow.
     ctx.save();
-    ctx.shadowColor = "rgba(62, 230, 255, 0.8)";
+    ctx.shadowColor = themeColour("accent", 0.8);
     ctx.shadowBlur = 6;
-    ctx.strokeStyle = CYAN;
+    ctx.strokeStyle = cyan();
     ctx.lineWidth = 1.5;
     ctx.strokeRect(L, T, R - L, B - T);
     ctx.restore();
@@ -186,7 +188,7 @@ export default function CropOverlay({ image, width, height, crop, ratio, onChang
       const tw = ctx.measureText(text).width;
       ctx.fillStyle = "rgba(8, 8, 8, 0.85)";
       ctx.fillRect(mx - tw / 2 - 8, my - 13, tw + 16, 26);
-      ctx.fillStyle = CYAN;
+      ctx.fillStyle = cyan();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(text, mx, my);

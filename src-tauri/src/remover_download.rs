@@ -25,6 +25,8 @@ pub struct ModelFile {
 pub struct Model {
     /// The folder under the models folder (`gpumax`, `rorem`), as the remover looks for it.
     pub folder: &'static str,
+    /// What it is, for the messages ("GPU (Smarter) remover", "upscaler (RealPLKSR)").
+    pub label: &'static str,
     /// Where the files are published (ends in "/"; each file is at `<url><name>`).
     pub url: &'static str,
     /// An environment variable that replaces `url` (testing: a local server).
@@ -37,6 +39,7 @@ pub struct Model {
 /// Published on Hugging Face (public, Apache-2.0; Chris, 24 Nov).
 pub const GPUMAX: Model = Model {
     folder: "gpumax",
+    label: "GPU (Smarter) remover",
     url: "https://huggingface.co/crispin81/rapidone-gpu-remove/resolve/main/",
     url_env: "RAPIDONE_GPUMAX_URL",
     files: &[
@@ -54,6 +57,7 @@ pub const GPUMAX: Model = Model {
 /// (24 Nov 2026). Made from GPUMAX's files by dequantizing (no rebuild); the VAE and prompt are GPUMAX's.
 pub const GPUMAX_MAC: Model = Model {
     folder: "gpumax-mac",
+    label: "GPU (Smarter) remover",
     url: "https://huggingface.co/crispin81/rapidone-gpu-remove/resolve/main/mac/",
     url_env: "RAPIDONE_GPUMAX_URL",
     files: &[
@@ -73,6 +77,7 @@ pub fn gpumax_model() -> &'static Model {
 /// RORem as built on 20 Nov 2026 (4-bit MatMuls, block 64, accuracy level 4; 12-channel conv_in).
 pub const ROREM: Model = Model {
     folder: "rorem",
+    label: "GPU (Smarter) remover",
     url: "https://huggingface.co/crispin81/rorem-onnx/resolve/main/",
     url_env: "RAPIDONE_ROREM_URL",
     files: &[
@@ -162,7 +167,7 @@ fn gb(b: u64) -> String {
 /// Only one download runs at a time; a second call returns an error. Err(CANCELLED) if cancelled.
 pub fn download(model: &Model, mut progress: impl FnMut(u64, u64, Phase)) -> Result<(), String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return Err("The GPU remover is already downloading.".into());
+        return Err("Another model (the GPU (Smarter) remover or the upscaler) is already downloading: try again when it has finished.".into());
     }
     CANCEL.store(false, Ordering::SeqCst);
     let r = run(model, &mut progress);
@@ -181,7 +186,8 @@ fn run(model: &Model, progress: &mut impl FnMut(u64, u64, Phase)) -> Result<(), 
     if let Some(free) = free_space(&tmp) {
         if free < need + 500_000_000 {
             return Err(format!(
-                "Not enough disk space: the GPU (Smarter) remover needs {} more and {} has {} free.",
+                "Not enough disk space: the {} needs {} more and {} has {} free.",
+                model.label,
                 gb(need + 500_000_000),
                 root.display(),
                 gb(free)

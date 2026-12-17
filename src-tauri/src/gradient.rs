@@ -27,6 +27,21 @@ pub enum Kind {
     /// Everything between `far` and `near` in the photo's depth map (1 = nearest, 0 = farthest),
     /// with a smooth fade of `fade` either side.
     Depth,
+    /// Every pixel whose lightness (`key_lab`'s L, 0..1) is between `far` and `near`, with a
+    /// smooth fade of `fade` either side: the depth mask's band, on brightness instead of depth.
+    Luminosity,
+    /// Every pixel near one of `colours` (`key_lab`), how near set by `range` (0..100).
+    Colour,
+    /// The sky, as the scene geometry finds it (MoGe-2's sky mask, refined against the photo: the
+    /// depth map's `Refined::sky`), softened by `feather`. A recipe, as a depth mask: each photo's
+    /// own sky. Nothing without the scene geometry (Depth Anything's fallback has no sky).
+    Sky,
+    /// People parts (face skin, hair, clothes...: `people_parts`, `parts::CLASSES`), found on the
+    /// photo (`commands::parts_mask`) and kept as found: `frozen`; Feather softens it.
+    Parts,
+    /// An object found where it was painted (round it, or over it: `strokes`), as found: `frozen`
+    /// (a PNG, `commands::object_mask`), softened by `feather`. Pasted as that shape.
+    Object,
 }
 
 /// A part of a combined mask: another shape added to the mask (where either is) or
@@ -85,6 +100,15 @@ pub struct Gradient {
     /// used as it is instead of finding the subject again: a combined mask with a subject in
     /// it is pasted as a fixed shape. None: the photo's own subject.
     pub frozen: Option<String>,
+    /// Parts: which people parts it's on (`parts::CLASSES` names; "person" is the whole person).
+    pub people_parts: Vec<String>,
+    /// Parts and Subject: which people it's on (`people::find`'s order, left to right, from 0);
+    /// empty: everyone. With some, the shape is found for them alone into `frozen`.
+    pub people: Vec<usize>,
+    /// Colour: the colours picked (OKLab of the photo's own colour there, `key_lab`).
+    pub colours: Vec<[f32; 3]>,
+    /// Colour: 0..100, how far from a picked colour a pixel can be and still be in the mask.
+    pub range: f32,
     /// Stops.
     pub exposure: f32,
     /// -100..100 each.
@@ -122,6 +146,10 @@ impl Default for Gradient {
             strokes: Vec::new(),
             parts: Vec::new(),
             frozen: None,
+            people_parts: Vec::new(),
+            people: Vec::new(),
+            colours: Vec::new(),
+            range: COLOUR_RANGE,
             near: 1.0,
             far: 0.5,
             fade: 0.1,
@@ -215,9 +243,47 @@ impl Gradient {
                 if self.invert { 1.0 - w } else { w }
             }
             // Need the photo's mask, or the painted one: see `Prepared`.
-            Kind::Subject | Kind::Brush | Kind::Depth => 0.0,
+            Kind::Subject | Kind::Brush | Kind::Depth | Kind::Luminosity | Kind::Colour | Kind::Object | Kind::Parts | Kind::Sky => 0.0,
         }
     }
+}
+
+/// A new colour mask's Range.
+pub const COLOUR_RANGE: f32 = 10.0;
+
+/// What the luminosity and colour masks read at a pixel: its OKLab colour, from the photo's
+/// scene light at the photo's exposure (`gain`: the exposure and baseline as a factor), before
+/// white balance changes and every other slider and mask. So the masks keep their place while
+/// the photo is edited, and a click on the photo (`commands::range_at`) reads the same numbers.
+pub fn key_lab(p: [f32; 3], gain: f32, ok: &crate::pipeline::Oklab) -> [f32; 3] {
+    ok.to_lab(p.map(|v| (v * gain).max(0.0)))
+}
+
+/// A luminosity mask at a pixel of OKLab colour `lab`: its band (`band_weight`) on lightness.
+pub fn luminosity_weight(lab: [f32; 3], near: f32, far: f32, fade: f32) -> f32 {
+    band_weight(lab[0].clamp(0.0, 1.0), near, far, fade)
+}
+
+/// How far colour `a` is from colour `b` (OKLab) for a colour mask: mostly hue and colour
+/// strength (a and b over lightness, so a colour in shade and in sun count as the same colour),
+/// a little lightness.
+pub fn colour_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let s = |c: [f32; 3]| { let l = c[0].max(0.1); [c[1] / l, c[2] / l] };
+    let (sa, sb) = (s(a), s(b));
+    ((sa[0] - sb[0]).powi(2) + (sa[1] - sb[1]).powi(2)).sqrt() + COLOUR_LIGHT * (a[0] - b[0]).abs()
+}
+
+/// How much lightness counts in `colour_distance`, against hue and strength.
+pub(crate) const COLOUR_LIGHT: f32 = 0.3;
+/// Range 0..100 as a distance (`colour_distance`): full inside `RADIUS[0] + RADIUS[1] x range/100`,
+/// easing to nothing over half as far again (plus RADIUS[2]). First numbers, not measured.
+pub(crate) const COLOUR_RADIUS: [f32; 3] = [0.02, 0.3, 0.02];
+
+/// A colour mask at a pixel of OKLab colour `lab`: the nearest picked colour's.
+pub fn colour_weight(lab: [f32; 3], colours: &[[f32; 3]], range: f32) -> f32 {
+    let r = COLOUR_RADIUS[0] + COLOUR_RADIUS[1] * (range / 100.0).clamp(0.0, 1.0);
+    let soft = r * 0.5 + COLOUR_RADIUS[2];
+    colours.iter().map(|&c| 1.0 - smooth((colour_distance(lab, c) - r) / soft)).fold(0.0, f32::max)
 }
 
 /// The subject mask softened for a Feather of 0..100: a blur up to SUBJECT_SOFTEST
@@ -310,7 +376,7 @@ impl Grid {
 
 /// A box blur of `data` (`w` x `h`) over 2r + 1 pixels, rows then columns, clamped at the
 /// edges: running sums, so the cost doesn't grow with r.
-fn box_blur(data: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+pub(crate) fn box_blur(data: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     if r == 0 {
         return data.to_vec();
     }
@@ -405,12 +471,18 @@ const REFINED_LONG: usize = 2048;
 /// to the photo's own edges (hair, shoulders, clothes) with a guided filter on the
 /// photo's lightness (He et al., "Guided Image Filtering"), so it holds up zoomed in.
 pub fn refine_subject(mask: &crate::mask::Mask, image: &crate::pipeline::SceneImage) -> Grid {
+    refine_rough(|x, y| mask.at(x, y), image)
+}
+
+/// A rough mask over the whole frame (`rough_at`: 0..1 at fractions of it) refined against the
+/// photo as `refine_subject` refines the subject mask (the people parts masks too, `parts`).
+pub fn refine_rough(rough_at: impl Fn(f32, f32) -> f32, image: &crate::pipeline::SceneImage) -> Grid {
     let small = image.downscaled(REFINED_LONG);
     let (w, h) = (small.width, small.height);
     // The guide: perceptual lightness (cube root of luminance), 0..1-ish.
     let peak = small.px.iter().map(|p| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2]).fold(1e-4f32, f32::max);
     let guide: Vec<f32> = small.px.iter().map(|p| ((0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2]).max(0.0) / peak).cbrt()).collect();
-    let rough: Vec<f32> = (0..w * h).map(|i| mask.at(((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32)).collect();
+    let rough: Vec<f32> = (0..w * h).map(|i| rough_at(((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32)).collect();
     // Radius: about one rough-mask pixel's worth either side, a little more; eps: how
     // strong an edge in the photo has to be to be followed.
     let r = (w.max(h) / 256).max(2);
@@ -438,6 +510,8 @@ pub fn refine_subject(mask: &crate::mask::Mask, image: &crate::pipeline::SceneIm
 pub(crate) enum Comp {
     Formula(Gradient),
     Map(Grid),
+    /// A luminosity or colour mask: read from each pixel's own colour (`key_lab`).
+    Range(Gradient),
     Nothing,
 }
 
@@ -463,17 +537,37 @@ impl Comp {
                 None => Comp::Nothing,
             },
             Kind::Brush => Comp::Map(Grid::painted(&shape.strokes, aspect)),
+            Kind::Sky => match depth.and_then(|d| d.sky.as_deref()) {
+                Some(s) => Comp::Map(s.feathered(shape.feather)),
+                None => Comp::Nothing,
+            },
+            Kind::Object | Kind::Parts => match shape.frozen.as_deref().and_then(Grid::from_png_base64) {
+                Some(m) => Comp::Map(m.feathered(shape.feather)),
+                None => Comp::Nothing,
+            },
+            Kind::Luminosity | Kind::Colour => Comp::Range(Gradient { invert: false, strokes: Vec::new(), parts: Vec::new(), ..shape.clone() }),
             // Its own Invert is applied by the mask (see `MaskShape::at`).
             _ => Comp::Formula(Gradient { invert: false, ..shape.clone() }),
         }
     }
 
-    fn at(&self, x: f32, y: f32, aspect: f32) -> f32 {
+    /// `lab`: the pixel's own colour (`key_lab`), for the luminosity and colour masks (without it
+    /// they're nothing).
+    fn at(&self, x: f32, y: f32, aspect: f32, lab: Option<[f32; 3]>) -> f32 {
         match self {
             Comp::Formula(g) => g.weight(x, y, aspect),
             Comp::Map(m) => m.at(x, y).clamp(0.0, 1.0),
+            Comp::Range(g) => match (lab, g.kind) {
+                (Some(c), Kind::Luminosity) => luminosity_weight(c, g.near, g.far, g.fade),
+                (Some(c), Kind::Colour) => colour_weight(c, &g.colours, g.range),
+                _ => 0.0,
+            },
             Comp::Nothing => 0.0,
         }
+    }
+
+    fn keyed(&self) -> bool {
+        matches!(self, Comp::Range(_))
     }
 }
 
@@ -500,11 +594,22 @@ impl MaskShape {
         }
     }
 
-    /// 0..1: how much of the mask at (x, y), fractions of the photo.
+    /// 0..1: how much of the mask at (x, y), fractions of the photo (luminosity and colour
+    /// shapes in it count as nothing: see `at_lab`).
     pub fn at(&self, x: f32, y: f32) -> f32 {
-        let mut w = self.base.at(x, y, self.aspect);
+        self.at_lab(x, y, None)
+    }
+
+    /// Whether it has a luminosity or colour shape, which reads the pixel's colour (`key_lab`).
+    pub fn keyed(&self) -> bool {
+        self.base.keyed() || self.parts.iter().any(|p| p.2.keyed())
+    }
+
+    /// As `at`, the pixel there being OKLab colour `lab` (`key_lab`).
+    pub fn at_lab(&self, x: f32, y: f32, lab: Option<[f32; 3]>) -> f32 {
+        let mut w = self.base.at(x, y, self.aspect, lab);
         for (subtract, invert, c) in &self.parts {
-            let p = c.at(x, y, self.aspect);
+            let p = c.at(x, y, self.aspect, lab);
             let p = if *invert { 1.0 - p } else { p };
             w = if *subtract { w * (1.0 - p) } else { w.max(p) };
         }
@@ -520,7 +625,8 @@ pub fn needs_subject(g: &Gradient) -> bool {
 
 /// Whether a mask needs the photo's depth map (a depth shape in it).
 pub fn needs_depth(g: &Gradient) -> bool {
-    let live = |s: &Gradient| s.kind == Kind::Depth;
+    // A sky mask is the depth map's sky.
+    let live = |s: &Gradient| s.kind == Kind::Depth || s.kind == Kind::Sky;
     live(g) || g.parts.iter().any(|p| live(&p.shape))
 }
 
@@ -533,20 +639,30 @@ pub fn any_needs_depth(list: &[Gradient]) -> bool {
 pub struct Prepared<'a> {
     pub(crate) list: &'a [Gradient],
     pub(crate) masks: Vec<MaskShape>,
+    /// The photo's exposure and baseline as a factor, for `key_lab`.
+    pub(crate) gain: f32,
+    /// Whether any mask reads the pixel's colour (a luminosity or colour shape).
+    pub(crate) keyed: bool,
+    ok: crate::pipeline::Oklab,
 }
 
 impl<'a> Prepared<'a> {
     /// `subject`: the photo's subject mask, for subject masks (without it they do nothing).
     /// `depth`: its refined depth map (with the edge surfaces, when the scene knows them), for
     /// depth masks.
-    pub fn new(list: &'a [Gradient], width: usize, height: usize, subject: Option<&Grid>, depth: Option<&crate::scene::Refined>) -> Option<Self> {
+    /// `gain`: the photo's exposure and baseline as a factor (`key_lab`).
+    pub fn new(list: &'a [Gradient], width: usize, height: usize, subject: Option<&Grid>, depth: Option<&crate::scene::Refined>, gain: f32) -> Option<Self> {
         let used = |g: &Gradient| {
             [g.exposure, g.temperature, g.tint, g.contrast, g.highlights, g.shadows, g.whites, g.blacks, g.texture, g.clarity, g.dehaze, g.saturation]
                 .iter()
                 .any(|&v| v != 0.0)
         };
         let aspect = width as f32 / height.max(1) as f32;
-        list.iter().any(used).then(|| Prepared { list, masks: list.iter().map(|g| MaskShape::new(g, aspect, subject, depth)).collect() })
+        list.iter().any(used).then(|| {
+            let masks: Vec<MaskShape> = list.iter().map(|g| MaskShape::new(g, aspect, subject, depth)).collect();
+            let keyed = masks.iter().any(MaskShape::keyed);
+            Prepared { list, masks, gain, keyed, ok: crate::pipeline::Oklab::new() }
+        })
     }
 
     /// Amounts at pixel `i` of a `w` x `h` image.
@@ -554,14 +670,25 @@ impl<'a> Prepared<'a> {
         self.at_frac(((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32)
     }
 
-    /// Amounts at (x, y), fractions of the whole photo.
+    /// Amounts at (x, y), fractions of the whole photo (luminosity and colour masks: nothing;
+    /// see `at_px`).
     pub fn at_frac(&self, x: f32, y: f32) -> Local {
+        self.at_lab(x, y, None)
+    }
+
+    /// Amounts at (x, y), fractions of the whole photo, where the photo's scene light (as the
+    /// render gets it, before exposure and white balance) is `p`.
+    pub fn at_px(&self, x: f32, y: f32, p: [f32; 3]) -> Local {
+        self.at_lab(x, y, self.keyed.then(|| key_lab(p, self.gain, &self.ok)))
+    }
+
+    fn at_lab(&self, x: f32, y: f32, lab: Option<[f32; 3]>) -> Local {
         let mut l = Local::default();
         for (gi, g) in self.list.iter().enumerate() {
             if g.hidden {
                 continue;
             }
-            let k = self.masks[gi].at(x, y);
+            let k = self.masks[gi].at_lab(x, y, lab);
             if k <= 0.0 {
                 continue;
             }
@@ -701,6 +828,81 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luminosity_mask_takes_its_band_of_tones() {
+        let ok = crate::pipeline::Oklab::new();
+        let g = Gradient { kind: Kind::Luminosity, near: 0.9, far: 0.6, fade: 0.05, exposure: 1.0, ..Default::default() };
+        let m = MaskShape::new(&g, 1.5, None, None);
+        // Mid grey is too dark here (OKLab L about 0.57); a light grey (L about 0.79) is in the band; black is out.
+        let at = |p: [f32; 3]| m.at_lab(0.5, 0.5, Some(key_lab(p, 1.0, &ok)));
+        assert_eq!(at([0.5; 3]), 1.0);
+        assert_eq!(at([0.0; 3]), 0.0);
+        assert!(at([0.18; 3]) < 0.5);
+        // Without the pixel's colour (an overlay that doesn't read it): nothing.
+        assert_eq!(m.at(0.5, 0.5), 0.0);
+        // Exposure moves a pixel in or out of the band.
+        assert!(m.at_lab(0.5, 0.5, Some(key_lab([0.18; 3], 4.0, &ok))) > 0.5);
+    }
+
+    #[test]
+    fn colour_mask_takes_colours_near_the_picked_ones() {
+        let ok = crate::pipeline::Oklab::new();
+        let orange = key_lab([0.4, 0.15, 0.03], 1.0, &ok);
+        let g = Gradient { kind: Kind::Colour, colours: vec![orange], range: 30.0, ..Default::default() };
+        let m = MaskShape::new(&g, 1.5, None, None);
+        let at = |p: [f32; 3]| m.at_lab(0.5, 0.5, Some(key_lab(p, 1.0, &ok)));
+        assert_eq!(at([0.4, 0.15, 0.03]), 1.0);
+        // The same colour in shade still counts; blue and grey don't.
+        assert!(at([0.1, 0.0375, 0.0075]) > 0.9);
+        assert_eq!(at([0.03, 0.08, 0.4]), 0.0);
+        assert_eq!(at([0.2, 0.2, 0.2]), 0.0);
+        // No colour picked: nothing.
+        let none = MaskShape::new(&Gradient { kind: Kind::Colour, ..Default::default() }, 1.5, None, None);
+        assert_eq!(none.at_lab(0.5, 0.5, Some(orange)), 0.0);
+    }
+
+    #[test]
+    fn luminosity_part_subtracts_from_a_shape() {
+        let ok = crate::pipeline::Oklab::new();
+        let g = Gradient {
+            kind: Kind::Radial,
+            centre: [0.5, 0.5],
+            rx: 0.3,
+            ry: 0.3,
+            parts: vec![Part { subtract: true, shape: Gradient { kind: Kind::Luminosity, near: 1.0, far: 0.8, fade: 0.0, ..Default::default() } }],
+            ..Default::default()
+        };
+        let m = MaskShape::new(&g, 1.0, None, None);
+        assert_eq!(m.at_lab(0.5, 0.5, Some(key_lab([0.05; 3], 1.0, &ok))), 1.0);
+        assert_eq!(m.at_lab(0.5, 0.5, Some(key_lab([1.0; 3], 1.0, &ok))), 0.0);
+    }
+
+    #[test]
+    fn sky_mask_is_the_depth_maps_sky() {
+        let control = Grid { w: 4, h: 4, data: vec![0.5; 16] };
+        // Sky in the top half.
+        let sky = Grid { w: 4, h: 4, data: (0..16).map(|i| if i < 8 { 1.0 } else { 0.0 }).collect() };
+        let refined = crate::scene::Refined { control: std::sync::Arc::new(control), sky: Some(std::sync::Arc::new(sky)), edges: None, anchors: None, focal_px: None, ground: None, normals: None };
+        let g = Gradient { kind: Kind::Sky, ..Default::default() };
+        assert!(needs_depth(&g));
+        let m = MaskShape::new(&g, 1.0, None, Some(&refined));
+        assert_eq!(m.at(0.5, 0.1), 1.0);
+        assert_eq!(m.at(0.5, 0.9), 0.0);
+        // Without the scene's sky: nothing.
+        assert_eq!(MaskShape::new(&g, 1.0, None, None).at(0.5, 0.1), 0.0);
+    }
+
+    #[test]
+    fn old_masks_load_with_the_new_fields_at_their_defaults() {
+        let g: Gradient = serde_json::from_str(r#"{"kind":"radial","centre":[0.5,0.5],"rx":0.2,"ry":0.2}"#).unwrap();
+        assert!(g.colours.is_empty());
+        assert_eq!(g.range, COLOUR_RANGE);
+        let l: Gradient = serde_json::from_str(r#"{"kind":"luminosity","near":0.9,"far":0.2}"#).unwrap();
+        assert_eq!(l.kind, Kind::Luminosity);
+        let c: Gradient = serde_json::from_str(r#"{"kind":"colour","colours":[[0.6,0.1,0.05]],"range":50}"#).unwrap();
+        assert_eq!(c.colours, vec![[0.6, 0.1, 0.05]]);
+    }
 
     #[test]
     fn linear_fades_from_full_to_zero() {

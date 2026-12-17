@@ -48,7 +48,7 @@ const CHANNEL_TITLE: Record<CurveChannel, string> = {
   b: "Blue",
 };
 const CHANNEL_COLOUR: Record<CurveChannel, string> = {
-  luma: "#3ee6ff",
+  luma: "rgb(var(--c-accent))",
   rgb: "#e8e8ec",
   r: "#ff6b6b",
   g: "#5fd38d",
@@ -266,7 +266,7 @@ export default function CurvesPanel({ curves, histogram, shotLabel, onChange, va
   const path = samples
     .map((y, i) => `${i === 0 ? "M" : "L"}${((i / (samples.length - 1)) * SIZE).toFixed(1)},${((1 - y) * SIZE).toFixed(1)}`)
     .join(" ");
-  const colour = region ? "#3ee6ff" : CHANNEL_COLOUR[channel];
+  const colour = region ? "rgb(var(--c-accent))" : CHANNEL_COLOUR[channel];
 
   return (
     <div className="curves">
@@ -288,7 +288,7 @@ export default function CurvesPanel({ curves, histogram, shotLabel, onChange, va
         <button
           type="button"
           className={`curves__channel${region ? " curves__channel--on" : ""}${regionEdited ? " curves__channel--edited" : ""}`}
-          style={{ color: "#3ee6ff" }}
+          style={{ color: "rgb(var(--c-accent))" }}
           title="Region: a parametric curve (Highlights, Lights, Darks, Shadows). Drag the three handles along the bottom to move where the regions meet.\nKeys: Shift+C (Curves), then tap P"
           onClick={() => setTab("region")}
         >
@@ -358,7 +358,7 @@ export default function CurvesPanel({ curves, histogram, shotLabel, onChange, va
           </text>
         ))}
         <line className="curves__diagonal" x1={0} y1={SIZE} x2={SIZE} y2={0} />
-        <path d={path} fill="none" stroke={colour} strokeWidth={1.5} />
+        <path d={path} fill="none" style={{ stroke: colour }} strokeWidth={1.5} />
         {!region &&
           points.map((p, i) => <polygon key={i} className="curves__point" points={hexPoints(p.x * SIZE, (1 - p.y) * SIZE, 5.5)} />)}
         {region &&

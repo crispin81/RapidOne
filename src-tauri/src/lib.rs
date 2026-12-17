@@ -1,4 +1,11 @@
 pub mod adobe;
+pub mod applog;
+pub mod astro;
+pub mod astroraw;
+pub mod stretch;
+pub mod stackguess;
+pub mod deblur;
+pub mod layertiff;
 pub mod autostyle;
 pub mod bokeh;
 pub mod mist;
@@ -29,6 +36,7 @@ pub mod hq;
 pub mod diskcache;
 pub mod scene;
 pub mod export;
+pub mod flythrough;
 pub mod handoff;
 pub mod imagefile;
 pub mod jpeg;
@@ -48,7 +56,10 @@ pub mod removal;
 pub mod gpumax;
 pub mod rorem;
 pub mod remover_download;
+pub mod upscale;
 pub mod patch;
+pub mod parts;
+pub mod people;
 pub mod pick;
 pub mod pinch;
 pub mod mixtable;
@@ -63,17 +74,24 @@ pub mod quit;
 mod remote;
 pub mod sidecar;
 pub mod subject;
+pub mod timelapse;
+pub mod timelapse_render;
 pub mod transform;
+pub mod memguard;
 pub mod memtrim;
 pub mod types;
 pub mod userprofiles;
 pub mod zoom;
+pub mod macmenu;
 pub mod whitebalance;
 pub mod xmp;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // The app's log (applog.rs): first, so a window that can't be made is logged too.
+    applog::start();
+    // The Mac menu bar, with Edit items that work on photos (macmenu.rs; nothing elsewhere).
+    macmenu::add(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // The Cull and Retouch screens (RapidCulling / RapidRetouch modules).
@@ -87,8 +105,18 @@ pub fn run() {
             // The user's own profiles (userprofiles.rs): Documents/RapidOne/Profiles,
             // a folder they can see and back up, outside the app and its build.
             use tauri::Manager;
+            // The log's folder should be Tauri's own log folder (applog.rs works it out before Tauri starts).
+            if app.config().identifier != "com.chriscork.rapidone"
+                || app.path().app_log_dir().ok().map(|d| d.join("rapidone.log")) != crate::applog::path()
+            {
+                crate::applog::line("app", "Note: the log isn't in Tauri's log folder (identifier changed?).");
+            }
+            // Linux: the page's own process ending (the window then goes blank) is said in the log.
+            crate::applog::watch_web_process(app);
             // Freed memory back to the system every half minute (memtrim.rs, Linux).
             crate::memtrim::start();
+            // Edit's caches emptied and the folder read paused when the computer's memory runs low (memguard.rs).
+            crate::memguard::start(app.handle().clone());
             // Touchpad pinch zooms the photo, not the whole interface (pinch.rs, Linux).
             crate::pinch::start(app);
             // Renders on the GPU when there's a usable one (the Render setting, gpu.rs; the page
@@ -122,6 +150,40 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::scan_folder,
+            applog::app_log,
+            applog::app_log_excerpt,
+            applog::app_log_unclean,
+            applog::show_log_file,
+            astro::astro_scan_folder,
+            astro::astro_stack,
+            astro::astro_stack_cancel,
+            astro::astro_stack_manual,
+            astro::astro_stack_dwarf,
+            stretch::astro_stretch_preview,
+            stretch::astro_stretch_stage,
+            stretch::astro_stretch_render,
+            stretch::astro_stretch_detail,
+            stretch::astro_keep_fits,
+            stretch::astro_stack_pair,
+            stretch::astro_type_guess,
+            stretch::astro_narrowband_set,
+            stretch::astro_align_stacks,
+            stretch::astro_folder_stacks,
+            stretch::astro_stack_kind,
+            stretch::astro_combine_rgb,
+            stretch::astro_combine_sho,
+            stretch::starnet_status,
+            stretch::starnet_prepare,
+            stretch::starnet_accept,
+            stretch::starnet_decline,
+            stretch::graxpert_status,
+            commands::astro_access,
+            commands::astro_access_try,
+            stretch::astro_stretch_presets,
+            stretch::graxpert_prepare,
+            stretch::graxpert_accept,
+            stretch::graxpert_decline,
+            stretch::astro_deblur_report,
             commands::cancel_scan,
             commands::get_full_preview,
             commands::add_photo,
@@ -130,7 +192,13 @@ pub fn run() {
             commands::move_to_unrated,
             commands::clear_handoffs,
             commands::mask_overlay,
+            commands::mask_pin,
             commands::depth_at,
+            commands::range_at,
+            commands::object_mask,
+            commands::parts_mask,
+            commands::people_on,
+            commands::people_subject,
             commands::depth_overlay,
             commands::find_depth,
             commands::depth_quality,
@@ -160,10 +228,19 @@ pub fn run() {
             commands::cache_preview,
             commands::develop_preview,
             commands::render_preview,
+            commands::render_layers,
+            commands::render_layers_detail,
+            layertiff::astro_tif_layers,
             commands::render_handoff,
             export::export_plan,
             export::export_photo,
             export::export_workers,
+            flythrough::flythrough_prepare,
+            flythrough::flythrough_preview,
+            flythrough::flythrough_render,
+            flythrough::flythrough_cancel,
+            flythrough::flythrough_release,
+            flythrough::flythrough_ffmpeg,
             commands::auto_style_list,
             commands::auto_style_export,
             commands::auto_style_import,
@@ -185,6 +262,12 @@ pub fn run() {
             commands::set_removal_mode,
             commands::download_gpu_remover,
             commands::cancel_gpu_remover_download,
+            commands::upscaler_status,
+            commands::download_upscaler,
+            commands::upscale_photo,
+            commands::cancel_upscale,
+            commands::release_upscaler,
+            commands::cancel_upscaler_download,
             commands::remove_painted,
             commands::warm_denoise,
             commands::warm_lite,
@@ -197,6 +280,7 @@ pub fn run() {
             commands::remove_user_profile,
             commands::prepare_noise,
             commands::prefetch_scene,
+            commands::set_open_photo,
             commands::prepare_subject,
             commands::cached_preview,
             commands::cached_preview_key,
@@ -208,6 +292,17 @@ pub fn run() {
             commands::read_text_file,
             commands::read_sidecar,
             commands::write_sidecar,
+            timelapse::timelapse_read,
+            timelapse::timelapse_write,
+            timelapse::timelapse_backup,
+            timelapse::timelapse_brightness,
+            timelapse::timelapse_access,
+            timelapse::timelapse_access_try,
+            timelapse_render::timelapse_render_start,
+            timelapse_render::timelapse_render_frame,
+            timelapse_render::timelapse_render_finish,
+            timelapse_render::timelapse_render_cancel,
+            timelapse_render::timelapse_short_frames,
             commands::adobe_color_available,
             commands::read_lightroom_preset,
             commands::read_lightroom_edit,
@@ -216,6 +311,7 @@ pub fn run() {
             commands::set_rating,
             commands::set_pick,
             commands::set_rating_and_pick,
+            commands::set_label,
             quit::close_app,
             remote::remote_start,
             remote::remote_stop,
@@ -229,6 +325,7 @@ pub fn run() {
             // Quitting: the Remove models leave the GPU with RapidOne.
             if let tauri::RunEvent::Exit = event {
                 klein::shutdown();
+                applog::clean_exit();
             }
         });
 }

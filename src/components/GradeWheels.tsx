@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { themeColour } from "../theme";
 import type { SliderDef } from "../adjustments";
 import { DEFAULT_GRADE, type Grade, type GradeRange, type WheelValue } from "../grade";
 import { adjustHint, pickHint } from "../panelKeys";
@@ -163,9 +164,12 @@ function valueToBox(v: WheelValue): { x: number; y: number } {
 const HUES = ["#c44e4e", "#c04eb4", "#5064c8", "#46b6c0", "#53b852", "#c4b446"].map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
 
 /** The hexagonal wheel's picture (drawn once): hues round, fading to dark at the centre. */
-let wheelImage: string | null = null;
+// One per palette: the rings and outline take the accent (cyan, or gold in Astro mode).
+const wheelImages = new Map<string, string>();
 function hexWheelImage(): string {
-  if (wheelImage) return wheelImage;
+  const key = themeColour("accent");
+  const cached = wheelImages.get(key);
+  if (cached) return cached;
   const n = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = n;
@@ -203,12 +207,12 @@ function hexWheelImage(): string {
     g.arc(c, c, c * RING * r, 0, Math.PI * 2);
     g.stroke();
   };
-  ring(0.5, "rgba(190, 246, 255, 0.3)", 1.5);
+  ring(0.5, themeColour("ice2", 0.3), 1.5);
   // The limit: a bright cyan ring on a dark line, so it shows against any colour.
   ring(1, "rgba(8, 8, 8, 0.85)", 5);
-  ring(1, "#3ee6ff", 2.5);
+  ring(1, key, 2.5);
   // The outline.
-  g.strokeStyle = "#1a4552";
+  g.strokeStyle = themeColour("dark2");
   g.lineWidth = 2;
   g.beginPath();
   for (let k = 0; k < 6; k++) {
@@ -219,8 +223,9 @@ function hexWheelImage(): string {
   }
   g.closePath();
   g.stroke();
-  wheelImage = canvas.toDataURL();
-  return wheelImage;
+  const url = canvas.toDataURL();
+  wheelImages.set(key, url);
+  return url;
 }
 
 function Wheel({

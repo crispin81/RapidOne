@@ -118,6 +118,8 @@ const ALLOWED: &[&str] = &[
     "scene_info",
     "scene_points",
     "set_depth_quality",
+    "set_label",
+    "set_open_photo",
     "set_rating",
     "set_rating_and_pick",
     "shot_details",
@@ -149,6 +151,13 @@ const CULL_ALLOWED: &[&str] = &[
 /// Cull's grid and loupe previews: `/rcthumb/<photo path>` in the browser, answered by the module's
 /// own `rcthumb://` handler (only previews it made, never the file itself).
 const THUMB_ROUTE: &str = "/rcthumb/";
+
+/// Cull's zoom on the device (pinch): `/rcfull/<photo path>`, the photo's own preview at full size
+/// (the RAW's embedded JPEG, or the JPEG beside it), for a photo in the folder open on this computer.
+/// Cull's loupe preview is 1,200 px and its magnifier's 2,400 px, too soft for checking focus zoomed in.
+const FULL_ROUTE: &str = "/rcfull/";
+/// Longest side sent: a 100-megapixel JPEG isn't sent whole.
+const FULL_MAX_DIM: u32 = 8192;
 
 /// What the QR pop-up shows.
 #[derive(serde::Serialize, Clone, Default)]
@@ -512,6 +521,7 @@ fn handle(shared: &Shared, mut req: tiny_http::Request) {
             }
         }
         (r, tiny_http::Method::Get) if r.starts_with(THUMB_ROUTE) => serve_thumb(shared, req, &r[THUMB_ROUTE.len()..]),
+        (r, tiny_http::Method::Get) if r.starts_with(FULL_ROUTE) => serve_full(shared, req, &r[FULL_ROUTE.len()..]),
         (_, tiny_http::Method::Get) => serve_ui(shared, req, route, query),
         _ => respond(req, 404, "text/plain", b"Not found".to_vec(), &[]),
     }
@@ -545,6 +555,85 @@ fn serve_thumb(shared: &Shared, req: tiny_http::Request, encoded: &str) {
         }
     }
     let _ = req.respond(r);
+}
+
+/// Cull's zoom picture (see `FULL_ROUTE`): made only when the device zooms in, on its own thread.
+fn serve_full(shared: &Shared, req: tiny_http::Request, encoded: &str) {
+    let path = percent_decode(encoded);
+    let folder = shared.current.lock().unwrap().folder.clone();
+    if path.is_empty() || !folder.as_deref().is_some_and(|f| is_inside(&path, f)) {
+        return respond(req, 404, "text/plain", Vec::new(), &[]);
+    }
+    // As the module's own full preview (get_full_preview): a JPEG beside the RAW wins.
+    let raw = std::path::PathBuf::from(&path);
+    let jpeg = ["jpg", "jpeg", "JPG", "JPEG"].iter().map(|ext| raw.with_extension(ext)).find(|p| p.is_file());
+    let made = tauri_plugin_rapidculling::preview::extract_source_image(&raw, jpeg.as_deref()).and_then(|x| {
+        // The module reads one preview per RAW, often far smaller than the camera's full-size JPEG
+        // in the same file (a Lumix RW2: 1920 x 1280 read, a 6000 x 4000 one beside it). The largest
+        // JPEG in the file, when it's the same shape; else the module's.
+        let bigger = if jpeg.is_none() { largest_embedded_jpeg(&raw) } else { None };
+        let same_shape = |b: &image::DynamicImage| {
+            let (a, c) = (x.image.width() as f64 / x.image.height().max(1) as f64, b.width() as f64 / b.height().max(1) as f64);
+            (a - c).abs() < 0.02 && b.width() > x.image.width()
+        };
+        let img = bigger.filter(|b| same_shape(b)).unwrap_or(x.image);
+        tauri_plugin_rapidculling::preview::make_thumb_jpeg_sized(&img, x.orientation, FULL_MAX_DIM, 90)
+    });
+    let Ok((body, _, _)) = made else {
+        return respond(req, 404, "text/plain", Vec::new(), &[]);
+    };
+    let mut r = tiny_http::Response::from_data(body);
+    for (k, v) in [
+        ("Content-Type", "image/jpeg"),
+        // The address carries the scan's number (`?v=`), as the thumbnails'.
+        ("Cache-Control", "private, max-age=3600"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+    ] {
+        if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            r.add_header(h);
+        }
+    }
+    let _ = req.respond(r);
+}
+
+/// The largest baseline or progressive JPEG stored inside a RAW file (the camera's own pictures), by
+/// the size its frame header gives; decoded only if it reads as a JPEG to its end.
+fn largest_embedded_jpeg(raw: &Path) -> Option<image::DynamicImage> {
+    let b = std::fs::read(raw).ok()?;
+    let mut best: Option<(u64, usize)> = None;
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if b[i] == 0xFF && b[i + 1] == 0xD8 && b[i + 2] == 0xFF {
+            if let Some(area) = jpeg_frame_area(&b[i..]) {
+                if best.map_or(true, |(a, _)| area > a) {
+                    best = Some((area, i));
+                }
+            }
+        }
+        i += 1;
+    }
+    let (_, start) = best?;
+    image::load_from_memory_with_format(&b[start..], image::ImageFormat::Jpeg).ok()
+}
+
+/// Width x height from a JPEG's frame header (SOF0/1/2), walking its segments from the start.
+fn jpeg_frame_area(j: &[u8]) -> Option<u64> {
+    let mut i = 2;
+    for _ in 0..64 {
+        if i + 9 > j.len() || j[i] != 0xFF {
+            return None;
+        }
+        let marker = j[i + 1];
+        let len = u16::from_be_bytes([j[i + 2], j[i + 3]]) as usize;
+        if matches!(marker, 0xC0..=0xC2) {
+            let h = u16::from_be_bytes([j[i + 5], j[i + 6]]) as u64;
+            let w = u16::from_be_bytes([j[i + 7], j[i + 8]]) as u64;
+            return (w > 0 && h > 0).then_some(w * h);
+        }
+        i += 2 + len;
+    }
+    None
 }
 
 fn percent_decode(s: &str) -> String {

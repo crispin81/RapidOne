@@ -5,22 +5,43 @@ import "../strip.css";
 import type { PhotoInfo } from "../types";
 import { keyLabel } from "../macKeys";
 import type { PhotoLook } from "../sidecar";
+import { LABELS, labelColour } from "../labels";
 
 /** How the stars filter compares: this many and above (the default), exactly, or this many and below (still rated). */
 export type StarsOp = "gte" | "eq" | "lte";
 
-/** Which photos the filmstrip shows: by stars (0 = any), picked only. */
+/** Which photos the filmstrip shows: by stars (0 = any), picked only, colour labels (any of them; none ticked = any). */
 export interface StripFilter {
   stars: number;
   op: StarsOp;
   picked: boolean;
+  labels?: string[];
 }
 
-export const NO_STRIP_FILTER: StripFilter = { stars: 0, op: "gte", picked: false };
+export const NO_STRIP_FILTER: StripFilter = { stars: 0, op: "gte", picked: false, labels: [] };
+
+/** Whether the filter hides anything (shows "shown/total" and "No photos match"). */
+export function isStripFiltered(f: StripFilter): boolean {
+  return f.stars > 0 || f.picked || (f.labels?.length ?? 0) > 0;
+}
+
+/** Photos per star (index 0 = 1 star), picked, and per colour label, for the filter's buttons. */
+export interface StripCounts {
+  stars: number[];
+  picked: number;
+  labels?: Record<string, number>;
+}
+
+/** The colour bar along the bottom of a labelled photo's thumbnail. */
+export function ThumbLabel({ label }: { label?: string }) {
+  const colour = labelColour(label);
+  return colour ? <span className="thumb__label" style={{ background: colour }} title={`${label} label`} /> : null;
+}
 
 /** Whether a photo passes the filter. "And below" means 1 star up to the number: unrated and rejected photos aren't included. */
 export function passesStripFilter(p: PhotoInfo, f: StripFilter): boolean {
   if (f.picked && !p.pick) return false;
+  if (f.labels?.length && !f.labels.includes(p.label ?? "")) return false;
   if (!f.stars) return true;
   if (f.op === "eq") return p.rating === f.stars;
   if (f.op === "lte") return p.rating >= 1 && p.rating <= f.stars;
@@ -38,8 +59,8 @@ interface Props {
   photos: PhotoInfo[];
   /** Photos in the folder. */
   total: number;
-  /** Photos per star (index 0 = 1 star) and picked, in the whole folder. */
-  counts: { stars: number[]; picked: number };
+  /** Photos per star (index 0 = 1 star), picked and per colour label, in the whole folder. */
+  counts: StripCounts;
   filter: StripFilter;
   onFilter: (filter: StripFilter) => void;
   currentIndex: number;
@@ -65,12 +86,14 @@ interface Props {
   looks?: Readonly<Record<string, PhotoLook>>;
   /** Photos with an edit: the "edited" icon at the top. */
   edited?: ReadonlySet<string>;
+  /** Timelapse's keyframes: a key icon at the top (given only in timelapse). */
+  keyframes?: ReadonlySet<string>;
 }
 
 /**
  * The filmstrip's top: All | Rated | Unrated (once organised), then the
  * stars filter (N and above / exactly / and below; click again for all),
- * picked only, and the count. Shared with Retouch's film strip.
+ * picked only, colour labels (tick one or more), and the count. Shared with Retouch's film strip.
  */
 export function StripFilterBar({
   filter,
@@ -82,12 +105,13 @@ export function StripFilterBar({
 }: {
   filter: StripFilter;
   onFilter: (filter: StripFilter) => void;
-  counts: { stars: number[]; picked: number };
+  counts: StripCounts;
   shown: number;
   total: number;
   viewSwitch?: React.ReactNode;
 }) {
-  const filtered = filter.stars > 0 || filter.picked;
+  const filtered = isStripFiltered(filter);
+  const labels = filter.labels ?? [];
   // Filter: N stars and above / exactly / and below (click again for all), and/or picked only.
   return (
     <div className="strip-filter">
@@ -119,6 +143,21 @@ export function StripFilterBar({
       >
         <Check size={12} />
       </button>
+      <span className="strip-filter__labels">
+        {LABELS.map((l) => {
+          const on = labels.includes(l.name);
+          return (
+            <button
+              key={l.name}
+              type="button"
+              className={`strip-filter__label${on ? " strip-filter__label--on" : ""}`}
+              style={{ ["--label-colour" as string]: l.colour }}
+              onClick={() => onFilter({ ...filter, labels: on ? labels.filter((n) => n !== l.name) : [...labels, l.name] })}
+              title={`${l.name} label (${counts.labels?.[l.name] ?? 0})${on ? ": click to stop showing only these" : labels.length ? ": click to show these too" : ": click to show only these"}`}
+            />
+          );
+        })}
+      </span>
       <span className="strip-filter__count" title={filtered ? "Shown / in the folder" : "Photos in the folder"}>
         {filtered ? `${shown}/${total}` : total}
       </span>
@@ -145,8 +184,8 @@ export function StackBadge({ count, open, onToggle }: { count: number; open: boo
   );
 }
 
-export default function Filmstrip({ photos, total, counts, filter, onFilter, currentIndex, onSelect, selection, stacks, onToggleStack, viewSwitch, onMenu, ready, transforms, denoised, looks, edited }: Props) {
-  const filtered = filter.stars > 0 || filter.picked;
+export default function Filmstrip({ photos, total, counts, filter, onFilter, currentIndex, onSelect, selection, stacks, onToggleStack, viewSwitch, onMenu, ready, transforms, denoised, looks, edited, keyframes }: Props) {
+  const filtered = isStripFiltered(filter);
   const currentRef = useRef<HTMLButtonElement>(null);
 
   // Keep the current photo in view as Shift + arrows move through the shoot.
@@ -176,10 +215,10 @@ export default function Filmstrip({ photos, total, counts, filter, onFilter, cur
                   }
                 : undefined
             }
-            title={keyLabel(`${photo.fileName}\nKeys: ←/→ or Shift+↑/↓ for the previous / next photo · 0-5 stars · P pick · X reject\nCtrl-click adds or removes a photo, Shift-click takes a range, Ctrl+A selects all (for Export)`)}
+            title={keyLabel(`${photo.fileName}\nKeys: ←/→ or Shift+↑/↓ for the previous / next photo · 0-5 stars · 6-9 colour label · P pick · X reject\nCtrl-click adds or removes a photo, Shift-click takes a range, Ctrl+A selects all (for Export)`)}
           >
             <img src={photo.thumbBase64} alt={photo.fileName} draggable={false} />
-            <ReadyBadges edited={edited?.has(photo.path) ?? false} ready={ready?.has(photo.path) ?? false} level={transforms?.[photo.path] ?? 0} denoised={denoised?.has(photo.path) ?? false} look={looks?.[photo.path]} />
+            <ReadyBadges keyframe={keyframes?.has(photo.path) ?? false} edited={edited?.has(photo.path) ?? false} ready={ready?.has(photo.path) ?? false} level={transforms?.[photo.path] ?? 0} denoised={denoised?.has(photo.path) ?? false} look={looks?.[photo.path]} />
             {stacks?.[photo.path] && onToggleStack && (
               <StackBadge count={stacks[photo.path].count} open={stacks[photo.path].open} onToggle={() => onToggleStack(photo.path)} />
             )}
@@ -200,6 +239,7 @@ export default function Filmstrip({ photos, total, counts, filter, onFilter, cur
                 </span>
               )}
             </div>
+            <ThumbLabel label={photo.label} />
           </button>
         );
       })}

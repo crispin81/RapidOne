@@ -833,6 +833,37 @@ fn find_picture(photo: &Path) -> Result<(PathBuf, f32, f32), String> {
     Ok((file, w, h))
 }
 
+/// The photo as an Object mask's finder sees it (as Remove's `find_picture`, FIND_SIDE long, the
+/// upright uncropped photo), kept in the system's temporary folder rather than beside the photo, so
+/// a mask leaves nothing in the photo's folder: (picture file, width, height).
+pub fn object_picture(photo: &Path) -> Result<(PathBuf, f32, f32), String> {
+    static HELD: Mutex<Option<(PathBuf, PathBuf, f32, f32)>> = Mutex::new(None);
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, pic, w, h)) = held.as_ref() {
+        if p == photo && pic.is_file() {
+            return Ok((pic.clone(), *w, *h));
+        }
+    }
+    let scene = crate::develop::develop_scene(photo, FIND_SIDE)?;
+    let img = &scene.image;
+    let (w, h) = (img.width as f32, img.height as f32);
+    let pic = picture(img, [0.0, 0.0, w, h], img.width as u32, img.height as u32, brightness(&scene).exp2());
+    let dir = std::env::temp_dir().join("rapidone-object");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // One file at a time (the finder keeps one photo's analysis): named per photo, so a new photo's
+    // never mistaken for the last one's.
+    use std::hash::{Hash, Hasher};
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    photo.hash(&mut hs);
+    if let Some((_, old, _, _)) = held.take() {
+        let _ = std::fs::remove_file(old);
+    }
+    let file = dir.join(format!("{:016x}.jpg", hs.finish()));
+    pic.save(&file).map_err(|e| e.to_string())?;
+    *held = Some((photo.to_path_buf(), file.clone(), w, h));
+    Ok((file, w, h))
+}
+
 /// Gets SAM 3 ready for this photo (the Remove tool opening on it), so
 /// drawing a box outlines what's in it almost at once.
 pub fn prepare(photo: &Path) -> Result<(), String> {

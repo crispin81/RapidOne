@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./streamHost";
+// The page's errors (every tab's) into the app's log; first, before the app's own code loads (appLog.ts).
+import "./appLog";
 import App from "./App";
 import { applySavedRenderMode } from "./components/RenderMenu";
 import { applySavedDepthQuality } from "./components/DepthQualityPick";

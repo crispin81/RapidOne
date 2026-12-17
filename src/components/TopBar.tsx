@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { Crop, Download, Eraser, Lasso, FolderOpen, House, Image as ImageIcon, LayoutGrid } from "lucide-react";
+import { Crop, Download, Eraser, Play, FileInput, Lasso, Merge, FolderOpen, House, Image as ImageIcon, Layers, LayoutGrid } from "lucide-react";
 import { MasksIcon } from "./GradientIcons";
 import { PROFILES, userProfileId, userProfileName, type ProfileId, type UserProfile } from "../api";
-import ModeSwitch, { type Mode } from "./ModeSwitch";
+import ModeSwitch, { MODES, type Mode } from "./ModeSwitch";
 import PluginMenu from "./PluginMenu";
+import { FlyThroughIcon } from "./FlyThroughDialog";
 import { keyLabel } from "../macKeys";
 
 interface Props {
@@ -35,6 +36,8 @@ interface Props {
   /** Where Retouch shows its toolbar, either side of the mode switch (its tab only). */
   retouchSlots: { left: (el: HTMLDivElement | null) => void; right: (el: HTMLDivElement | null) => void };
   onMode: (m: Mode) => void;
+  /** The switch's tabs: Cull | Edit | Retouch, or Astro mode's Stack | Stretch | Edit. */
+  modes?: { id: Mode; label: string }[];
   /** The crop tool: open (highlighted) and its toggle. */
   cropping: boolean;
   onCrop: () => void;
@@ -47,15 +50,37 @@ interface Props {
   /** The masks (layers panel): open, and its toggle. */
   gradientTool: boolean;
   onGradient: () => void;
+  /** Astro only, on Stretch's layered TIFF: the TIF layers panel, open, and its toggle (absent otherwise). */
+  tifLayers?: { open: boolean; onToggle: () => void };
+  /** Astro only, on Stretch's layered TIFF: the 3D Fly-through button (absent otherwise). */
+  flyThrough?: { onOpen: () => void; disabled: boolean };
   homeEnabled: boolean;
+  /** The Home button works though the tools don't (Astro's Edit with no photo yet). */
+  homeAlways?: boolean;
+  /** No Plugins button (hidden in Astro mode). */
+  hidePlugins?: boolean;
+  /** Astro mode: no Remove button (ASTRO_HIDES). */
+  hideRemove?: boolean;
   /** The main pane shows the library (a grid of the photos) rather than the loupe. */
   library: boolean;
   onLibrary: (on: boolean) => void;
+  /** Stretch: open one stacked file made elsewhere (a FITS or 32-bit TIFF). */
+  onOpenFile?: () => void;
+  /** Stretch's Import and merge (separate stacks, one per filter). */
+  onMerge?: () => void;
   /** Photos picked for export (0: just the open photo), and the Export button, which opens the Export
    *  dialog (there: selected or all shown, format, size, names). */
   selectedCount: number;
   exportEnabled: boolean;
   onExport: () => void;
+  /** Timelapse: the switch in the middle is its own (Standard | Holy Grail), not a list of tabs. */
+  centre?: ReactNode;
+  /** Timelapse: Export's button reads Render and opens Render's dialog (Chris, 15 Dec: exactly the Export
+   *  button, only the word changed). */
+  render?: boolean;
+  /** Timelapse: a Prepare button before Render (Chris, 16 Dec): blends the frames between the keyframes
+   *  and brings their previews up to date. */
+  prepare?: { onPrepare: () => void; disabled: boolean; busy: boolean };
 }
 
 export default function TopBar({
@@ -64,6 +89,7 @@ export default function TopBar({
   atHome,
   retouchSlots,
   onMode,
+  modes = MODES,
   cropping,
   onCrop,
   removing,
@@ -71,13 +97,23 @@ export default function TopBar({
   patching,
   onPatch,
   gradientTool,
+  tifLayers,
+  flyThrough,
   onGradient,
   homeEnabled,
+  homeAlways = false,
+  hidePlugins = false,
+  hideRemove = false,
   library,
   onLibrary,
+  onOpenFile,
+  onMerge,
   selectedCount,
   exportEnabled,
   onExport,
+  centre,
+  render = false,
+  prepare,
   folder,
   profile,
   profileEnabled,
@@ -107,12 +143,32 @@ export default function TopBar({
       <div className="topbar__side">
       {mode === "retouch" && !atHome && <div className="topbar__slot" ref={retouchSlots.left} />}
       {mode === "cull" && !atHome && folderButton}
-      {mode === "edit" && !atHome && (
+      {mode === "stack" && !atHome && (
+        // Astro's way back to the mode row (and to Photography) is the home screen.
+        <button type="button" onClick={onHome} title="Home: back to the start screen" aria-label="Home">
+          <House size={14} /> <span className="topbar__label">Home</span>
+        </button>
+      )}
+      {(mode === "edit" || mode === "stretch") && !atHome && (
       <>
-      <button type="button" onClick={onHome} disabled={!homeEnabled} title="Home: back to the start screen" aria-label="Home">
+      <button type="button" onClick={onHome} disabled={mode === "edit" && !homeEnabled && !homeAlways} title="Home: back to the start screen" aria-label="Home">
         <House size={14} /> <span className="topbar__label">Home</span>
       </button>
-      {folderButton}
+      {/* Stretch has no working folder, only a working file (Chris, 10 Dec). */}
+      {mode === "edit" && folderButton}
+      {mode === "stretch" && onOpenFile && (
+        <button type="button" onClick={onOpenFile} title="Working file: the stacked FITS to stretch (from RapidOne's Stack, Siril, a Seestar, a Dwarf…)" aria-label="Working file">
+          <FileInput size={14} /> <span className="topbar__label">Working file</span>
+        </button>
+      )}
+      {mode === "stretch" && onMerge && (
+        <button type="button" onClick={onMerge} title="Import and merge: stacks you already have, one per filter (Ha, OIII, SII), lined up and put together by Combine" aria-label="Import and merge">
+          <Merge size={14} /> <span className="topbar__label">Import and merge</span>
+        </button>
+      )}
+      {/* Stretch (Chris, 1 Dec) shares Edit's library | loupe, not its profile or lens menus. */}
+      {mode === "edit" && (
+      <>
       {/* Profile first: every slider works on top of it (brief, section 5b). */}
       <label className="topbar__profile" title={profileHint(profile, userProfiles, camera)}>
         <select
@@ -150,7 +206,12 @@ export default function TopBar({
       </label>
       {/* Lens corrections, beside the camera profile (both are what the photo starts from). */}
       {lensMenu}
-      {/* Library (the photos as a grid, in place of the filmstrip) | Loupe (one photo). */}
+      </>
+      )}
+      {/* Library (the photos as a grid, in place of the filmstrip) | Loupe (one photo). Not in Stretch, which
+          works on one file (Chris, 10 Dec). */}
+      {mode !== "stretch" && (
+      <>
       <button
         type="button"
         className={library ? "is-on" : undefined}
@@ -171,6 +232,8 @@ export default function TopBar({
       >
         <ImageIcon size={14} /> <span className="topbar__label">Loupe</span>
       </button>
+      </>
+      )}
       {/* The loupe's zoom (Fit, and the percentage to pick from), drawn here by the Viewer. */}
       <span className="topbar__zoom" id="topbar-zoom" />
       </>
@@ -178,7 +241,7 @@ export default function TopBar({
       </div>
       {!atHome && (
         <div className="topbar__center">
-          <ModeSwitch mode={mode} onMode={onMode} />
+          {centre ?? <ModeSwitch mode={mode} onMode={onMode} modes={modes} />}
           {/* Retouch's status line (starting the engine, progress, errors), beside the switch: no footer under the photo. */}
         </div>
       )}
@@ -197,16 +260,18 @@ export default function TopBar({
       >
         <Crop size={14} />
       </button>
-      <button
-        type="button"
-        className={removing ? "is-on" : undefined}
-        onClick={onRemove}
-        disabled={!homeEnabled && !removing}
-        title={keyLabel("Erase (E): drag a box round an object, say what it is (optional), Enter; B: brush instead. Ctrl+E: remove by words. E or Esc: done")}
-        aria-label="Remove"
-      >
-        <Eraser size={14} /> <span className="topbar__label">Remove</span>
-      </button>
+      {!hideRemove && (
+        <button
+          type="button"
+          className={removing ? "is-on" : undefined}
+          onClick={onRemove}
+          disabled={!homeEnabled && !removing}
+          title={keyLabel("Erase (E): drag a box round an object, say what it is (optional), Enter; B: brush instead. Ctrl+E: remove by words. E or Esc: done")}
+          aria-label="Remove"
+        >
+          <Eraser size={14} /> <span className="topbar__label">Remove</span>
+        </button>
+      )}
       <button
         type="button"
         className={patching ? "is-on" : undefined}
@@ -219,6 +284,23 @@ export default function TopBar({
       </button>
       {/* The masking tools, a group of their own with space either side. */}
       <span className="topbar__group topbar__group--masking">
+        {tifLayers && (
+          <button
+            type="button"
+            // Gold, wide, with its name, and first of the masking tools (Chris, 8 Dec: "more noticeable").
+            className={`topbar__tiflayers${tifLayers.open ? " is-on" : ""}`}
+            onClick={tifLayers.onToggle}
+            disabled={!homeEnabled && !tifLayers.open}
+            title="TIF Layers (Shift+L): the Nebula and the Stars (screened on top) of Stretch's layered TIFF, and Both on top, which edits the two together. Pick one to edit it with the sliders below; the eye shows or hides it"
+            aria-label="TIF Layers"
+          >
+            <Layers size={14} />
+            {/* One span: a flex parent with a gap would split "TIF L ayers" (Chris, 7 Dec). */}
+            <span className="topbar__tiflayers-name">
+              TIF <span className="panel__key">L</span>ayers
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className={gradientTool ? "is-on" : undefined}
@@ -233,7 +315,32 @@ export default function TopBar({
       {presetMenu}
       {autoStyleMenu}
       {/* Plugins, with a gap either side. */}
-      <PluginMenu disabled={!homeEnabled} />
+      {!hidePlugins && <PluginMenu disabled={!homeEnabled} />}
+      {/* Astro's 3D Fly-through (ASTRO_ADDS), beside Export: the layered TIFF as a parallax video. */}
+      {flyThrough && (
+        <button
+          type="button"
+          className="topbar__flythrough"
+          onClick={flyThrough.onOpen}
+          disabled={flyThrough.disabled}
+          title="3D Fly-through: the picture as Edit shows it, made into a parallax video (landscape for YouTube, portrait for TikTok), saved next to the TIFF"
+          aria-label="3D Fly-through"
+        >
+          <FlyThroughIcon size={14} /> <span>3D Fly-through</span>
+        </button>
+      )}
+      {prepare && (
+        <button
+          type="button"
+          className="topbar__prepare"
+          onClick={prepare.onPrepare}
+          disabled={prepare.disabled || prepare.busy}
+          title="Interpolate"
+          aria-label="Prepare"
+        >
+          <Play size={14} /> <span>{prepare.busy ? "Preparing…" : "Prepare"}</span>
+        </button>
+      )}
       {/* Export, last: one button, with its name showing. Which photos (selected or all shown), format, size and names are chosen in the dialog it opens. */}
       <button
         type="button"
@@ -241,13 +348,15 @@ export default function TopBar({
         onClick={onExport}
         disabled={!exportEnabled}
         title={
-          selectedCount > 1
+          render
+            ? "Render: the frames, with their ramped edits, made into one video"
+            : selectedCount > 1
             ? keyLabel(`Export photos: ${selectedCount} are selected (Ctrl-click / Shift-click in the filmstrip or library); choose which in the dialog`)
             : keyLabel("Export photos: the open photo, or all those shown (choose in the dialog). Ctrl-click / Shift-click photos to select several")
         }
-        aria-label="Export"
+        aria-label={render ? "Render" : "Export"}
       >
-        <Download size={14} /> <span>Export</span>
+        <Download size={14} /> <span>{render ? "Render" : "Export"}</span>
       </button>
       </>
       )}

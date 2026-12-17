@@ -59,8 +59,8 @@
 
 /* Picked for export (the open photo keeps its own outline). */
 .thumb--multi {
-  border-color: #3ee6ff;
-  box-shadow: 0 0 0 1px #3ee6ff inset;
+  border-color: rgb(var(--c-accent));
+  box-shadow: 0 0 0 1px rgb(var(--c-accent)) inset;
 }
 
 /* Stacks (a photo and the TIFFs Retouch handed back): the count on the stack's first thumbnail. */
@@ -71,10 +71,10 @@
   z-index: 2;
   min-width: 16px;
   padding: 0 4px;
-  border: 1px solid rgba(62, 230, 255, 0.6);
+  border: 1px solid rgba(var(--c-accent), 0.6);
   border-radius: 3px;
   background: rgba(8, 8, 8, 0.85);
-  color: #e6f9ff;
+  color: rgb(var(--c-pale));
   font-size: 10px;
   line-height: 14px;
   text-align: center;
@@ -82,10 +82,10 @@
 }
 
 .stack-badge:hover {
-  background: rgba(62, 230, 255, 0.25);
+  background: rgba(var(--c-accent), 0.25);
 }
 
 .stack-badge--open {
-  background: #3ee6ff;
+  background: rgb(var(--c-accent));
   color: #080808;
 }

@@ -45,7 +45,7 @@ impl Keystone {
 
     /// Where each source point (pixels from the middle) lands, as a
     /// homography, for a picture whose long edge is `long` pixels.
-    fn forward(&self, long: f32) -> Mat3 {
+    pub(crate) fn forward(&self, long: f32) -> Mat3 {
         let p = FOCAL * long;
         // As CSS: rotateX(-vertical) rotateY(-horizontal), y down, z towards the viewer.
         let (ax, ay) = ((-self.vertical * TILT_DEG_PER_UNIT).to_radians(), (-self.horizontal * TILT_DEG_PER_UNIT).to_radians());

@@ -152,18 +152,20 @@ fn tone(i: u32, p0: vec3f, offset: f32) -> vec3f {
     var p = p0;
     if on(R_GRADS) {
         let fr = frac(i);
-        p = local_scene(local_at(fr.x, fr.y), p0);
+        p = local_scene(local_at(fr.x, fr.y, grads_lab(p0), grads_keyed()), p0);
     }
     let shown = tone_base(p, offset);
     return colour_adjust(shown, !on(R_ADOBE) && on(R_ADJ_HAS_LOOK));
 }
 
 // render_core_q's `finish`: the display tools, then display-encoded sRGB (0..1).
-fn finish(i: u32, toned0: vec3f) -> vec3f {
+// `p0`: the pixel's scene light, if `has_p` (the finish pass alone hasn't it: `gpu::render` keeps
+// a render with a luminosity or colour mask off it).
+fn finish(i: u32, p0: vec3f, has_p: bool, toned0: vec3f) -> vec3f {
     var toned = toned0;
     if on(R_GRADS) {
         let fr = frac(i);
-        toned = local_display(local_at(fr.x, fr.y), toned0);
+        toned = local_display(local_at(fr.x, fr.y, grads_lab(p0), has_p && grads_keyed()), toned0);
     }
     if on(R_DISPLAY_TOOLS) {
         let fr = frac(i);
@@ -265,7 +267,7 @@ fn render_full(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroup
     if k >= job.count { return; }
     let i = job.base + k;
     let p = load(k);
-    store(k, finish(i, tone(i, p, offset_at(k, i, p))));
+    store(k, finish(i, p, true, tone(i, p, offset_at(k, i, p))));
 }
 
 // Scene light to the toned colour (for Texture, Clarity and Dehaze on the CPU between).
@@ -288,7 +290,7 @@ fn render_amounts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgr
     let k = pixel(gid, nwg);
     if k >= job.count { return; }
     let fr = frac(job.base + k);
-    let a = local_definition(fr.x, fr.y);
+    let a = local_definition(fr.x, fr.y, vec3f(0.0), false);
     outp[k * 3u] = bitcast<u32>(a.x);
     outp[k * 3u + 1u] = bitcast<u32>(a.y);
     outp[k * 3u + 2u] = bitcast<u32>(a.z);
@@ -299,5 +301,5 @@ fn render_amounts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgr
 fn render_finish(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg: vec3u) {
     let k = pixel(gid, nwg);
     if k >= job.count { return; }
-    store(k, finish(job.base + k, load(k)));
+    store(k, finish(job.base + k, vec3f(0.0), false, load(k)));
 }

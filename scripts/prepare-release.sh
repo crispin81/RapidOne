@@ -18,7 +18,7 @@ target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
 missing=0
 for f in birefnet-lite.onnx denoise-student.onnx depth-anything-v2-small.onnx moge-2-vits-normal.onnx moge-2-vitb-normal.onnx \
          grounding-dino-tiny-int8.onnx grounding-dino-tokenizer.json lama_fp32.onnx mobile_sam_image_encoder.onnx \
-         sam_mask_decoder_multi.onnx MODELS-LICENCES.txt NOTICE-DINOv2.txt; do
+         sam_mask_decoder_multi.onnx selfie-multiclass-256.onnx realplksr-x2.onnx MODELS-LICENCES.txt NOTICE-DINOv2.txt; do
   [ -f "models/$f" ] || { echo "missing models/$f (npm run fetch-models)" >&2; missing=1; }
 done
 [ "$missing" = 0 ] || exit 1
@@ -44,6 +44,25 @@ cp "$module/scripts/fetch-uv.sh" "$tmp/scripts/"
 bash "$tmp/scripts/fetch-uv.sh" "$target"
 mkdir -p src-tauri/binaries
 cp "$tmp"/src-tauri/binaries/uv-"$target"* src-tauri/binaries/
+
+# The fly-through's ffmpeg (tauri.release.conf.json externalBin, scripts/build-ffmpeg.sh). Linux builds it inside
+# build-linux-release.sh's container (this machine's glibc may be newer than Ubuntu 24.04's); Windows in an MSYS2
+# shell first (the release workflow's step, or by hand); a Mac here.
+ff="src-tauri/binaries/rapidone-ffmpeg-$target"
+[[ "$target" == *windows* ]] && ff="$ff.exe"
+if [[ "$target" == *apple-darwin ]]; then
+  scripts/build-ffmpeg.sh "$target"
+elif [[ "$target" == *windows* ]] && [ ! -f "$ff" ]; then
+  echo "$ff missing: run scripts/build-ffmpeg.sh $target in an MSYS2 MINGW64 shell first." >&2
+  exit 1
+fi
+
+# Astro Stack's engine, seiza (Apache-2.0, unmodified, pinned in build-seiza.sh; its licences are in
+# licences/seiza/): bundled beside RapidOne through externalBin. Linux builds it inside
+# build-linux-release.sh's container (glibc, as ffmpeg); Mac and Windows here.
+if [[ "$target" != *linux* ]]; then
+  scripts/build-seiza.sh "$target"
+fi
 
 # Windows: Microsoft's C++ runtime beside RapidOne.exe (tauri.release.windows.conf.json). ONNX Runtime,
 # built into the exe, needs msvcp140*.dll / vcruntime140*.dll, which aren't part of Windows: a PC without

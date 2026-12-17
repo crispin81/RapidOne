@@ -7,7 +7,32 @@ import type { SliderDef } from "./adjustments";
  * is found for it, so it pastes onto other photos as a recipe. So is a depth
  * mask: each photo's own depth map is found for it.
  */
-export type GradientKind = "linear" | "radial" | "subject" | "brush" | "depth";
+export type GradientKind = "linear" | "radial" | "subject" | "brush" | "depth" | "luminosity" | "colour" | "object" | "parts" | "sky";
+
+/** A Parts mask's people parts (the engine's names, `parts::CLASSES`; "person": the whole person),
+ *  as the masks panel lists them. */
+export const PEOPLE_PARTS: { id: string; label: string }[] = [
+  { id: "person", label: "Whole person" },
+  { id: "faceSkin", label: "Face skin" },
+  { id: "bodySkin", label: "Body skin" },
+  { id: "hair", label: "Hair" },
+  { id: "clothes", label: "Clothes" },
+  { id: "others", label: "Accessories" },
+];
+
+/** Luminosity and colour masks: read from each pixel's own brightness or colour (no shape, no
+ *  model), so they paste onto other photos as recipes too. */
+export function isRange(kind: GradientKind): kind is "luminosity" | "colour" {
+  return kind === "luminosity" || kind === "colour";
+}
+
+/** A new luminosity mask's band (0 black .. 1 white, the engine's `near` the bright end and `far`
+ *  the dark end): the brightest part, easing over a tenth. */
+export const LUM_BRIGHT = 1;
+export const LUM_DARK = 0.7;
+export const LUM_FADE = 0.1;
+/** A new colour mask's Range (0..100). */
+export const COLOUR_RANGE = 10;
 
 /** One stroke of a brush mask: its path (fractions of the photo), radius (a fraction of the
  *  photo's width), 0..100 feather, and whether it erases. */
@@ -31,7 +56,9 @@ export function hasSubject(g: Gradient): boolean {
 
 /** Whether a mask needs the photo's depth map (its own shape, or one of its parts). */
 export function hasDepth(g: Gradient): boolean {
-  return g.kind === "depth" || Boolean(g.parts?.some((p) => p.shape.kind === "depth"));
+  // A sky mask is the depth map's sky (the scene geometry's).
+  const uses = (k: GradientKind) => k === "depth" || k === "sky";
+  return uses(g.kind) || Boolean(g.parts?.some((p) => uses(p.shape.kind)));
 }
 
 /** A new depth mask's band: from the nearest part to half way back, easing over a tenth. */
@@ -54,6 +81,10 @@ export const SUBJECT_FEATHER = 25;
 
 export interface Gradient {
   kind: GradientKind;
+  /** Made when the mask is made and kept when it's copied or pasted (Chris, 16 Dec, for timelapse: as
+   *  RapidTimelapse, a mask copied from one keyframe to the next is known as the same mask there, so the
+   *  ramp moves it between them). Masks made before then have none. The engine ignores it. */
+  id?: string;
   /** Linear: full effect at `full`, none at `zero`. */
   full: [number, number];
   zero: [number, number];
@@ -79,6 +110,15 @@ export interface Gradient {
   near?: number;
   far?: number;
   fade?: number;
+  /** Colour: the colours picked (OKLab, as the engine reads the photo: `range_at`), and how far
+   *  from them a colour can be and still be in the mask (0..100). */
+  colours?: [number, number, number][];
+  range?: number;
+  /** Parts: which people parts (`PEOPLE_PARTS` ids); found on the photo into `frozen`. */
+  peopleParts?: string[];
+  /** Parts and Subject: which people it's on (0 = the leftmost, shown as Person 1); none or empty:
+   *  everyone. With some, the shape is found for them alone into `frozen`. */
+  people?: number[];
   /** Stops. */
   exposure: number;
   /** -100..100 each. */
@@ -97,8 +137,14 @@ export interface Gradient {
 }
 
 /** A new gradient drawn from `a` to `b` (fractions of the photo), no adjustment yet. */
+/** A new mask's id: random, unique enough for the masks of one folder. */
+export function newMaskId(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
 export function newGradient(kind: GradientKind, a: { x: number; y: number }, b: { x: number; y: number }): Gradient {
   const base: Gradient = {
+    id: newMaskId(),
     kind,
     full: [a.x, a.y],
     zero: [b.x, b.y],
@@ -127,6 +173,25 @@ export function newGradient(kind: GradientKind, a: { x: number; y: number }, b: 
   if (kind === "subject") base.feather = SUBJECT_FEATHER;
   // A depth mask's edge is its fade; Feather then softens it further, so it starts at none.
   if (kind === "depth") base.feather = 0;
+  // A luminosity mask's band: the depth mask's, on brightness (bright end `near`, dark end `far`).
+  if (kind === "luminosity") {
+    base.feather = 0;
+    base.near = LUM_BRIGHT;
+    base.far = LUM_DARK;
+    base.fade = LUM_FADE;
+  }
+  // An object mask: found where it's painted (`strokes`), kept as found (`frozen`); Feather softens it.
+  if (kind === "object") base.feather = 0;
+  if (kind === "parts") {
+    base.feather = 0;
+    base.peopleParts = [];
+  }
+  if (kind === "sky") base.feather = 0;
+  if (kind === "colour") {
+    base.feather = 0;
+    base.colours = [];
+    base.range = COLOUR_RANGE;
+  }
   if (kind === "radial") {
     base.rx = Math.max(0.01, Math.abs(b.x - a.x));
     base.ry = Math.max(0.01, Math.abs(b.y - a.y));

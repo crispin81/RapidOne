@@ -174,6 +174,23 @@ pub fn write(
     long_edge: Option<u32>,
     progress: &dyn Fn(f32, &str),
 ) -> Result<(), String> {
+    write_with_layers(photo, settings, None, out, format, long_edge, progress)
+}
+
+/// As `write`; with `layers` (astro's layered TIFF, its TIF layers edited), the picture is the layers
+/// each rendered with its own edit and put together, as Edit shows it.
+pub fn write_with_layers(
+    photo: &Path,
+    settings: &crate::pipeline::RenderSettings,
+    layers: Option<&[crate::commands::LayerRender]>,
+    out: &Path,
+    format: Format,
+    long_edge: Option<u32>,
+    progress: &dyn Fn(f32, &str),
+) -> Result<(), String> {
+    if let Some(layers) = layers {
+        return write_layered(photo, layers, out, format, long_edge, progress);
+    }
     let scene = crate::develop::develop_scene_export(photo, FULL_RESOLUTION)?;
     progress(0.45, "Rendering…");
     // The subject mask the viewer found (the folder's cache), as in the hand-off.
@@ -208,6 +225,50 @@ pub fn write(
             }
             progress(0.85, "Saving the JPEG…");
             let _p = crate::prof::span("JPEG");
+            write_jpeg(&tmp, &img)
+        }
+    };
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+}
+
+/// Export of a layered TIFF with its TIF layers edited (astro): each layer developed at full size,
+/// rendered with its own edit and put together (`commands::render_layered`), then saved as `write` does.
+fn write_layered(
+    photo: &Path,
+    layers: &[crate::commands::LayerRender],
+    out: &Path,
+    format: Format,
+    long_edge: Option<u32>,
+    progress: &dyn Fn(f32, &str),
+) -> Result<(), String> {
+    let file = photo.to_string_lossy().to_string();
+    progress(0.3, "Rendering the layers…");
+    let (img, _) = crate::commands::render_layered_kept(&file, layers, format == Format::Tiff, false, |p| {
+        crate::develop::develop_scene_export(Path::new(p), FULL_RESOLUTION).map(std::sync::Arc::new)
+    })?;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = out.with_extension(format!("{}.tmp", format.extension()));
+    let result = match format {
+        Format::Tiff => {
+            let mut img = img.to_rgb16();
+            if let Some((w, h)) = scaled(img.width(), img.height(), long_edge) {
+                img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3);
+            }
+            progress(0.85, "Saving the TIFF…");
+            crate::tiffout::write(&tmp, &img, &crate::tiffout::Meta::default())
+        }
+        Format::Jpeg => {
+            let mut img = img.to_rgb8();
+            if let Some((w, h)) = scaled(img.width(), img.height(), long_edge) {
+                img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3);
+            }
+            progress(0.85, "Saving the JPEG…");
             write_jpeg(&tmp, &img)
         }
     };
@@ -393,13 +454,14 @@ pub async fn export_photo(
     out: String,
     format: Format,
     long_edge: Option<u32>,
+    layers: Option<Vec<crate::commands::LayerRender>>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Emitter;
         let progress = |fraction: f32, message: &str| {
             let _ = app.emit("export-progress", ExportProgress { path: &path, fraction, message });
         };
-        let result = write(Path::new(&path), &settings, Path::new(&out), format, long_edge, &progress).map(|_| out);
+        let result = write_with_layers(Path::new(&path), &settings, layers.as_deref(), Path::new(&out), format, long_edge, &progress).map(|_| out);
         // A full-size photo's buffers, freed: back to the system (memtrim.rs).
         crate::memtrim::trim();
         result

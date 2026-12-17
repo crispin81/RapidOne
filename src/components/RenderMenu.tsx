@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { Check, X } from "lucide-react";
 import { renderStatus, setRenderMode, type RenderMode, type RenderStatus } from "../api";
 
 /** The saved Render setting (Auto unless the user chose otherwise). */
@@ -103,7 +104,13 @@ export default function RenderMenu({ retouch = false }: { retouch?: boolean }) {
       >
         <span className={"render-menu__light" + (onGpu ? " render-menu__light--gpu" : "")} aria-hidden="true" />
         {/* Whether the last render ran on the graphics card; the menu shows the setting (Auto / GPU / CPU). */}
-        GPU: {onGpu ? "Yes" : "No"}
+        {/* A tick or a cross, not "Yes" / "No", to keep the box short (Chris, 16 Dec). */}
+        GPU
+        {onGpu ? (
+          <Check size={12} strokeWidth={3} className="render-menu__mark" aria-label="yes" />
+        ) : (
+          <X size={12} strokeWidth={3} className="render-menu__mark" aria-label="no" />
+        )}
       </button>
       {open && (
         <div className="render-menu__pop" role="menu">

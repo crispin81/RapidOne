@@ -47,8 +47,10 @@ pub fn set_mode(mode: RenderMode) {
         // The device itself goes when idle (`IDLE_DEVICE`); switching back is then instant.
         release(false);
     } else {
-        // A GPU that failed to start may work now (another try, once).
+        // A GPU that failed to start may work now (another try, once), and one that was full is
+        // tried again now.
         *FAILED.lock().unwrap() = None;
+        *FULL.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
     let mut st = STATUS.lock().unwrap();
     st.mode = mode;
@@ -223,6 +225,13 @@ pub fn render(job: &Job, pass: Pass, toned: Option<&[[f32; 3]]>) -> Option<Outpu
         note_cpu(why);
         return None;
     }
+    // The finish pass reads the toned colour, not the scene light a luminosity or colour mask is
+    // read from (`gradient::key_lab`): with one, the finish after Texture, Clarity or Dehaze is
+    // the CPU's (the tone pass and a render without them, `Pass::Full`, stay here).
+    if pass == Pass::Finish && keyed(job) {
+        note_cpu("a luminosity or colour mask with Texture, Clarity or Dehaze");
+        return None;
+    }
     let _p = crate::prof::span(match pass {
         Pass::Full => "  GPU render",
         Pass::Tone => "  GPU tone",
@@ -234,11 +243,19 @@ pub fn render(job: &Job, pass: Pass, toned: Option<&[[f32; 3]]>) -> Option<Outpu
             Some(out)
         }
         Err(why) => {
-            eprintln!("[gpu] rendering on the CPU: {why}");
-            note(false, Some(format!("Rendered on the CPU: {why}")));
+            fell_back(&why);
             None
         }
     }
+}
+
+/// A GPU render failed and goes to the CPU: said in the log (once while the card is full, not for
+/// every render of a drag) and in `status`.
+pub(crate) fn fell_back(why: &str) {
+    if why != FULL_NOTE {
+        eprintln!("[gpu] rendering on the CPU: {why}");
+    }
+    note(false, Some(format!("Rendered on the CPU: {why}")));
 }
 
 /// Starts the GPU and builds its shader in the background (a tiny render), so the first photo
@@ -263,6 +280,11 @@ pub fn unsupported(tuning: &Tuning) -> Option<&'static str> {
         return Some("the measured Mixer / Grade tables");
     }
     None
+}
+
+/// Whether the render has a luminosity or colour mask (read from each pixel's scene light).
+pub(crate) fn keyed(job: &Job) -> bool {
+    job.grads.is_some_and(|g| g.keyed)
 }
 
 /// What in a prepared render the GPU can't take (there's room for four of Adobe's look tables; a
@@ -315,6 +337,9 @@ struct Engine {
     /// Errors wgpu reported outside a scope, and whether the device was lost.
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<AtomicBool>,
+    /// Why a buffer this render asked for couldn't be made (the card's memory full): the render
+    /// stops at its next read back and goes to the CPU (`init_buffer`, `read`).
+    broken: Mutex<Option<String>>,
     last_used: Instant,
     max_buffer: u64,
     /// The largest buffer a shader can see whole (the Definition stage binds whole pictures).
@@ -371,6 +396,19 @@ impl SceneKey {
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+
+/// The engine's lock. Should a render ever have panicked while holding it (8 Dec: a failed upload
+/// with the card full, inside wgpu), the engine it left is dropped and the lock used again: a
+/// poisoned lock made every later render panic, so Masks and the sliders stopped until a restart.
+fn engine_lock() -> std::sync::MutexGuard<'static, Option<Engine>> {
+    ENGINE.lock().unwrap_or_else(|poisoned| {
+        ENGINE.clear_poison();
+        let mut guard = poisoned.into_inner();
+        *guard = None;
+        guard
+    })
+}
+
 /// Why the GPU couldn't be started (not tried again until the setting changes).
 static FAILED: Mutex<Option<String>> = Mutex::new(None);
 static IDLE_WATCH: AtomicBool = AtomicBool::new(false);
@@ -378,7 +416,7 @@ static IDLE_WATCH: AtomicBool = AtomicBool::new(false);
 /// What the engine holds on the GPU between renders: (whether the device is up, bytes kept: the
 /// last scene and Clarity's weights).
 pub fn held() -> (bool, u64) {
-    let e = ENGINE.lock().unwrap();
+    let e = engine_lock();
     match e.as_ref() {
         None => (false, 0),
         Some(e) => (true, e.scenes.iter().map(|s| s.buf.size()).sum::<u64>() + e.unet.as_ref().map_or(0, |u| u.size()) + e.pool.lock().unwrap().bytes()),
@@ -387,7 +425,7 @@ pub fn held() -> (bool, u64) {
 
 /// Let go of the GPU's memory: the picture buffers, or (`all`) the device too.
 pub fn release(all: bool) {
-    let mut e = ENGINE.lock().unwrap();
+    let mut e = engine_lock();
     if all {
         *e = None;
     } else if let Some(engine) = e.as_mut() {
@@ -403,7 +441,7 @@ fn idle_watch() {
     }
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(5));
-        let mut e = ENGINE.lock().unwrap();
+        let mut e = engine_lock();
         let idle = e.as_ref().map(|e| e.last_used.elapsed());
         match idle {
             Some(t) if t > IDLE_DEVICE => *e = None,
@@ -531,6 +569,7 @@ fn start() -> Result<Engine, String> {
         times,
         errors,
         lost,
+        broken: Mutex::new(None),
         last_used: Instant::now(),
         max_buffer: limits.max_buffer_size,
         max_binding: limits.max_storage_buffer_binding_size as u64,
@@ -694,13 +733,39 @@ impl Engine {
     }
 
     fn storage(&self, label: &str, bytes: &[u8]) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
+        self.init_buffer(label, bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST)
+    }
+
+    /// A buffer holding `bytes`: what wgpu's `create_buffer_init` does, without its panic when the
+    /// buffer couldn't be made (8 Dec: the card full, a 'scene' upload failed and the panic took the
+    /// engine's lock with it). Such a buffer is noted in `broken`, and the render goes to the CPU at
+    /// its read back.
+    fn init_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
         let contents: &[u8] = if bytes.is_empty() { &[0; 4] } else { bytes };
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-        })
+        // As create_buffer_init: a whole number of 4-byte words.
+        let size = (contents.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT) * wgpu::COPY_BUFFER_ALIGNMENT;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: true });
+        let view = buf.get_mapped_range_mut(..).map_err(|e| e.to_string());
+        // Tests: the scene upload fails as it did with the card full (`gpu_full_goes_to_the_cpu`).
+        #[cfg(test)]
+        let view = if label == "scene" && tests::FAIL_SCENE.load(Ordering::Relaxed) {
+            drop(view);
+            Err("Validation Error: Buffer with 'scene' label is invalid (made to fail by a test)".to_string())
+        } else {
+            view
+        };
+        match view {
+            Ok(mut view) => {
+                view.slice(..contents.len()).copy_from_slice(contents);
+                drop(view);
+                buf.unmap();
+            }
+            Err(e) => {
+                let mut broken = self.broken.lock().unwrap_or_else(|p| p.into_inner());
+                broken.get_or_insert_with(|| format!("GPU out of memory: no room for '{label}' ({} MB): {e}", size >> 20));
+            }
+        }
+        buf
     }
 
     /// Hand a buffer from `buffer` back once nothing recorded after this needs what's in it: a later
@@ -733,6 +798,10 @@ impl Engine {
 
     /// Runs what's been encoded, then copies the first `bytes` of `buf` back.
     fn read(&self, encoder: wgpu::CommandEncoder, buf: &wgpu::Buffer, bytes: u64) -> Result<Vec<u32>, String> {
+        // A buffer this render needed couldn't be made: nothing is run, the render goes to the CPU.
+        if let Some(why) = self.broken.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Err(why);
+        }
         let mut encoder = encoder;
         let read = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read"),
@@ -781,12 +850,7 @@ impl Engine {
         let mut base = 0usize;
         while base < n {
             let count = STRIP.min(n - base);
-            use wgpu::util::DeviceExt;
-            let u = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("job"),
-                contents: bytemuck::cast_slice(&[base as u32, count as u32, w as u32, h as u32]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let u = self.init_buffer("job", bytemuck::cast_slice(&[base as u32, count as u32, w as u32, h as u32]), wgpu::BufferUsages::UNIFORM);
             let offs_binding = match offs {
                 Some(o) => strip_binding(o, base, count, 1),
                 None => wgpu::BufferBinding { buffer: dummy.as_ref().unwrap(), offset: 0, size: None },
@@ -828,8 +892,7 @@ impl Engine {
     /// compute pass: `kernels`).
     pub(crate) fn bound(&self, name: &str, count: usize, u: DefU, prm: &wgpu::Buffer, ins: [Option<&wgpu::Buffer>; 3], outs: [Option<&wgpu::Buffer>; 3]) -> (wgpu::ComputePipeline, wgpu::BindGroup, (u32, u32)) {
         let pipeline = self.pipelines.as_ref().unwrap().def[name].clone();
-        use wgpu::util::DeviceExt;
-        let ub = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("u"), contents: bytemuck::cast_slice(&u.words()), usage: wgpu::BufferUsages::UNIFORM });
+        let ub = self.init_buffer("u", bytemuck::cast_slice(&u.words()), wgpu::BufferUsages::UNIFORM);
         // Unused bindings get a small buffer of their own each (a buffer can't be read and written in
         // one dispatch), made once.
         let spare = &self.spare;
@@ -906,7 +969,10 @@ fn locked_pool() -> &'static rayon::ThreadPool {
 }
 
 fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result<R, String> + Send) -> Result<R, String> {
-    let mut guard = ENGINE.lock().unwrap();
+    if let Some(why) = memory_full() {
+        return Err(why);
+    }
+    let mut guard = engine_lock();
     if guard.as_ref().is_some_and(|e| e.lost.load(Ordering::Relaxed)) {
         *guard = None;
     }
@@ -918,6 +984,11 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
         match start() {
             Ok(e) => *guard = Some(e),
             Err(why) => {
+                // Just after the card was found full, a GPU that won't start is most likely still
+                // full: tried again later, not given up on for the session.
+                if memory_was_full() {
+                    return Err(note_memory_full(&why));
+                }
                 *FAILED.lock().unwrap() = Some(why.clone());
                 return Err(why);
             }
@@ -925,15 +996,32 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
     }
     let engine = guard.as_mut().unwrap();
     engine.last_used = Instant::now();
+    *engine.broken.lock().unwrap_or_else(|p| p.into_inner()) = None;
     engine.pipelines(header)?;
     let oom = engine.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = engine.device.push_error_scope(wgpu::ErrorFilter::Validation);
     // On `locked_pool`'s threads; the sharpening and grain done on the GPU, noted on the one `f` ran
-    // on, noted here too (for `detail_done`, asked on this thread).
-    let (result, detail_done) = locked_pool().install(|| {
-        let result = f(&mut *engine);
-        (result, DETAIL_DONE.with(|d| d.replace(false)))
-    });
+    // on, noted here too (for `detail_done`, asked on this thread). A panic inside (wgpu's own, say)
+    // is caught here, so it can't take the engine's lock with it: the engine is dropped and this
+    // render goes to the CPU. (A release build aborts on a panic instead, so the GPU code itself
+    // must not panic: `init_buffer`.)
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        locked_pool().install(|| {
+            let result = f(&mut *engine);
+            (result, DETAIL_DONE.with(|d| d.replace(false)))
+        })
+    }));
+    let (result, detail_done) = match caught {
+        Ok(r) => r,
+        Err(panic) => {
+            let what = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+            let broken = engine.broken.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let late = engine.errors.lock().unwrap_or_else(|p| p.into_inner()).first().cloned();
+            *guard = None;
+            let why = format!("GPU error: {}", broken.or(late).unwrap_or(what));
+            return Err(if is_memory(&why) { note_memory_full(&why) } else { why });
+        }
+    };
     if detail_done {
         DETAIL_DONE.with(|d| d.set(true));
     }
@@ -941,11 +1029,20 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let late: Vec<String> = std::mem::take(&mut *engine.errors.lock().unwrap());
-    let err = invalid.map(|e| format!("GPU validation error: {e}")).or(oom.map(|e| format!("GPU out of memory: {e}"))).or(late.first().map(|e| format!("GPU error: {e}")));
+    let broken = engine.broken.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let err = invalid
+        .map(|e| format!("GPU validation error: {e}"))
+        .or(oom.map(|e| format!("GPU out of memory: {e}")))
+        .or(late.first().map(|e| format!("GPU error: {e}")))
+        .or(broken);
     if let Some(e) = err {
-        // Something went wrong on the device: start again next time.
+        // Something went wrong on the device: start again next time. Dropping the engine also lets
+        // go of all it kept on the card (scenes, buffers, Clarity's weights).
         *guard = None;
-        return Err(e);
+        return Err(if is_memory(&e) { note_memory_full(&e) } else { e });
+    }
+    if result.is_ok() {
+        memory_ok();
     }
     if result.is_err() && guard.as_ref().is_some_and(|e| e.lost.load(Ordering::Relaxed)) {
         *guard = None;
@@ -954,6 +1051,61 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
 }
 
 pub use definition::render_definition;
+
+// ---- When the card's memory is full -------------------------------------------------------------
+//
+// Other programs can fill the card (8 Dec: a 6 GB language model and a wallpaper engine beside the
+// app on a 16 GB card). A render that runs out goes to the CPU, as any failed GPU render does; the
+// engine is dropped (all it kept on the card let go), and for a while renders go straight to the CPU
+// instead of starting the GPU again for each one. Then the GPU is tried again: the wait doubles each
+// time it's still full (10 s up to 2 minutes), and the first render that works ends it.
+
+const RETRY_FIRST: Duration = Duration::from_secs(10);
+const RETRY_MOST: Duration = Duration::from_secs(120);
+
+/// While the card is full: when to try the GPU again, and the wait used last.
+static FULL: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+
+/// What the GPU button says while renders are on the CPU for this.
+const FULL_NOTE: &str = "the graphics card's memory is full, so the CPU is rendering for now (the GPU is tried again shortly)";
+
+/// Whether a GPU error is the card running out of memory (wgpu's "Out of Memory", or a buffer that
+/// couldn't be made: `init_buffer`).
+fn is_memory(why: &str) -> bool {
+    why.to_ascii_lowercase().contains("out of memory")
+}
+
+/// The card's memory was found full: wait before trying the GPU again. The reason to show.
+fn note_memory_full(why: &str) -> String {
+    let mut full = FULL.lock().unwrap_or_else(|p| p.into_inner());
+    let wait = match *full {
+        Some((_, last)) => (last * 2).min(RETRY_MOST),
+        None => RETRY_FIRST,
+    };
+    *full = Some((Instant::now() + wait, wait));
+    eprintln!("[gpu] {why}: the CPU renders for {} s, then the GPU is tried again", wait.as_secs());
+    FULL_NOTE.to_string()
+}
+
+/// While waiting to try the GPU again after it was full: the reason to show (the render goes to the
+/// CPU without trying).
+fn memory_full() -> Option<String> {
+    let full = FULL.lock().unwrap_or_else(|p| p.into_inner());
+    full.filter(|(at, _)| Instant::now() < *at).map(|_| FULL_NOTE.to_string())
+}
+
+/// Whether the card was found full and no render has worked on it since.
+fn memory_was_full() -> bool {
+    FULL.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+}
+
+/// A render worked on the GPU: the card isn't full (any more).
+fn memory_ok() {
+    let mut full = FULL.lock().unwrap_or_else(|p| p.into_inner());
+    if full.take().is_some() {
+        eprintln!("[gpu] the GPU is rendering again");
+    }
+}
 
 fn run(job: &Job, pass: Pass, toned: Option<&[[f32; 3]]>) -> Result<Output, String> {
     let (params, lut) = params::build(job);
@@ -1095,6 +1247,59 @@ mod tests {
     use super::*;
     use crate::pipeline::{render, Profile, RenderSettings};
 
+    /// `init_buffer` fails the scene's upload (the render runs on the GPU's own threads, so not a
+    /// thread's setting; the GPU tests run one at a time).
+    pub(super) static FAIL_SCENE: AtomicBool = AtomicBool::new(false);
+
+    /// The GPU tests one at a time: the card-full wait (`FULL`) is the whole app's.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// A scene upload that fails as on 8 Dec (the card full: "Buffer with 'scene' label is invalid")
+    /// doesn't panic or leave the engine's lock poisoned: the render comes from the CPU, the next
+    /// ones go straight to the CPU while the card is taken as full, and the GPU renders again after.
+    #[test]
+    fn gpu_full_goes_to_the_cpu() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let scene = grid();
+        let s = RenderSettings { exposure: 0.4, contrast: 20.0, ..Default::default() };
+        set_thread_mode(Some(RenderMode::Cpu));
+        let cpu = render(&scene, &s, 0.0, None);
+        // The GPU works here at all (else there's nothing to test).
+        set_thread_mode(Some(RenderMode::Gpu));
+        let _ = render(&scene, &s, 0.0, None);
+        if !status().on_gpu {
+            set_thread_mode(None);
+            eprintln!("no usable GPU here: {:?}", status().note);
+            return;
+        }
+        // A new scene (not one kept on the card), whose upload fails.
+        let mut other = grid();
+        other.px[0] = [0.5, 0.25, 0.125];
+        let cpu_other = { set_thread_mode(Some(RenderMode::Cpu)); let r = render(&other, &s, 0.0, None); set_thread_mode(Some(RenderMode::Gpu)); r };
+        FAIL_SCENE.store(true, Ordering::Relaxed);
+        let failed = render(&other, &s, 0.0, None);
+        FAIL_SCENE.store(false, Ordering::Relaxed);
+        assert!(!status().on_gpu, "the failed render said it ran on the GPU");
+        assert_eq!(status().note.as_deref(), Some(format!("Rendered on the CPU: {FULL_NOTE}").as_str()));
+        assert!(failed.as_raw() == cpu_other.as_raw(), "the fallen-back render isn't the CPU's");
+        assert!(ENGINE.lock().is_ok(), "the engine's lock was poisoned");
+        assert!(memory_full().is_some());
+        // While the card is taken as full: the CPU, without trying the GPU.
+        let waiting = render(&scene, &s, 0.0, None);
+        assert!(!status().on_gpu);
+        assert!(waiting.as_raw() == cpu.as_raw());
+        // The wait over: the GPU again.
+        if let Some((at, _)) = FULL.lock().unwrap().as_mut() {
+            *at = Instant::now();
+        }
+        let again = render(&scene, &s, 0.0, None);
+        set_thread_mode(None);
+        assert!(status().on_gpu, "the GPU wasn't tried again: {:?}", status().note);
+        assert!(!memory_was_full());
+        let over = cpu.as_raw().iter().zip(again.as_raw().iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+        assert!(over * 500 <= cpu.as_raw().len(), "{over} values over 2 levels apart");
+    }
+
     /// Colours from black to six times white.
     fn grid() -> SceneImage {
         let levels = [0.0f32, 0.003, 0.01, 0.03, 0.08, 0.18, 0.4, 0.8, 1.5, 3.0, 6.0];
@@ -1115,6 +1320,7 @@ mod tests {
     /// where there's a usable GPU.
     #[test]
     fn gpu_renders_as_the_cpu_does() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let scene = grid();
         let mut cases = vec![RenderSettings::default()];
         cases.push(RenderSettings { exposure: 0.6, contrast: 30.0, highlights: -50.0, shadows: 40.0, whites: 15.0, blacks: -20.0, vibrance: 25.0, saturation: 15.0, ..Default::default() });
@@ -1165,6 +1371,29 @@ mod tests {
             },
         ];
         cases.push(RenderSettings { gradients: depth_masks, depth_map: Some(depth), ..Default::default() });
+        // Luminosity and colour masks (read from each pixel's own colour), as their own layers and as
+        // parts added and taken away, at an exposure, so the CPU and GPU read the colour alike.
+        let ok = crate::pipeline::Oklab::new();
+        let picked = [crate::gradient::key_lab([0.3, 0.12, 0.05], 2f32.powf(0.5), &ok), crate::gradient::key_lab([0.05, 0.1, 0.3], 2f32.powf(0.5), &ok)];
+        let range_masks = vec![
+            Gradient { kind: Kind::Luminosity, near: 0.8, far: 0.45, fade: 0.1, exposure: -0.6, ..Default::default() },
+            Gradient { kind: Kind::Colour, colours: picked.to_vec(), range: 40.0, saturation: -40.0, temperature: 20.0, ..Default::default() },
+            Gradient {
+                kind: Kind::Radial,
+                centre: [0.5, 0.5],
+                rx: 0.4,
+                ry: 0.4,
+                feather: 60.0,
+                contrast: 30.0,
+                highlights: -40.0,
+                parts: vec![
+                    Part { subtract: true, shape: Gradient { kind: Kind::Luminosity, near: 0.3, far: 0.0, fade: 0.05, ..Default::default() } },
+                    Part { subtract: false, shape: Gradient { kind: Kind::Colour, colours: vec![picked[0]], range: 20.0, invert: true, ..Default::default() } },
+                ],
+                ..Default::default()
+            },
+        ];
+        cases.push(RenderSettings { gradients: range_masks, exposure: 0.5, ..Default::default() });
         for s in cases {
             set_thread_mode(Some(RenderMode::Cpu));
             let cpu = render(&scene, &s, 0.0, None);
@@ -1186,6 +1415,105 @@ mod tests {
             let again = render(&scene, &s, 0.0, None);
             set_thread_mode(None);
             assert!(gpu.as_raw() == again.as_raw(), "the GPU gave different bytes the second time");
+        }
+    }
+
+    /// The post-crop vignette (on the finished picture: crop, straighten, quarter turns and
+    /// keystone) comes out the same on the GPU as on the CPU, for the whole photo and a part.
+    #[test]
+    fn gpu_post_crop_vignette_as_the_cpu_does() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let (w, h) = (96usize, 64usize);
+        let px = (0..w * h).map(|i| { let t = 0.05 + 0.6 * ((i % w) as f32 / w as f32); [t, t * 0.9, t * 0.8] }).collect();
+        let scene = SceneImage { width: w, height: h, px, source_long: 6000 };
+        let mut cases = Vec::new();
+        for (amount, round) in [(-60.0, 0.0), (-45.0, 60.0), (40.0, -50.0)] {
+            let mut s = RenderSettings::default();
+            s.tools.vignette = amount;
+            s.tools.vignette_roundness = round;
+            s.tools.vignette_highlights = 30.0;
+            s.crop = crate::crop::Crop { quarter: 1, angle: 6.0, x0: 0.1, y0: 0.05, x1: 0.75, y1: 0.9 };
+            s.keystone = crate::keystone::Keystone { vertical: 25.0, horizontal: -10.0, rotate: 1.5, scale: 105.0 };
+            cases.push(s.clone());
+            // A part of the photo, as zoom::render_part asks (its own geometry cleared, the shown
+            // photo's carried in the region).
+            let mut part = s.clone();
+            part.region = Some(std::sync::Arc::new(crate::pipeline::Region {
+                frame: crate::pipeline::Frame { x0: 20.0, y0: 10.0, full_w: 192.0, full_h: 128.0 },
+                measured: Default::default(),
+                geometry: (s.crop, s.keystone),
+            }));
+            part.crop = Default::default();
+            part.keystone = Default::default();
+            cases.push(part);
+        }
+        for s in cases {
+            set_thread_mode(Some(RenderMode::Cpu));
+            let cpu = render(&scene, &s, 0.0, None);
+            set_thread_mode(Some(RenderMode::Gpu));
+            let gpu = render(&scene, &s, 0.0, None);
+            set_thread_mode(None);
+            if !status().on_gpu {
+                if FAILED.lock().unwrap().is_some() {
+                    eprintln!("no usable GPU here: {:?}", status().note);
+                    return;
+                }
+                panic!("the GPU render fell back to the CPU: {:?}", status().note);
+            }
+            let over = cpu.as_raw().iter().zip(gpu.as_raw().iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+            assert!(over * 500 <= cpu.as_raw().len(), "{over} values over 2 levels apart");
+        }
+    }
+    /// The post-crop Adaptive vignette (its weights on the finished picture, subject::frame_for)
+    /// comes out the same on the GPU as on the CPU, for the whole photo and a part.
+    #[test]
+    fn gpu_post_crop_adaptive_vignette_as_the_cpu_does() {
+        let (w, h) = (96usize, 64usize);
+        let px = (0..w * h).map(|i| { let t = 0.05 + 0.6 * ((i % w) as f32 / w as f32); [t, t * 0.9, t * 0.8] }).collect();
+        let scene = SceneImage { width: w, height: h, px, source_long: 6000 };
+        // A round subject left of middle.
+        let n = 128;
+        let mask = crate::mask::Mask {
+            size: n,
+            data: (0..n * n).map(|i| { let (x, y) = ((i % n) as f32 / n as f32, (i / n) as f32 / n as f32); if (x - 0.35).powi(2) + (y - 0.5).powi(2) < 0.01 { 1.0 } else { 0.0 } }).collect(),
+        };
+        let mut cases = Vec::new();
+        for (crop, keystone) in [
+            (crate::crop::Crop { x0: 0.1, y0: 0.15, x1: 0.7, y1: 0.95, ..Default::default() }, crate::keystone::Keystone::default()),
+            (crate::crop::Crop { quarter: 1, angle: 6.0, x0: 0.1, y0: 0.05, x1: 0.75, y1: 0.9 }, crate::keystone::Keystone { vertical: 25.0, horizontal: -10.0, rotate: 1.5, scale: 105.0 }),
+        ] {
+            let mut s = RenderSettings { crop, keystone, ..Default::default() };
+            s.tools.adaptive_vignette = -70.0;
+            let frame = crate::subject::frame_for(&s, w, h);
+            assert!(frame.is_some());
+            s.tools.vignette_map = crate::subject::from_mask_framed(&mask, w, h, frame).map(std::sync::Arc::new);
+            assert!(s.tools.vignette_map.is_some());
+            cases.push(s.clone());
+            let mut part = s.clone();
+            part.region = Some(std::sync::Arc::new(crate::pipeline::Region {
+                frame: crate::pipeline::Frame { x0: 20.0, y0: 10.0, full_w: 192.0, full_h: 128.0 },
+                measured: Default::default(),
+                geometry: (s.crop, s.keystone),
+            }));
+            part.crop = Default::default();
+            part.keystone = Default::default();
+            cases.push(part);
+        }
+        for s in cases {
+            set_thread_mode(Some(RenderMode::Cpu));
+            let cpu = render(&scene, &s, 0.0, None);
+            set_thread_mode(Some(RenderMode::Gpu));
+            let gpu = render(&scene, &s, 0.0, None);
+            set_thread_mode(None);
+            if !status().on_gpu {
+                if FAILED.lock().unwrap().is_some() {
+                    eprintln!("no usable GPU here: {:?}", status().note);
+                    return;
+                }
+                panic!("the GPU render fell back to the CPU: {:?}", status().note);
+            }
+            let over = cpu.as_raw().iter().zip(gpu.as_raw().iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+            assert!(over * 500 <= cpu.as_raw().len(), "{over} values over 2 levels apart");
         }
     }
 }

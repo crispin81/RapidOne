@@ -109,6 +109,14 @@ pub struct ToolSettings {
     /// dress) are let through a darkening vignette.
     #[serde(default)]
     pub vignette_highlights: f32,
+    /// 1: the legacy vignette on the whole uncropped photo, as an edit saved before 8 Dec 2026 had it
+    /// (sidecar.ts `VIGNETTE_WHOLE_FRAME`); 0: on the cropped picture (post-crop).
+    #[serde(default)]
+    pub vignette_whole_frame: f32,
+    /// 1: the Adaptive vignette on the whole uncropped photo, as an edit saved before 16 Dec 2026 had it
+    /// (sidecar.ts `ADAPTIVE_WHOLE_FRAME`); 0: on the cropped picture (post-crop, `subject::frame_for`).
+    #[serde(default)]
+    pub adaptive_whole_frame: f32,
     /// The subject-aware vignette's weights for this photo (from its subject
     /// mask), filled in by the renderer; None = the oval.
     #[serde(skip)]
@@ -157,6 +165,8 @@ impl Default for ToolSettings {
             vignette_feather: 50.0,
             vignette_roundness: 0.0,
             vignette_highlights: 0.0,
+            vignette_whole_frame: 0.0,
+            adaptive_whole_frame: 0.0,
             vignette_map: None,
             texture: 0.0,
             clarity: 0.0,
@@ -967,8 +977,11 @@ pub struct Prepared {
     pub(crate) vig_round: f32,
     /// 0..1: how much bright parts are spared a darkening vignette.
     pub(crate) vig_highlights: f32,
-    /// Width / height, for a circular vignette.
+    /// Width / height of the finished (cut) picture, for a circular vignette.
     pub aspect: f32,
+    /// Post-crop vignette: the photo's (u, v) to the finished picture's (`crop::vignette_frame`),
+    /// so the legacy vignette's oval follows the crop, straighten and keystone. None: the photo's.
+    pub vig_frame: Option<Mat3>,
     /// Subject-aware vignette: how much to darken each part of the frame.
     pub(crate) vig_map: Option<std::sync::Arc<crate::subject::VignetteMap>>,
     pub(crate) to_srgb: Mat3,
@@ -1028,6 +1041,7 @@ impl Prepared {
             vig_round: (s.vignette_roundness / 100.0).clamp(-1.0, 1.0),
             vig_highlights: (s.vignette_highlights / 100.0).clamp(0.0, 1.0),
             aspect: 1.0,
+            vig_frame: None,
             vig_map: s.vignette_map.clone(),
             to_srgb: rec2020_to_srgb(),
             from_srgb: crate::whitebalance::invert3(&rec2020_to_srgb()),
@@ -1144,6 +1158,11 @@ impl Prepared {
         if self.vignette != 0.0 {
             // Legacy (Lightroom) vignette, as fitted (see VIG_K). Roundness +: towards a
             // circle (the long side scaled to match the short); -: towards a rectangle.
+            // Placed on the finished picture (post-crop), not the whole photo.
+            let (u, v) = match &self.vig_frame {
+                Some(m) => crate::crop::through(m, u, v),
+                None => (u, v),
+            };
             let r = if self.vig_round > 0.0 {
                 let k = self.vig_round * VIG_ROUND_POS;
                 let (u2, v2) = if self.aspect >= 1.0 { (u * (1.0 + (self.aspect - 1.0) * k), v) } else { (u, v * (1.0 + (1.0 / self.aspect - 1.0) * k)) };
@@ -1170,7 +1189,7 @@ impl Prepared {
         // Adaptive vignette: darkens around the subject's outline.
         if self.adaptive != 0.0 {
             if let Some(map) = &self.vig_map {
-                a += self.adaptive / 100.0 * t.vig_amount * map.at(u, v);
+                a += self.adaptive / 100.0 * t.vig_amount * map.at_photo(u, v);
             }
         }
         if a != 0.0 {

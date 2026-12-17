@@ -302,7 +302,7 @@ export function bandWeight(control: number, near: number, far: number, fade: num
   const d = Math.max(0, Math.min(1, fade));
   if (d <= 1e-4) return control >= f && control <= n ? 1 : 0;
   if (control > n) return 1 - smoothstep(n, n + d, control);
-  if (control < f) return 1 - smoothstep(f - d, f, control);
+  if (control < f) return smoothstep(f - d, f, control);
   return 1;
 }
 

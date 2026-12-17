@@ -148,8 +148,9 @@ export function presetFromLightroom(lr: LightroomSettings, fileName: string): Ra
 
 /** A photo's whole edit as a preset (everything it changes). */
 export function presetFromState(name: string, state: PhotoEditState): RapidPreset {
-  // autoTransform marks a photo's auto straighten; it is not a setting to copy.
-  const { temperature, tint, autoTransform: _auto, ...sliders } = state.edits as Record<string, number>;
+  // autoTransform marks a photo's auto straighten, vignetteWholeFrame / adaptiveWholeFrame an old edit's
+  // vignettes (sidecar.ts); none is a setting to copy.
+  const { temperature, tint, autoTransform: _auto, vignetteWholeFrame: _whole, adaptiveWholeFrame: _adaptiveWhole, ...sliders } = state.edits as Record<string, number>;
   const custom = temperature != null && tint != null;
   const curves: LightroomSettings["curves"] = {};
   for (const [key, channel] of CURVE_KEYS) curves[key] = state.curves[channel].map((p) => [p.x * 255, p.y * 255] as [number, number]);

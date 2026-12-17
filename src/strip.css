@@ -14,7 +14,7 @@
   align-items: center;
   gap: 1px;
   padding: 4px 4px 5px;
-  border-bottom: 1px solid rgba(62, 230, 255, 0.25);
+  border-bottom: 1px solid rgba(var(--c-accent), 0.25);
   background: rgba(8, 8, 8, 0.94);
 }
 
@@ -30,16 +30,48 @@
 }
 
 .strip-filter button:hover {
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
 }
 
 .strip-filter__star--on,
 .strip-filter__pick--on {
-  color: #3ee6ff !important;
+  color: rgb(var(--c-accent)) !important;
 }
 
 .strip-filter__pick {
   margin-left: 4px;
+}
+
+/* Colour labels: a dot each, dim until ticked (labels.ts). */
+.strip-filter__labels {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 4px;
+}
+
+.strip-filter .strip-filter__label {
+  width: 13px;
+  height: 16px;
+  padding: 0;
+}
+
+.strip-filter .strip-filter__label::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--label-colour);
+  opacity: 0.35;
+}
+
+.strip-filter .strip-filter__label:hover::before {
+  opacity: 0.75;
+}
+
+.strip-filter .strip-filter__label--on::before {
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px #080808, 0 0 0 2.5px #e8e8e8;
 }
 
 .strip-filter__count {
@@ -58,7 +90,7 @@
 .strip-filter .strip-filter__op {
   min-width: 14px;
   margin-right: 2px;
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
   font-family: "Exo 2", system-ui, sans-serif;
   font-size: 12px;
   font-weight: 600;
@@ -76,7 +108,7 @@
   flex-shrink: 0;
   padding: 2px 5px;
   clip-path: polygon(var(--notch) 0, calc(100% - var(--notch)) 0, 100% 50%, calc(100% - var(--notch)) 100%, var(--notch) 100%, 0 50%);
-  background: linear-gradient(180deg, #1a4552, #0e2a33);
+  background: linear-gradient(180deg, rgb(var(--c-dark2)), #0e2a33);
 }
 
 .strip-filter .viewswitch::before {
@@ -94,8 +126,8 @@
   left: 5px;
   width: calc((100% - 10px) / 3);
   clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 7px 100%, 0 50%);
-  background: linear-gradient(180deg, #5ff0ff, #1fb8d0);
-  box-shadow: 0 0 12px rgba(62, 230, 255, 0.6);
+  background: linear-gradient(180deg, rgb(var(--c-bright)), rgb(var(--c-deep)));
+  box-shadow: 0 0 12px rgba(var(--c-accent), 0.6);
   transition: transform 0.28s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
 
@@ -118,7 +150,7 @@
 }
 
 .strip-filter .viewswitch__option:hover:not(.viewswitch__option--on):not(:disabled) {
-  color: rgb(255, 150, 70) !important;
+  color: rgb(var(--c-hot2)) !important;
 }
 
 .strip-filter .viewswitch__option:disabled {
@@ -139,7 +171,7 @@
 }
 
 .strip-filter .viewswitch__option:focus-visible:not(.viewswitch__option--on):not(:disabled) {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -184,12 +216,12 @@
 
 .rapidretouch .strip-filter button:hover:not(:disabled) {
   border-color: transparent;
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
   box-shadow: none;
 }
 
 .rapidretouch .strip-filter .strip-filter__op {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
 }
 
 .rapidretouch .strip-filter .viewswitch__option {
@@ -199,7 +231,7 @@
 }
 
 .rapidretouch .strip-filter .viewswitch__option:hover:not(.viewswitch__option--on):not(:disabled) {
-  color: rgb(255, 150, 70) !important;
+  color: rgb(var(--c-hot2)) !important;
 }
 
 /* Rendered with its edit (opens at once): the Teach / apply look sparkle, neon orange in a black
@@ -221,19 +253,25 @@
   height: 16px;
   border-radius: 50%;
   background: #000;
-  color: rgb(255, 122, 26);
+  color: rgb(var(--c-hot));
   /* Hoverable for its name (a click still reaches the thumbnail). */
   pointer-events: auto;
 }
 
 /* The film strip's scrollbar handle in the accent cyan (elsewhere it's the dim teal, cyan on hover). */
 .filmstrip {
-  scrollbar-color: #3ee6ff transparent;
+  scrollbar-color: rgb(var(--c-accent)) transparent;
 }
 .filmstrip::-webkit-scrollbar-thumb {
-  background-color: #3ee6ff;
+  background-color: rgb(var(--c-accent));
 }
 /* "Edited" (any edit at all) in the accent cyan, apart from the orange render icons under it. */
 .thumb__ready--edited {
-  color: #3ee6ff;
+  color: rgb(var(--c-accent));
+}
+
+/* Timelapse: a keyframe's key, in the timeline's keyframe colour (Chris, 16 Dec). */
+.thumb__ready--keyframe {
+  color: rgb(var(--c-accent));
+  box-shadow: 0 0 0 1px rgba(var(--c-accent), 0.7);
 }

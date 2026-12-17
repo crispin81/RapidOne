@@ -9,6 +9,8 @@ pub struct PhotoInfo {
     pub thumb_base64: String,
     pub rating: i8,
     pub pick: bool,
+    /// Its colour label ("Red", "Yellow", "Green", "Blue", "Purple"; "" = none): `commands::label_of`.
+    pub label: String,
     /// Its saved picture is rendered with its current edit (`diskcache::preview_current`).
     pub rendered: bool,
     /// It has an edit (RapidOne's, or a Lightroom one RapidOne reads): the "edited" icon.

@@ -34,6 +34,18 @@ pub fn read(xmp_path: &Path) -> RatingFlags {
     RatingFlags { rating, pick }
 }
 
+/// The colour label in a sidecar's XMP packet (`xmp:Label`, as an attribute or an element), as one
+/// of RapidOne's labels ("" for none or one it doesn't have, such as a custom name).
+pub fn read_label(xmp_path: &Path) -> &'static str {
+    let Ok(contents) = std::fs::read_to_string(xmp_path) else { return "" };
+    let element = || {
+        let start = contents.find("<xmp:Label>")? + "<xmp:Label>".len();
+        let end = contents[start..].find("</xmp:Label>")? + start;
+        Some(&contents[start..end])
+    };
+    crate::sidecar::normalise_label(extract_attr(&contents, "xmp:Label").or_else(element).unwrap_or(""))
+}
+
 fn extract_attr<'a>(xml: &'a str, attr: &str) -> Option<&'a str> {
     let needle = format!("{}=\"", attr);
     let start = xml.find(&needle)? + needle.len();
@@ -150,6 +162,21 @@ mod tests {
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>"#;
+
+    #[test]
+    fn label_as_attribute_or_element() {
+        let dir = std::env::temp_dir().join(format!("rapidone-xmp-label-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.xmp");
+        std::fs::write(&a, r#"<rdf:Description xmp:Rating="2" xmp:Label="Green"/>"#).unwrap();
+        assert_eq!(read_label(&a), "Green");
+        std::fs::write(&a, "<rdf:Description><xmp:Label>purple</xmp:Label></rdf:Description>").unwrap();
+        assert_eq!(read_label(&a), "Purple");
+        std::fs::write(&a, r#"<rdf:Description xmp:Label="To print"/>"#).unwrap();
+        assert_eq!(read_label(&a), "");
+        assert_eq!(read_label(&dir.join("missing.xmp")), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn rating_keeps_lightroom_settings() {
