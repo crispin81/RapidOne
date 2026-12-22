@@ -266,11 +266,17 @@ export function stretchChanged(s: StretchSettings): boolean {
 
 /** Stretch's on/off and either/or choices (the sliders are in `StretchSettings`). */
 export interface StretchChoices {
-  /** Colour balance: neutral background, white balanced on the stars. */
+  /** Colour balance: neutral background, white balanced on the stars. Not read any more (Chris, 17 Dec): Broadband
+   * always balances (its Natural | Vivid look); kept so saved settings still load. */
   balance: boolean;
+  /** Broadband's look (Chris, 17 Dec): Natural (false, to start) or Vivid (true), both auto balanced. */
+  vivid?: boolean;
   /** "natural" (as shot), or a dual-band colour stack (Ha from red, OIII from green and blue) as "hoo"
    * (Ha red, OIII teal) or "hubble" (Ha gold, OIII blue). */
   palette: "natural" | "hoo" | "hubble";
+  /** HO's look (Chris, 22 Dec): "hoo", Hubble HOO (unset too), or "gold", Gold look (the gold and blue made from Ha
+   * and OIII only). Its own field: `palette` "hubble" was only the default, saved in stacks that show as HOO. */
+  hoLook?: "hoo" | "gold";
   /** How the stars go back: "exact" (screen) or "soft" (gentler over bright nebula). */
   blend: "exact" | "soft";
   /** Add Ha on (with an Ha stack found beside the colour one, or chosen), Classic or Lighten. */
@@ -321,22 +327,24 @@ export interface StretchChoices {
    * (`colourTypeOf`). A single colour file as SHO is one already mapped (SII red, Ha green, OIII blue).
    */
   colourType?: ColourType;
+  /** Quarter turns clockwise, 0..3 (the top bar's rotate buttons, Chris 22 Dec), as Edit's crop `quarter`; unset: 0. */
+  quarter?: number;
 }
 
 export type ColourType = "broadband" | "ho" | "sho";
 
 /** What the stack is: as picked, else from the stack (a mono set: SHO with SII, HO without; a dual-band
  * filter's stack HO; anything else broadband). */
-export function colourTypeOf(c: StretchChoices, nb: NarrowbandSet | null, dualBand: boolean, shoFile = false): ColourType {
+export function colourTypeOf(c: StretchChoices, nb: NarrowbandSet | null, dualBand: boolean, shoFile = false, broadband = false): ColourType {
   // A Dwarf SHO file (its HO and SO images in one FITS) opens as SHO.
   const auto: ColourType = nb ? (nb.sii ? "sho" : "ho") : shoFile ? "sho" : dualBand ? "ho" : "broadband";
   const t = c.colourType ?? auto;
   // Only what the data can be (`colourTypesFor`); anything else falls back to what the data is.
-  return colourTypesFor(nb, dualBand, shoFile).includes(t) ? t : auto;
+  return colourTypesFor(nb, dualBand, shoFile, false, broadband).includes(t) ? t : auto;
 }
 
 /** The types this stack can be shown as (hidden, never greyed: astro). */
-export function colourTypesFor(nb: NarrowbandSet | null, dualBand = false, shoFile = false, soOnly = false): ColourType[] {
+export function colourTypesFor(nb: NarrowbandSet | null, dualBand = false, shoFile = false, soOnly = false, broadband = false): ColourType[] {
   // An SO (SII + OIII) stack alone (Chris, 15 Dec: "broadband shouldn't be an option if it's not broadband"): none
   // of the types is what it is, so only Colour Off; Import and merge with its HO stack makes it SHO.
   if (soOnly && !nb) return [];
@@ -346,6 +354,9 @@ export function colourTypesFor(nb: NarrowbandSet | null, dualBand = false, shoFi
   if (nb) return [nb.sii ? ("sho" as const) : ("ho" as const), ...(nb.rgb ? ["broadband" as const] : [])];
   if (shoFile) return ["sho"];
   if (dualBand) return ["ho"];
+  // Broadband for certain (Chris, 17 Dec: every broadband job, `broadband_filter`): a UV/IR-cut FILTER, a Dwarf's
+  // Astro, Combine's RGB / LRGB, or a Manual Colour row / DwarfLab Broadband session as picked in Stack.
+  if (broadband) return ["broadband"];
   return ["sho", "ho", "broadband"];
 }
 
@@ -358,6 +369,16 @@ export interface NarrowbandSet {
   imported?: boolean;
   /** The broadband (colour) stack of the same run, when there's one. */
   rgb?: string | null;
+  /**
+   * Broadband + HO (Chris, 17 Dec): the Ha and OIII are the two lines of this HO (dual-band colour) stack, split
+   * (`astroSplitHo`), going into the broadband stack (`rgb`) with their starlight out.
+   */
+  fromHo?: string | null;
+  /** Broadband + HO: the split lines have no stars (StarNet), and each one's bright-end spread with them (Ha, OIII). */
+  starless?: boolean;
+  lineSpread?: number[];
+  /** Broadband + HO: the HO's grain size in full-size px (1 at its own scale; more when enlarged onto the broadband). */
+  grain?: number;
 }
 
 /**
@@ -378,6 +399,9 @@ export function nbPaletteOf(c: StretchChoices, set: NarrowbandSet): "sho" | "hoo
   if (!set.sii) return "hoo";
   return c.nbPalette ?? "sho";
 }
+
+/** Broadband's Vivid: the colour's strength after the balance (1 = Natural). 1.5 to start (Chris, 17 Dec). */
+export const BROADBAND_VIVID = 1.5;
 
 export const STRETCH_CHOICES: StretchChoices = {
   balance: true,
@@ -412,6 +436,28 @@ export const PRESET_MIDS: Record<string, number> = {
   unlinked: 50,
 };
 
+/** Quarter turns clockwise as 0..3 (−1, a turn left, is 3). */
+export const turnOf = (q: number | undefined): number => (((q ?? 0) % 4) + 4) % 4;
+
+/** A picture turned by quarter turns clockwise, as a data URL (Stretch's Before, which the engine doesn't turn). */
+export async function turnImage(src: string, quarter: number): Promise<string> {
+  const q = turnOf(quarter);
+  if (q === 0) return src;
+  const im = new Image();
+  im.src = src;
+  await im.decode();
+  const [w, h] = [im.naturalWidth, im.naturalHeight];
+  const canvas = document.createElement("canvas");
+  canvas.width = q === 2 ? w : h;
+  canvas.height = q === 2 ? h : w;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no canvas");
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((q * Math.PI) / 2);
+  ctx.drawImage(im, -w / 2, -h / 2);
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
 export function stretchParams(
   s: StretchSettings,
   c: StretchChoices,
@@ -425,15 +471,16 @@ export function stretchParams(
   seestar = false,
 ) {
   const v = (id: string) => s[id] ?? STRETCH_NEUTRALS[id];
-  // One Colour group (Chris, 10 Dec): what the stack is (Broadband | HO | SHO) and, for HO, its look (Dual band
-  // to Hubble | HOO; SHO is always the Hubble palette, for now). Each type is sent as the engine's own case:
+  // One Colour group (Chris, 10 Dec): what the stack is (Broadband | HO | SHO) and, for HO, its look (Hubble
+  // HOO | Gold look; SHO is always the Hubble palette, for now). Each type is sent as the engine's own case:
   //   Broadband: as shot (with a set: its broadband stack with the lines added, "Natural").
   //   HO: a colour stack through the dual-band method; a mono set put together as one first (`nbAsDual`).
   //   SHO: a mono set's Strict SHO with Hubble colours; a single file one already mapped (`nbPremapped`).
   const type = colourTypeOf(c, nb, dualBand, shoFile);
-  // HO is always Hubble HOO (Chris, 12 Dec: "only real SHO data gets Hubble gold; otherwise it's Hubble HOO"): the
-  // Dual band to Hubble look (gold made from Ha + OIII) is no longer offered; a saved "hubble" choice shows as HOO.
-  const look = "hoo" as const;
+  // HO is Hubble HOO (Chris, 12 Dec: Hubble gold is for real SHO data), or Gold look when picked (Chris, 22 Dec: "make
+  // an exception for ho and add it back"): the engine's "hubble", once named Dual band to Hubble. A stack saved with
+  // `palette` "hubble" (the old default) still shows as HOO.
+  const look = c.hoLook === "gold" ? ("hubble" as const) : ("hoo" as const);
   // Colour Off: the stack itself as shot, no colour step (a set shows its Ha stack, the file Stretch has open),
   // the sky levelled on screen only; no StarNet unless Separate stars is on.
   const colourOff = Boolean(c.colourOff);
@@ -488,7 +535,17 @@ export function stretchParams(
     oiiiPath: !nb && palette === "natural" ? (lines?.oiii ?? null) : null,
     siiPath: !nb && palette === "natural" ? (lines?.sii ?? null) : null,
     lineAmount: [100, 100 + v("lineOiii"), 100 + v("lineSii")],
-    starlightOut: Boolean(c.starlightOut),
+    // Broadband + HO (Chris, 17 Dec), so the broadband stack's stars keep their colours: lines made starless by
+    // StarNet, matched by their spreads with stars (`lineSpread`); without StarNet, the lines with their stars and
+    // the starlight their filter lets through taken out (measured on the stars). No button (it went 10 Dec).
+    starlightOut: Boolean(c.starlightOut || (nb?.fromHo && !nb.starless)),
+    lineSpread: nb?.fromHo && nb.starless ? [...(nb.lineSpread ?? []), 0] : [],
+    // Broadband + HO (Chris, 18 Dec: speckle and paleness): faint glow read over the HO's grain, and only the glow the
+    // broadband doesn't already show goes in (`lines_clean` on the Rust side).
+    linesClean: Boolean(nb?.fromHo),
+    // Lighten above the sky measured worse (18 Dec: M42 got nothing added, Horsehead paler): off.
+    linesLighten: false,
+    linesGrain: nb?.grain ?? 1,
     haLift: v("haLift") >= 0 ? 1 + v("haLift") / 100 : 1 + v("haLift") / 200,
     hooVivid: v("hooVivid"),
     haMode: c.haMode,
@@ -499,7 +556,9 @@ export function stretchParams(
     fixMagenta: v("fixMagenta"),
     haBlendIf: [Math.max(0, c.haLow - F), c.haLow, c.haHigh, Math.min(100, c.haHigh + F), Math.max(0, base - F), base],
     gradient: v("gradient"),
-    balance: off ? false : c.balance,
+    // Auto balance always (Chris, 17 Dec: "when selected it auto balances automatically"); Vivid on top for Broadband.
+    balance: !off,
+    vivid: !off && type === "broadband" && c.vivid ? BROADBAND_VIVID : 1,
     // Colour off: the sky shown neutral on screen only (Chris, 9 Dec); the move to Edit ignores it.
     previewNeutral: off,
     warmth: off ? 0 : v("warmth"),
@@ -544,6 +603,8 @@ export function stretchParams(
     levelsAbs: true,
     // HOO's quick first look while the full HOO (StarNet) is made: the preview asks for it itself.
     hooQuick: false,
+    // The rotate buttons' turn, put on the finished picture.
+    quarter: turnOf(c.quarter),
   };
 }
 

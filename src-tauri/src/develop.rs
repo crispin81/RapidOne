@@ -500,6 +500,12 @@ fn develop_scene_with(path: &Path, max_dim: usize, always_full: bool) -> Result<
     // demosaic, the same scene steps from there. Every other RAW goes on below exactly as before.
     if matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw) {
         drop(p_demosaic);
+        // A Canon sRAW/mRAW: rawler's CR2 decoder (asked by its format, not the file name) hands it over
+        // already as RGB starting at 0, but still gives the sensor's black (2048), which crushed most of
+        // the photo to black and left it dark and green (issue #11). Its white is kept. DNGs are untouched.
+        if decoder.format_hint() == rawler::decoders::FormatHint::CR2 {
+            raw.blacklevel.levels.iter_mut().for_each(|b| *b = rawler::formats::tiff::Rational::new(0, 1));
+        }
         let offset = rapidone_baseline_exposure(decoder.as_ref());
         return linear_scene(raw, max_dim, always_full, orientation, lens_shot, offset, decode_ms, started);
     }

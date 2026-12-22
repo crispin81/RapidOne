@@ -500,8 +500,9 @@ fn xmp_look(best: &Path) -> String {
 
 /// RapidOne's per-photo settings, never part of a look (as `PER_PHOTO` for an .xmp): white balance and
 /// exposure (learned per photo), straighten and keystone; and the edit's crop, masks and removals.
-/// `vignetteWholeFrame` / `adaptiveWholeFrame`: an old edit's vignette kept on the whole photo (sidecar.ts), never copied.
-const RPD_PER_PHOTO_SLIDERS: [&str; 10] = ["temperature", "tint", "exposure", "autoTransform", "rotate", "vertical", "horizontal", "scale", "vignetteWholeFrame", "adaptiveWholeFrame"];
+/// `vignetteWholeFrame` / `adaptiveWholeFrame`: an old edit's vignette kept on the whole photo (sidecar.ts), never copied;
+/// `profileOnFinished`: a profile picked for a TIFF itself.
+const RPD_PER_PHOTO_SLIDERS: [&str; 11] = ["temperature", "tint", "exposure", "autoTransform", "rotate", "vertical", "horizontal", "scale", "vignetteWholeFrame", "adaptiveWholeFrame", "profileOnFinished"];
 const RPD_PER_PHOTO: [&str; 3] = ["crop", "gradients", "removals"];
 
 /// A photo's RapidOne edit as a look: its `.rpd` edit without the per-photo settings.

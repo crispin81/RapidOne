@@ -398,9 +398,7 @@ impl ProfileRender {
         } else {
             Curve::from_fn(|x| x)
         };
-        let look_curve = look
-            .filter(|l| opts.look_curve && l.tone_curve.len() >= 2)
-            .map(|l| Curve::smooth(&l.tone_curve.iter().map(|&(x, y)| (x / 255.0, y / 255.0)).collect::<Vec<_>>()));
+        let look_curve = look.filter(|_| opts.look_curve).and_then(Self::look_curve_of);
         ProfileRender {
             to_prophoto,
             hue_sat_map: blend_table(&profile.hue_sat_map1, &profile.hue_sat_map2, w),
@@ -408,6 +406,23 @@ impl ProfileRender {
             tone,
             look_curve,
         }
+    }
+
+    /// A look alone (Adobe Color...) for a picture that is already toned (a TIFF): its colour table and its own
+    /// curve, with no camera profile under it, as there is no camera: no matrices, and none of the camera
+    /// profile's tone curve, which would tone the picture a second time.
+    pub fn on_finished(look: &Look) -> ProfileRender {
+        ProfileRender {
+            to_prophoto: mul3(&invert3(&PROPHOTO_TO_XYZ_D50), &mul3(&XYZ_D65_TO_D50, &REC2020_TO_XYZ)),
+            hue_sat_map: None,
+            look_tables: look.look_table.iter().cloned().collect(),
+            tone: Curve::from_fn(|x| x),
+            look_curve: Self::look_curve_of(look),
+        }
+    }
+
+    fn look_curve_of(look: &Look) -> Option<Curve> {
+        (look.tone_curve.len() >= 2).then(|| Curve::smooth(&look.tone_curve.iter().map(|&(x, y)| (x / 255.0, y / 255.0)).collect::<Vec<_>>()))
     }
 
     /// The profile's first step, before exposure: a scene pixel (linear

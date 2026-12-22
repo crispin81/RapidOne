@@ -13,7 +13,9 @@ fn shadow_tint(c: vec3f, amount: f32) -> vec3f {
     let ev = log2(max(l, 1e-6) / 0.18);
     let w = 1.0 - tools_ramp(ev, P(TT_CAL_TINT_FROM), P(TT_CAL_TINT_TO));
     let a = amount / 100.0 * P(TT_CAL_TINT) * w * powf(max(P(R_WB_GAIN) / 3.0, 0.1), P(TT_CAL_TINT_WB));
-    let gain = vec3f(exp2(a * P(TT_CAL_TINT_RED)), exp2(-a), exp2(a * P(TT_CAL_TINT_BLUE)));
+    var bw = 1.0;
+    if a > 0.0 { bw = powf(max(P(R_WB_BLUE) / 2.0, 0.1), P(TT_CAL_TINT_BLUE_WB)); }
+    let gain = vec3f(exp2(a * P(TT_CAL_TINT_RED)), exp2(-a), exp2(a * P(TT_CAL_TINT_BLUE) * bw));
     var out: vec3f;
     if on(R_HAS_CAMERA) && on(TT_CAL_TINT_CAMERA) {
         out = max(ap3(M(R_FROM_CAM), ap3(M(R_TO_CAM), c) * gain), vec3f(0.0));
@@ -22,7 +24,9 @@ fn shadow_tint(c: vec3f, amount: f32) -> vec3f {
     }
     let l2 = luma(out);
     if l2 <= 1e-9 || P(TT_CAL_TINT_DARK) < 0.0 { return out; }
-    let k = l / l2 * exp2(-abs(a) * P(TT_CAL_TINT_DARK));
+    var dark = -a * P(TT_CAL_TINT_DARK_MINUS);
+    if a > 0.0 { dark = a * P(TT_CAL_TINT_DARK) * powf(max(P(R_WB_BLUE) / 2.0, 0.1), P(TT_CAL_TINT_DARK_WB)); }
+    let k = l / l2 * exp2(-dark);
     return out * k;
 }
 

@@ -254,6 +254,41 @@ fn depth_map(nebula: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
     (depth, mw, mh)
 }
 
+/// The depth map with its slope held to at most `slope` (depth per depth-map pixel; diagonal steps
+/// count √2): the lowest map under `depth` that never climbs faster (a chamfer lower envelope, two
+/// passes). Where the gas's edge climbs faster than that, the remap would fold the picture over itself
+/// and smear it into streaks along the pan (1.3.3 test on Windows, a dark band beside the Veil's edge,
+/// gone at Depth 0). Flat sky keeps its depth; only the steepest edges get a gentler ramp.
+fn limit_slope(depth: &[f32], w: usize, h: usize, slope: f32) -> Vec<f32> {
+    let mut d = depth.to_vec();
+    let diag = slope * std::f32::consts::SQRT_2;
+    for y in 0..h {
+        for x in 0..w {
+            let mut v = d[y * w + x];
+            if x > 0 { v = v.min(d[y * w + x - 1] + slope); }
+            if y > 0 {
+                v = v.min(d[(y - 1) * w + x] + slope);
+                if x > 0 { v = v.min(d[(y - 1) * w + x - 1] + diag); }
+                if x + 1 < w { v = v.min(d[(y - 1) * w + x + 1] + diag); }
+            }
+            d[y * w + x] = v;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut v = d[y * w + x];
+            if x + 1 < w { v = v.min(d[y * w + x + 1] + slope); }
+            if y + 1 < h {
+                v = v.min(d[(y + 1) * w + x] + slope);
+                if x + 1 < w { v = v.min(d[(y + 1) * w + x + 1] + diag); }
+                if x > 0 { v = v.min(d[(y + 1) * w + x - 1] + diag); }
+            }
+            d[y * w + x] = v;
+        }
+    }
+    d
+}
+
 /// Separable Gaussian blur, edges mirrored.
 fn gaussian(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
     let r = (sigma * 3.0).ceil() as isize;
@@ -585,6 +620,36 @@ impl Plan {
         }
     }
 
+    /// The steepest the gas's depth (0..1) may climb per source pixel over this clip without the remap
+    /// folding (`render_frame`): a source point moves by u·n with |u| ≤ |parallax offset| + the view's
+    /// half-diagonal × dolly (times Depth), against a scale of at least 1 / (1 + dolly × Depth), so it
+    /// folds once |u|·|∇n| reaches that scale. Half of it, for bilinear sampling and margin. None at
+    /// Depth 0 (no parallax, nothing to fold).
+    fn depth_slope(&self) -> Option<f64> {
+        if self.depth <= 0.0 {
+            return None;
+        }
+        (0..=200).map(|i| {
+            let v = self.view(i as f64 / 200.0);
+            let half_diag = (self.w as f64).hypot(self.h as f64) / 2.0 / v.s;
+            let reach = (v.offx.hypot(v.offy) + half_diag * v.dolly) * v.depth;
+            let scale = 1.0 / (1.0 + v.dolly * v.depth);
+            if reach > 0.0 { 0.5 * scale / reach } else { f64::INFINITY }
+        }).reduce(f64::min)
+    }
+
+    /// The gas's depth map for this clip: the source's, its slope limited so nothing folds.
+    fn depth_for<'a>(&self, src: &'a Source) -> std::borrow::Cow<'a, [f32]> {
+        match self.depth_slope() {
+            Some(s) if s.is_finite() => {
+                // Per depth-map pixel: a depth-map pixel spans sw / depth_w source pixels.
+                let per_px = (s * src.width as f64 / src.depth_w as f64) as f32;
+                std::borrow::Cow::Owned(limit_slope(&src.depth, src.depth_w, src.depth_h, per_px))
+            }
+            _ => std::borrow::Cow::Borrowed(&src.depth),
+        }
+    }
+
     /// The most magnification over the clip (output px per source px, the nearest gas at the end).
     pub fn max_magnification(&self) -> f64 {
         (0..=100).map(|i| {
@@ -726,8 +791,9 @@ fn sample_one(img: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
     a * (1.0 - ay) + b * ay
 }
 
-/// The frame at `view`, `w` × `h`, RGB 0..1.
-fn render_frame(src: &Source, view: &View, w: usize, h: usize) -> Vec<f32> {
+/// The frame at `view`, `w` × `h`, RGB 0..1. `depth`: the gas's depth map for this clip
+/// (`Plan::depth_for`, the size of `src.depth`).
+fn render_frame(src: &Source, depth: &[f32], view: &View, w: usize, h: usize) -> Vec<f32> {
     let (sw, sh) = (src.width, src.height);
     let dscale_x = src.depth_w as f64 / sw as f64;
     let dscale_y = src.depth_h as f64 / sh as f64;
@@ -741,7 +807,7 @@ fn render_frame(src: &Source, view: &View, w: usize, h: usize) -> Vec<f32> {
             let dx = ox as f64 + 0.5 - w as f64 / 2.0;
             let x0 = view.cx + dx / view.s;
             let y0 = view.cy + dy / view.s;
-            let n = sample_one(&src.depth, src.depth_w, src.depth_h, x0 * dscale_x, y0 * dscale_y) as f64 * view.depth;
+            let n = sample_one(depth, src.depth_w, src.depth_h, x0 * dscale_x, y0 * dscale_y) as f64 * view.depth;
             let f = view.s * (1.0 + view.dolly * n);
             let x = view.cx + dx / f + view.offx * n;
             let y = view.cy + dy / f + view.offy * n;
@@ -1122,6 +1188,7 @@ pub fn render_video(
     let reveal_frames = if opts.reveal { (REVEAL_SECONDS * FPS as f64).round() as usize } else { 0 };
     let total = (frames + reveal_frames) as f64;
 
+    let depth = plan.depth_for(src);
     let mut enc = Encoder::start(&bin, w, h, opts.crf(), &fly_path)?;
     let mut last = Vec::new();
     for i in 0..frames {
@@ -1130,7 +1197,7 @@ pub fn render_video(
             return Err("cancelled".into());
         }
         let v = plan.view(i as f64 / (frames - 1) as f64);
-        let px = render_frame(src, &v, w, h);
+        let px = render_frame(src, &depth, &v, w, h);
         enc = enc.frame(&to_rgb8(&px, i as u64))?;
         if i == frames - 1 {
             last = px;
@@ -1290,7 +1357,7 @@ pub async fn flythrough_preview(key: String, output: Output, options: Options, t
         let view = [(v.cx - hx) / fw, (v.cy - hy) / fh, (v.cx + hx) / fw, (v.cy + hy) / fh];
         v.s *= k;
         v.star_s *= k;
-        let px = render_frame(&src, &v, w, h);
+        let px = render_frame(&src, &small.depth_for(&src), &v, w, h);
         Ok(PreviewFrame { image: jpeg_data_url(&to_rgb8(&px, 0), w, h)?, magnification, soft: magnification > SOFT_MAGNIFICATION, view })
     })
     .await
@@ -1466,7 +1533,54 @@ mod tests {
         let b = Source::new(w, h, still, neb, None, "screen");
         let plan = Plan::new(Output::Portrait, &opts(), w, h);
         let v = plan.view(0.37);
-        assert_eq!(to_rgb8(&render_frame(&a, &v, 108, 192), 5), to_rgb8(&render_frame(&b, &v, 108, 192), 5));
+        assert_eq!(to_rgb8(&render_frame(&a, &plan.depth_for(&a), &v, 108, 192), 5), to_rgb8(&render_frame(&b, &plan.depth_for(&b), &v, 108, 192), 5));
+    }
+
+    /// Whether the gas's remap (`render_frame`) folds anywhere at `v`: the Jacobian's determinant of
+    /// output position to source position, measured by finite differences over the output.
+    fn folds(src: &Source, depth: &[f32], v: &View, w: usize, h: usize) -> bool {
+        let (dsx, dsy) = (src.depth_w as f64 / src.width as f64, src.depth_h as f64 / src.height as f64);
+        let at = |ox: f64, oy: f64| -> (f64, f64) {
+            let (dx, dy) = (ox - w as f64 / 2.0, oy - h as f64 / 2.0);
+            let (x0, y0) = (v.cx + dx / v.s, v.cy + dy / v.s);
+            let n = sample_one(depth, src.depth_w, src.depth_h, x0 * dsx, y0 * dsy) as f64 * v.depth;
+            let f = v.s * (1.0 + v.dolly * n);
+            (v.cx + dx / f + v.offx * n, v.cy + dy / f + v.offy * n)
+        };
+        (0..h).step_by(4).any(|oy| (0..w).step_by(4).any(|ox| {
+            let (ox, oy) = (ox as f64 + 0.5, oy as f64 + 0.5);
+            let p = at(ox, oy);
+            let (px, py) = (at(ox + 1.0, oy), at(ox, oy + 1.0));
+            let (ax, ay, bx, by) = (px.0 - p.0, px.1 - p.1, py.0 - p.0, py.1 - p.1);
+            ax * by - ay * bx <= 0.0
+        }))
+    }
+
+    #[test]
+    fn a_sharp_gas_edge_never_folds_the_picture() {
+        // A bright band with a hard edge across a big picture, panned top to bottom at full Depth and
+        // Push in: the raw depth folds the remap at the edge (the 1.3.3 streaks), the limited one never.
+        let (w, h) = (1200, 2400);
+        let mut neb = vec![0f32; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if y > h / 2 && y < h / 2 + 300 { 0.9 } else { 0.01 };
+                neb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+        let src = Source::new(w, h, neb.clone(), neb, None, "screen");
+        let plan = Plan::new(Output::Landscape, &Options { depth: 2.0, push: 2.0, ..opts() }, w, h);
+        assert_eq!(plan.axis, 1);
+        let limited = plan.depth_for(&src);
+        let mut raw_folded = false;
+        for i in 0..=40 {
+            let v = plan.view(i as f64 / 40.0);
+            raw_folded |= folds(&src, &src.depth, &v, plan.w, plan.h);
+            assert!(!folds(&src, &limited, &v, plan.w, plan.h), "folds at t={}", i as f64 / 40.0);
+        }
+        assert!(raw_folded, "the test picture should fold without the limit");
+        // Flat sky keeps its depth.
+        assert_eq!(limited[0], src.depth[0]);
     }
 
     #[test]

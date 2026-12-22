@@ -939,10 +939,17 @@ pub fn find(photo: &Path, words: &str, area: Option<[f32; 4]>) -> Result<Vec<Out
         .collect()
 }
 
-/// An outline as a cyan, see-through PNG data URL (long edge 1024).
+/// An outline as a cyan, see-through PNG data URL (long edge 1024): only what will be removed. The
+/// protected people (`lite::PROTECT`) in the same file are left untinted, or the whole subject showed a
+/// fainter cyan as well, as if it were going too (20 Dec).
 fn overlay(mask: &Path) -> Result<String, String> {
     use base64::Engine;
-    let m = image::open(mask).map_err(|e| e.to_string())?.to_luma8();
+    let mut m = image::open(mask).map_err(|e| e.to_string())?.to_luma8();
+    for p in m.pixels_mut() {
+        if p.0[0] == crate::lite::PROTECT {
+            p.0[0] = 0;
+        }
+    }
     let s = 1024.0 / m.width().max(m.height()) as f32;
     let small = image::imageops::resize(&m, ((m.width() as f32 * s) as u32).max(1), ((m.height() as f32 * s) as u32).max(1), image::imageops::FilterType::Triangle);
     let mut rgba = image::RgbaImage::new(small.width(), small.height());
@@ -1417,5 +1424,24 @@ mod tests {
         assert_eq!(weight(500.0, 500.0, grown, fade, crop), 1.0);
         assert_eq!(weight(390.0, 500.0, grown, fade, crop), 1.0);
         assert_eq!(weight(100.0, 500.0, grown, fade, crop), 0.0);
+    }
+
+    #[test]
+    fn the_outline_highlight_tints_only_what_is_removed_not_the_protected_people() {
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("rapidone-overlay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mask.png");
+        // Left third removed, middle third a protected person, right third nothing.
+        let mask = image::GrayImage::from_fn(300, 100, |x, _| image::Luma([if x < 100 { 255 } else if x < 200 { crate::lite::PROTECT } else { 0 }]));
+        mask.save(&file).unwrap();
+        let url = overlay(&file).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode(url.trim_start_matches("data:image/png;base64,")).unwrap();
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        let alpha = |fx: f32| img.get_pixel((img.width() as f32 * fx) as u32, img.height() / 2).0[3];
+        assert!(alpha(1.0 / 6.0) > 100, "removed area tinted");
+        assert_eq!(alpha(0.5), 0, "protected person not tinted");
+        assert_eq!(alpha(5.0 / 6.0), 0, "the rest not tinted");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

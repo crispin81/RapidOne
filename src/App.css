@@ -921,14 +921,10 @@ button.primary {
   background:
     /* Soft lines (each fades in and out, as a CRT's), so wherever one falls between the screen's
        pixels it looks the same: hard one-pixel lines, at a fractional screen scale or window size,
-       came out sharp, sharp, then smeared over two rows (24 Oct). */
-    repeating-linear-gradient(
-      to bottom,
-      transparent 0,
-      rgba(0, 0, 0, 0.3) 1.5px,
-      transparent 3px,
-      transparent 4px
-    ),
+       came out sharp, sharp, then smeared over two rows (24 Oct). One 4px tile, repeated: as one
+       repeating-linear-gradient down the whole picture, the AppImage's older WebKitGTK (2.52) drew
+       the lines fat and unevenly spaced once the picture was over about 500px tall (22 Dec). */
+    linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.3) 1.5px, transparent 3px, transparent 4px) 0 0 / 100% 4px,
     radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
 }
 
@@ -3636,6 +3632,15 @@ button:not(:disabled):hover {
   background: rgb(var(--c-hot));
   border-color: rgb(var(--c-hot));
   color: #ffffff;
+}
+/* Stretch's rotate buttons: the crop tool's 90° button in Astro's gold, oxygen teal on hover. */
+.topbar .topbar__turn {
+  border-color: rgba(var(--c-accent), 0.55);
+  color: rgb(var(--c-accent));
+}
+.topbar .topbar__turn:hover:not(:disabled) {
+  border-color: rgb(var(--c-hot));
+  color: rgb(var(--c-hot2));
 }
 /* Timelapse's Prepare, before Render: Export's button in the tron cyan for now (Chris, 16 Dec). */
 .topbar .topbar__prepare {
@@ -7507,6 +7512,43 @@ button.btn-redock:hover,
   border-color: rgba(255, 208, 138, 0.7);
 }
 
+/* Smart scope setups (Chris, 17 Dec): square dark tiles, the device's outline icon in 40% grey and
+   its name under it in 30% grey; the picked one gets the accent ring. Hover is the app-wide teal glow
+   like every other button (Chris, 17 Dec). */
+.stack-captures__group--tiles {
+  gap: 8px;
+}
+
+.scope-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 116px;
+  height: 116px;
+  box-sizing: border-box;
+  padding: 0;
+  background: #2b2b2b;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  color: #b3b3b3;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scope-tile svg {
+  color: #999999;
+  flex: none;
+}
+
+.scope-tile--on {
+  border-color: rgb(var(--c-accent));
+  box-shadow: 0 0 0 1px rgb(var(--c-accent));
+}
+
 /* The stacking animation: the tunnel fills the screen above the counters while seiza runs. */
 .stack-live {
   position: relative;
@@ -7976,7 +8018,7 @@ button.btn-redock:hover,
 .merge-dialog__kind .modeswitch__slider {
   width: calc((100% - 6px) / 10);
 }
-/* Colour's look (Hubble gold | Hubble standard, or one name): only as wide as its two names. */
+/* Colour's look (Hubble gold | Hubble standard, Hubble HOO | Gold look): only as wide as its two names. */
 .stretch-look {
   width: 250px;
 }
@@ -8184,8 +8226,8 @@ button.btn-redock:hover,
   align-self: center;
 }
 
-/* Astro's testing access code box (Chris, 8 Dec). */
-.astro-access__input {
+/* The testing access code box (timelapse; Chris, 16 Dec). */
+.testing-access__input {
   width: 160px;
   margin: 4px 0 6px;
   padding: 4px 8px;
@@ -8210,18 +8252,6 @@ button.btn-redock:hover,
 }
 .stretch-blend .modeswitch__slider {
   width: calc((100% - 6px) / 2);
-}
-/* Colour's name when its data has only one look (Chris, 12 Dec): Natural colour, Hubble HOO. A lit label, nothing to pick. */
-.stretch-look--one {
-  grid-template-columns: minmax(0, 1fr);
-}
-.stretch-look--one .modeswitch__slider {
-  width: calc(100% - 6px);
-}
-.stretch-look--one .modeswitch__option {
-  display: flex;
-  align-items: center;
-  cursor: default;
 }
 .stretch-blend .modeswitch__option {
   min-width: 0;

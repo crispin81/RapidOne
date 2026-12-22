@@ -3,7 +3,7 @@
 // are; only the wheels (hue/saturation -> puck position) and curves (0..255 ->
 // 0..1) need converting. A preset changes only what it contains.
 
-import { ALL_SLIDERS, clampToSlider, type Adjustments } from "./adjustments";
+import { ALL_SLIDERS, clampToSlider, SLIDER_GROUPS, type Adjustments } from "./adjustments";
 import { PROFILES, profileOrFallback, type LightroomSettings, type ProfileId } from "./api";
 import type { CurveChannel, Curves } from "./curves";
 import { GRADE_RANGES, type Grade, type RangeGrade } from "./grade";
@@ -42,6 +42,9 @@ const CURVE_KEYS: [keyof LightroomSettings["curves"], CurveChannel][] = [
  */
 export function applyLightroom(state: PhotoEditState, lr: LightroomSettings, adobeAvailable: boolean): PhotoEditState {
   const edits: Partial<Adjustments> = { ...state.edits };
+  // First what the preset's photo left at its starting value: back to this photo's own.
+  for (const id of lr.atDefault ?? []) delete edits[id];
+  if (lr.lensCorrect !== undefined) edits.lensCorrect = lr.lensCorrect;
   for (const [id, value] of Object.entries(lr.sliders)) {
     const def = SLIDERS_BY_ID[id];
     if (def) edits[id] = clampToSlider(def, value);
@@ -149,8 +152,8 @@ export function presetFromLightroom(lr: LightroomSettings, fileName: string): Ra
 /** A photo's whole edit as a preset (everything it changes). */
 export function presetFromState(name: string, state: PhotoEditState): RapidPreset {
   // autoTransform marks a photo's auto straighten, vignetteWholeFrame / adaptiveWholeFrame an old edit's
-  // vignettes (sidecar.ts); none is a setting to copy.
-  const { temperature, tint, autoTransform: _auto, vignetteWholeFrame: _whole, adaptiveWholeFrame: _adaptiveWhole, ...sliders } = state.edits as Record<string, number>;
+  // vignettes and profileOnFinished a TIFF's own profile (sidecar.ts); none is a setting to copy.
+  const { temperature, tint, autoTransform: _auto, vignetteWholeFrame: _whole, adaptiveWholeFrame: _adaptiveWhole, profileOnFinished: _onFinished, ...sliders } = state.edits as Record<string, number>;
   const custom = temperature != null && tint != null;
   const curves: LightroomSettings["curves"] = {};
   for (const [key, channel] of CURVE_KEYS) curves[key] = state.curves[channel].map((p) => [p.x * 255, p.y * 255] as [number, number]);
@@ -181,4 +184,38 @@ export function presetFromState(name: string, state: PhotoEditState): RapidPrese
       skipped: [],
     },
   };
+}
+
+/** One photo's own straightening: never saved in a preset, nor another photo's undone by one (Chris, 22 Dec 2026). */
+const KEYSTONE = new Set(SLIDER_GROUPS.find((g) => g.name === "Keystone")?.sliders.map((d) => d.id) ?? []);
+/** Never put back to a starting value by a preset: Keystone; white balance, which goes its own way
+ *  (`whiteBalance`); and the People Mask sliders, which are the mask's. */
+const NOT_RESET = new Set(["W/B", "People Mask", "Keystone"].flatMap((name) => SLIDER_GROUPS.find((g) => g.name === name)?.sliders.map((d) => d.id) ?? []));
+NOT_RESET.delete("cast");
+
+/**
+ * The preset saved from a photo (Presets > Save): `presetFromState`, plus what the photo shows without it
+ * being in its edit, so the preset gives another photo the same settings (Chris, 22 Dec 2026):
+ * - sliders at their starting value, by name (`atDefault`), never moved or reset in any way (the panel's Reset
+ *   takes them out of the edit, a double-click writes the starting value in): each photo goes to its own,
+ *   Sharpen 40 on a RAW, 0 on a JPEG;
+ * - white balance: Kelvin or Tint moved alone brings the other as the photo has it (`asShot`, once the engine
+ *   has read it); both put back to as shot is "as shot", not this photo's numbers;
+ * - the photo's own lens correction switch.
+ * Its Keystone (Rotate included) is left out, moved or not.
+ * `start`: the photo's starting values (`defaultsFor`).
+ * New fields, so a preset saved before, without them, applies exactly as it did.
+ */
+export function presetFromPhoto(name: string, state: PhotoEditState, start: Record<string, number>, asShot?: { temperature: number; tint: number }): RapidPreset {
+  const { temperature: _k, tint: _t, ...edits } = state.edits as Record<string, number>;
+  for (const id of Object.keys(edits)) if (edits[id] === start[id]) delete edits[id];
+  const { lensCorrect } = edits;
+  const temperature = state.edits.temperature ?? asShot?.temperature;
+  const tint = state.edits.tint ?? asShot?.tint;
+  // As shot (both left out: `presetFromState`) unless the photo shows something else.
+  if (temperature != null && tint != null && !(temperature === asShot?.temperature && tint === asShot?.tint)) Object.assign(edits, { temperature, tint });
+  const preset = presetFromState(name, { ...state, edits });
+  const sliders = Object.fromEntries(Object.entries(preset.settings.sliders).filter(([id]) => id !== "lensCorrect" && !KEYSTONE.has(id)));
+  const atDefault = [...ALL_SLIDERS.map((d) => d.id), "lensCorrect"].filter((id) => !NOT_RESET.has(id) && edits[id] === undefined);
+  return { ...preset, settings: { ...preset.settings, sliders, atDefault, ...(lensCorrect !== undefined ? { lensCorrect } : {}) } };
 }

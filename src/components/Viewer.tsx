@@ -1,7 +1,7 @@
 import { sameShape } from "../sameShape";
 import HSlider from "./HSlider";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { Adjustments } from "../adjustments";
 import { channelFunction, CURVE_CHANNELS, DEFAULT_CURVES, isIdentity, type Curves } from "../curves";
 import { exposureFunction } from "../exposure";
@@ -119,6 +119,8 @@ interface Props {
   bottomInset?: number;
   /** The D65 corridor lines and halo round the photo (tick box). */
   surround?: boolean;
+  /** Astro: a new size of the viewer is drawn in the same frame it's measured (see `measure`). */
+  resizeAtOnce?: boolean;
   /** The crop tool (open: the engine renders the photo uncropped under the frame). */
   cropping: boolean;
   crop: Crop;
@@ -314,6 +316,7 @@ export default function Viewer({
   onMenu,
   fullFrame = false,
   bottomInset = 0,
+  resizeAtOnce = false,
   surround = true,
   cropping,
   crop,
@@ -394,6 +397,8 @@ export default function Viewer({
   // viewer), fitted inside the closest frame at the photo's own shape. The
   // shape is the last known one while a new photo's picture is on its way.
   const mainRef = useRef<HTMLDivElement>(null);
+  const resizeAtOnceRef = useRef(resizeAtOnce);
+  resizeAtOnceRef.current = resizeAtOnce;
   // x, y: where the viewer sits in the window, for putting the photo's edges on whole screen pixels.
   const [box, setBox] = useState(keptBox.current);
   // No easing until placed: Edit is built afresh on coming back from another tab, and the frame's 0.3 s
@@ -420,7 +425,10 @@ export default function Viewer({
       setBox(keptBox.current);
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    // Astro (Chris, 22 Dec): the notice on the way from Stretch to Edit makes the viewer shorter, and the photo's
+    // frame (percentages of the old size) was drawn once in the new one, the photo squeezed until the next render.
+    // Rendered at once instead, before that frame is painted. Photography is left as it was.
+    const ro = new ResizeObserver(() => (resizeAtOnceRef.current ? flushSync(measure) : measure()));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

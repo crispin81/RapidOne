@@ -187,14 +187,52 @@ export function StackBadge({ count, open, onToggle }: { count: number; open: boo
 export default function Filmstrip({ photos, total, counts, filter, onFilter, currentIndex, onSelect, selection, stacks, onToggleStack, viewSwitch, onMenu, ready, transforms, denoised, looks, edited, keyframes }: Props) {
   const filtered = isStripFiltered(filter);
   const currentRef = useRef<HTMLButtonElement>(null);
+  const stripRef = useRef<HTMLElement>(null);
+  const lastIndex = useRef<number | null>(null);
+  // When the pointer last went down in the strip: a photo picked by a click
+  // there is only scrolled into view, never moved.
+  const pressedAt = useRef(-Infinity);
 
-  // Keep the current photo in view as Shift + arrows move through the shoot.
+  // Keep the current photo in view as the arrows move through the shoot, with
+  // the photos coming up shown too (Chris, 20 Dec): moving down, once the
+  // current photo passes the middle of the strip the strip scrolls up so it
+  // stays at the middle; moving up, the same the other way. A photo clicked in
+  // the strip is only scrolled into view (as before), so the strip doesn't jump
+  // under the pointer.
   useEffect(() => {
-    currentRef.current?.scrollIntoView({ block: "nearest" });
+    const el = currentRef.current;
+    const strip = stripRef.current;
+    const prev = lastIndex.current;
+    lastIndex.current = currentIndex;
+    const wasClick = performance.now() - pressedAt.current < 1000;
+    pressedAt.current = -Infinity;
+    if (!el || !strip) return;
+    if (wasClick || prev === currentIndex) {
+      el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // The strip's visible part, below its sticky filter bar.
+    const box = strip.getBoundingClientRect();
+    const bar = strip.querySelector<HTMLElement>(".strip-filter");
+    const top = bar ? Math.max(box.top, bar.getBoundingClientRect().bottom) : box.top;
+    const middle = (top + box.bottom) / 2;
+    const r = el.getBoundingClientRect();
+    const centre = (r.top + r.bottom) / 2;
+    // First show (e.g. opening a photo from the library) counts as moving down.
+    const down = prev === null || currentIndex > prev;
+    const offBy = centre - middle;
+    if ((down && offBy > 0) || (!down && offBy < 0)) strip.scrollTop += offBy;
+    else if (r.top < top || r.bottom > box.bottom) el.scrollIntoView({ block: "nearest" });
   }, [currentIndex]);
 
   return (
-    <aside className="filmstrip">
+    <aside
+      className="filmstrip"
+      ref={stripRef}
+      onPointerDown={() => {
+        pressedAt.current = performance.now();
+      }}
+    >
       <StripFilterBar filter={filter} onFilter={onFilter} counts={counts} shown={photos.length} total={total} viewSwitch={viewSwitch} />
       {filtered && photos.length === 0 && <p className="strip-filter__empty">No photos match.</p>}
       {photos.map((photo, i) => {

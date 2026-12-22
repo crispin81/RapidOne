@@ -130,6 +130,7 @@ pub fn build(job: &Job) -> (Params, Vec<f32>) {
     w.put("K_MIX_SOLVE_STALL", solve.stall);
     w.put("K_MIX_SOLVE_FAR", solve.far);
     w.put("K_MIX_SOLVE_CLEAR", solve.clear);
+    w.put("K_MIX_SOLVE_TOP", crate::pipeline::MIX_SOLVE_TOP);
 
     // The profile's tuning, every field.
     put_tuning(&mut w, t);
@@ -150,6 +151,7 @@ pub fn build(job: &Job) -> (Params, Vec<f32>) {
     w.put("R_LIGHT", job.light);
     w.put("R_GAIN", job.gain);
     w.put("R_WB_GAIN", job.wb_gain);
+    w.put("R_WB_BLUE", job.wb_blue);
     w.put("R_HAS_CAMERA", job.camera.is_some());
     let none = [[0.0f32; 3]; 3];
     w.put("R_TO_CAM", job.camera.map_or(none, |c| c.0));

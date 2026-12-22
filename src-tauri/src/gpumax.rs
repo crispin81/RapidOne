@@ -15,6 +15,7 @@
 use image::RgbImage;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const STEPS: usize = 4;
 /// Long edge GPU works at (1408: 12.5 s on an RTX 5070 Ti, 21 Nov), within MAX_CELLS.
@@ -151,6 +152,7 @@ pub fn unload() {
     let mut g = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_some() {
         *g = None;
+        DONE_CELLS.store(0, Ordering::SeqCst);
         // ONNX Runtime keeps a WebGPU context (and its buffer cache) while any session uses it:
         // Denoise's session goes too, so the card is actually freed (it reloads when next needed).
         crate::denoise::release();
@@ -206,6 +208,41 @@ fn schedule(seq: usize, steps: usize) -> Vec<f32> {
     s
 }
 
+/// The start of the error a removal gives when the graphics card hasn't room (the page then offers
+/// Use CPU / Try anyway), followed by "<needed MB> <free MB> <card's MB>".
+pub const LOW_MEMORY: &str = "GPU_MEMORY_LOW ";
+/// The biggest fill (latent cells) since GPU (Smarter) last loaded: its memory is already in use.
+static DONE_CELLS: AtomicUsize = AtomicUsize::new(0);
+/// Try anyway: the next fill skips the check once.
+static TRY_ANYWAY: AtomicBool = AtomicBool::new(false);
+
+/// The next removal goes ahead without the memory check (the person chose Try anyway).
+pub fn try_anyway_once() {
+    TRY_ANYWAY.store(true, Ordering::SeqCst);
+}
+
+/// Whether the graphics card has room for a fill of `cells` latent cells (`vram`). Err(LOW_MEMORY..)
+/// when it hasn't; Ok when it has, when Try anyway was chosen, when Remove runs on the CPU, or when
+/// the card can't be asked (no Vulkan budget; not checked on Windows or a Mac yet).
+fn check_room(cells: usize, loaded: bool) -> Result<(), String> {
+    if TRY_ANYWAY.swap(false, Ordering::SeqCst) || std::env::var("RAPIDONE_REMOVE_CPU").is_ok() {
+        return Ok(());
+    }
+    let Some(mut room) = crate::vram::room() else { return Ok(()) };
+    // RAPIDONE_GPUMAX_FREE_MB: pretend only this much is free (testing the message).
+    if let Some(mb) = std::env::var("RAPIDONE_GPUMAX_FREE_MB").ok().and_then(|v| v.parse::<u64>().ok()) {
+        room.free = mb << 20;
+    }
+    let need = crate::vram::need(cells, loaded.then(|| DONE_CELLS.load(Ordering::SeqCst)));
+    let mb = |b: u64| b >> 20;
+    eprintln!("gpumax: {} MB free of {} MB; this fill needs about {} MB more", mb(room.free), mb(room.total), mb(need));
+    if room.free >= need + crate::vram::MARGIN {
+        Ok(())
+    } else {
+        Err(format!("{LOW_MEMORY}{} {} {}", mb(need + crate::vram::MARGIN), mb(room.free), mb(room.total)))
+    }
+}
+
 /// Timings of the last fill, seconds: encode, each step, decode.
 pub static LAST_TIMES: Mutex<Vec<(String, f32)>> = Mutex::new(Vec::new());
 
@@ -221,16 +258,16 @@ pub fn fill(picture: &RgbImage, hole: &[bool], seed: u32) -> Result<RgbImage, St
     }
     let (wu, hu) = (w as usize, h as usize);
     let plane = wu * hu;
-    // The picture, the selection flat grey: Klein's reference. Shown at half size (Klein paints at
-    // full size): half the work at every step is the reference's tokens, a quarter as many at half
-    // size; same look (couple and moor, 21 Nov), 1.5-1.6x faster. Klein takes a reference of any
-    // size (its own position grid). The KV cache that diffusers offers needs a model trained for it
-    // (FLUX.2-klein-9b-kv): with 4B it ignored the photo. RAPIDONE_GPUMAX_REF=1: full size (testing).
+    // The picture, the selection flat grey: Klein's reference, at full size (20 Dec, Chris). At half
+    // size (21 Nov: 1.5-1.6x faster) Klein painted the whole picture 5-9 px right and 8-10 px down
+    // at 1024x1248 (P1368434: a ghost of the men's suit edges beside them on the floor); at full size
+    // it painted them where they are. The KV cache that diffusers offers needs a model trained for it
+    // (FLUX.2-klein-9b-kv): with 4B it ignored the photo. RAPIDONE_GPUMAX_REF=0: half size (testing).
     let greyed = RgbImage::from_fn(w, h, |xx, yy| {
         let i = yy as usize * wu + xx as usize;
         if hole[i] { image::Rgb([128, 128, 128]) } else { *picture.get_pixel(xx, yy) }
     });
-    let full_ref = std::env::var("RAPIDONE_GPUMAX_REF").as_deref() == Ok("1");
+    let full_ref = std::env::var("RAPIDONE_GPUMAX_REF").as_deref() != Ok("0");
     let (rw, rh) = if full_ref { (w, h) } else { ((w / 32 * 16).max(16), (h / 32 * 16).max(16)) };
     let reference = if (rw, rh) == (w, h) { greyed } else { image::imageops::resize(&greyed, rw, rh, image::imageops::FilterType::Lanczos3) };
     let (rwu, rhu) = (rw as usize, rh as usize);
@@ -245,15 +282,27 @@ pub fn fill(picture: &RgbImage, hole: &[bool], seed: u32) -> Result<RgbImage, St
     let mut times = Vec::new();
     let mut guard = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     crate::gpu::release(guard.is_none());
+    check_room(n, guard.is_some())?;
     let s = load(&mut guard)?;
     let res = run(s, x, rhu, rwu, n, lh, lw, seed, &mut times);
     eprintln!("gpumax: fill {w}x{h}: {}", times.iter().map(|(k, v)| format!("{k} {v:.1} s")).collect::<Vec<_>>().join(", "));
     let gpu = s.gpu;
-    if res.is_err() {
+    let failed = res.is_err();
+    if failed {
         // A WebGPU failure leaves the session unusable; dropped, so the next try starts afresh.
         *guard = None;
+        DONE_CELLS.store(0, Ordering::SeqCst);
+    } else {
+        DONE_CELLS.fetch_max(n, Ordering::SeqCst);
     }
     drop(guard);
+    if failed {
+        // And the noise model's session, as `unload` does: ONNX Runtime keeps its WebGPU context,
+        // with the failed fill's buffers, while any session uses it (22 Dec: after a failure nothing
+        // released it, as `unload` then finds nothing loaded). It rebuilds on next use.
+        crate::denoise::release();
+        eprintln!("gpumax: unloaded after the failure");
+    }
     unload_later();
     let img = res.map_err(|e| {
         if gpu && (e.contains("WebGPU") || e.contains("memory") || e.contains("Memory")) {

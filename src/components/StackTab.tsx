@@ -4,6 +4,7 @@ import { Undo2 } from "lucide-react";
 /** The folder part of a path (either slash). */
 const folderOfPath = (p: string) => p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")));
 import { Plus, X } from "lucide-react";
+import { DwarfLabIcon, SeestarIcon } from "./ScopeIcons";
 import { astroScanFolder, astroStack, astroStackCancel, astroStackDwarf, astroStackManual, onAstroStackProgress, onAstroStackRefine } from "../api";
 import VSlider from "./VSlider";
 import StackTunnel from "./StackTunnel";
@@ -647,7 +648,7 @@ export default function StackTab({
               )}
               </div>
               {/* The setups that fit the choices above, on their own row in a dashed group (Chris, 30 Nov). */}
-              <div className="stack-captures__group">
+              <div className={`stack-captures__group${kind === "deep" && capture.device ? " stack-captures__group--tiles" : ""}`}>
               {(kind === "deep"
                 ? CAPTURES.filter((c) => Boolean(c.device) === Boolean(capture.device) && (capture.device || Boolean(c.advanced) === Boolean(capture.advanced)))
                 : LAND_CAPTURES
@@ -657,11 +658,15 @@ export default function StackTab({
                   type="button"
                   role="radio"
                   aria-checked={capture.id === c.id}
-                  className={`mini-btn stack-captures__btn${capture.id === c.id ? " mini-btn--on" : ""}${c.pending ? " stack-captures__btn--pending" : ""}`}
+                  className={c.device
+                    // Smart scopes (Chris, 17 Dec): a big grey tile, the device's outline icon, its name underneath.
+                    ? `scope-tile${capture.id === c.id ? " scope-tile--on" : ""}`
+                    : `mini-btn stack-captures__btn${capture.id === c.id ? " mini-btn--on" : ""}${c.pending ? " stack-captures__btn--pending" : ""}`}
                   title={`${c.about}. Result: ${c.result}`}
                   onClick={() => onSession(kind === "deep" ? { ...session, capture: c.id } : { ...session, landCapture: c.id })}
                 >
-                  {c.label}
+                  {c.device && (c.id === "seestar" ? <SeestarIcon /> : c.id === "draco" ? <DwarfLabIcon /> : null)}
+                  {c.device ? <span>{c.label}</span> : c.label}
                 </button>
               ))}
               </div>

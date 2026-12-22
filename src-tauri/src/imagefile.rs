@@ -292,6 +292,40 @@ mod tests {
         assert!(worst <= 1, "an untouched file changed by up to {worst} of 255");
     }
 
+    /// A TIFF through the engine as Edit and Export render it (`commands::render_image`), greys in 8 bits.
+    fn greys_with(name: &str, settings: &pipeline::RenderSettings) -> Vec<u8> {
+        let mut src = RgbImage::new(256, 1);
+        for x in 0..256u32 {
+            src.put_pixel(x, 0, Rgb([x as u8; 3]));
+        }
+        let path = temp(name);
+        write_tiff(&path, &src, 1);
+        let scene = develop_scene(&path, 10_000).unwrap();
+        crate::commands::render_image(&scene, settings).to_rgb8().pixels().map(|p| p[1]).collect()
+    }
+
+    #[test]
+    fn a_profile_held_by_an_edit_changes_nothing_until_picked_for_the_picture() {
+        for profile in [pipeline::Profile::ShinobiColour, pipeline::Profile::AdobeColor, pipeline::Profile::ShinobiStandard] {
+            let settings = pipeline::RenderSettings { profile, ..Default::default() };
+            let got = greys_with("held.tif", &settings);
+            assert!(got.iter().enumerate().all(|(i, &v)| (v as i32 - i as i32).abs() <= 1), "{profile:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_profile_picked_for_a_finished_picture_keeps_black_grey_and_white() {
+        for profile in [pipeline::Profile::ShinobiColour, pipeline::Profile::ShinobiStandard] {
+            let settings = pipeline::RenderSettings { profile, profile_on_finished: 1.0, ..Default::default() };
+            let got = greys_with("picked.tif", &settings);
+            assert!(got[0] == 0 && got[255] >= 254, "{profile:?}: ends {} {}", got[0], got[255]);
+            assert!((got[118] as i32 - 118).abs() <= 4, "{profile:?}: mid-grey {}", got[118]);
+            // More contrast: darker below, lighter above, and never folding back.
+            assert!(got[60] < 58 && got[190] > 192, "{profile:?}: {} {}", got[60], got[190]);
+            assert!(got.windows(2).all(|w| w[1] >= w[0]), "{profile:?}: {got:?}");
+        }
+    }
+
     #[test]
     fn a_jpeg_opens() {
         let path = temp("plain.jpg");

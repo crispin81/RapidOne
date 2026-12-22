@@ -17,6 +17,8 @@ interface Props {
   selectedCount?: number;
   /** Copied and not pasted yet: the Paste button glows. */
   pasteFresh?: boolean;
+  /** Counts up each time the Mac menu bar's Edit → Copy asks for the Copy settings menu (it opens). */
+  openAsk?: number;
 }
 
 /**
@@ -25,10 +27,16 @@ interface Props {
  * one; Ctrl+A selects all). One undo step per photo.
  * Shortcuts: Ctrl+Shift+C copy, Ctrl+Shift+V paste.
  */
-export default function CopyPasteMenu({ disabled, groups, onGroupsChange, copied, onCopy, onPaste, selectedCount = 0, pasteFresh = false }: Props) {
+export default function CopyPasteMenu({ disabled, groups, onGroupsChange, copied, onCopy, onPaste, selectedCount = 0, pasteFresh = false, openAsk = 0 }: Props) {
   const many = selectedCount > 1;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (openAsk > 0 && !disabled) setOpen(true);
+    // Only a new ask opens it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openAsk]);
 
   useEffect(() => {
     if (!open) return;

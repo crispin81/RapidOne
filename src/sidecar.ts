@@ -27,8 +27,12 @@ export const SIDECAR_VERSION = 1;
  *  with a vignette keeps it on the whole photo (`VIGNETTE_WHOLE_FRAME`, Chris: old photos stay as they were).
  *  4 from 16 Dec 2026: the Adaptive vignette follows the crop too; an edit saved before with one keeps it on
  *  the whole photo (`ADAPTIVE_WHOLE_FRAME`, Chris 16 Dec: old edits keep their look).
+ *  5 from 20 Dec 2026: a photo with no profile chosen starts on Adobe Color where the user has it
+ *  (`defaultProfile`); an edit saved before without a profile keeps Shinobi Colour (`OLD_DEFAULT_PROFILE`).
  *  A field of its own, not a new `version`, so older RapidOne still reads these files. */
-export const SIDECAR_DEFAULTS = 4;
+export const SIDECAR_DEFAULTS = 5;
+/** The starting profile before `defaults` 5 (api.ts `DEFAULT_PROFILE`; kept here so this file needs no app code). */
+const OLD_DEFAULT_PROFILE: ProfileId = "shinobiColour";
 
 /** A per-photo marker in the edit's sliders (1): the Legacy vignette on the whole uncropped photo, as
  *  before 8 Dec 2026. Set only on edits saved before then that had a vignette; never copied or put in a
@@ -37,6 +41,11 @@ export const VIGNETTE_WHOLE_FRAME = "vignetteWholeFrame";
 /** The same marker for the Adaptive vignette (1): on the whole uncropped photo, as before 16 Dec 2026. Set
  *  only on edits saved before then that had an Adaptive vignette; never copied or put in a preset or look. */
 export const ADAPTIVE_WHOLE_FRAME = "adaptiveWholeFrame";
+
+/** A per-photo marker (1): the profile was picked for this finished picture (TIFF, FITS, JPEG) in astro Edit, and
+ *  goes on top of it (Chris, 22 Dec 2026). Without it such a picture renders "As is" whatever profile its edit
+ *  holds (one from a preset, or an edit saved before then), so no old edit changes. Never copied or put in a preset. */
+export const PROFILE_ON_FINISHED = "profileOnFinished";
 
 export interface SidecarEdit {
   /** Changed sliders only, by id, in Lightroom's numbers. */
@@ -149,7 +158,9 @@ export function parseSidecar(text: string | null, path?: string): SidecarFile | 
     if ((f.defaults ?? 1) < 3 && (sliders.vignette ?? 0) !== 0 && sliders[VIGNETTE_WHOLE_FRAME] === undefined) sliders[VIGNETTE_WHOLE_FRAME] = 1;
     // Saved before the Adaptive vignette followed the crop: it stays on the whole photo too.
     if ((f.defaults ?? 1) < 4 && (sliders.adaptiveVignette ?? 0) !== 0 && sliders[ADAPTIVE_WHOLE_FRAME] === undefined) sliders[ADAPTIVE_WHOLE_FRAME] = 1;
-    return { ...f, edit };
+    // Saved before Adobe Color became the starting profile: an edit with no profile chosen keeps Shinobi Colour.
+    const withProfile = (f.defaults ?? 1) < 5 && edit.profile === undefined && editHasContent(edit) ? { ...edit, profile: OLD_DEFAULT_PROFILE } : edit;
+    return { ...f, edit: withProfile };
   } catch {
     return null;
   }

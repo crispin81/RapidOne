@@ -1385,10 +1385,14 @@ fn render_from_scene_light(scene: &crate::develop::Scene, settings: &crate::pipe
     // them) they don't run again — paused until something they depend on changes.
     let creative_out = creative_cached(scene, settings, image);
     let image = creative_out.as_deref().unwrap_or(image);
-    // A TIFF or JPEG is already toned: the "As is" profile, never a camera's or the user's.
+    // A TIFF or JPEG is already toned: the "As is" profile, whatever its edit holds, unless one was picked for
+    // it in astro Edit (`profile_on_finished`), which then goes on top of the picture. A RAW never has that.
     let as_is;
-    let settings = if scene.display_referred {
+    let settings = if scene.display_referred && !settings.on_finished() {
         as_is = crate::pipeline::RenderSettings { profile: crate::pipeline::Profile::AsIs, user_profile: None, ..settings.clone() };
+        &as_is
+    } else if !scene.display_referred && settings.on_finished() {
+        as_is = crate::pipeline::RenderSettings { profile_on_finished: 0.0, ..settings.clone() };
         &as_is
     } else {
         settings
@@ -1403,6 +1407,16 @@ fn render_from_scene_light(scene: &crate::develop::Scene, settings: &crate::pipe
         crate::pipeline::Profile::AdobeStandard => Some("Adobe Standard".to_string()),
         _ => None,
     });
+    if settings.on_finished() {
+        // On a finished picture: a look of the user's by itself, else the Shinobi profile; no baseline exposure.
+        let settings = crate::pipeline::RenderSettings { shadow_tint_scale: crate::adobe::shadow_tint_scale(&scene.camera), ..settings.clone() };
+        let look = wanted.and_then(|name| crate::userprofiles::look(&name)).map(|l| crate::dngcolour::ProfileRender::on_finished(&l));
+        return match (look, sixteen) {
+            (look, true) => image::DynamicImage::ImageRgb16(crate::pipeline::render16(image, &settings, scene.exposure_offset, None, look.as_ref())),
+            (Some(look), false) => image::DynamicImage::ImageRgb8(crate::pipeline::render_adobe(image, &settings, scene.exposure_offset, None, &look)),
+            (None, false) => crate::pipeline::render_dynamic(image, &settings, scene.exposure_offset, None),
+        };
+    }
     let adobe = wanted
         .and_then(|name| crate::userprofiles::for_render(&name, &scene.camera))
         .map(|(profile, look)| (profile, look, crate::userprofiles::default_curve()))
@@ -3239,31 +3253,33 @@ pub struct ShotDetails {
 
 #[tauri::command]
 pub async fn shot_details(path: String) -> ShotDetails {
-    tauri::async_runtime::spawn_blocking(move || {
-        let photo = Path::new(&path);
-        let rat = |r: rawler::formats::tiff::Rational| (r.d > 0).then(|| r.n as f32 / r.d as f32);
-        let from_raw = rawler::rawsource::RawSource::new(photo).ok().and_then(|src| {
-            let dec = rawler::get_decoder(&src).ok()?;
-            let e = dec.raw_metadata(&src, &rawler::decoders::RawDecodeParams::default()).ok()?.exif;
-            Some(ShotDetails {
-                iso: e.iso_speed_ratings.map(u32::from).or(e.iso_speed).or(e.recommended_exposure_index),
-                aperture: e.fnumber.and_then(rat),
-            })
-        });
-        from_raw.filter(|d| d.iso.is_some() || d.aperture.is_some()).unwrap_or_else(|| {
-            let exif = std::fs::File::open(photo).ok().and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
-            let field = |tag| exif.as_ref().and_then(|e| e.get_field(tag, exif::In::PRIMARY)).map(|f| f.value.clone());
-            ShotDetails {
-                iso: field(exif::Tag::PhotographicSensitivity).and_then(|v| v.get_uint(0)),
-                aperture: match field(exif::Tag::FNumber) {
-                    Some(exif::Value::Rational(r)) => r.first().map(|r| r.to_f32()),
-                    _ => None,
-                },
-            }
+    tauri::async_runtime::spawn_blocking(move || shot_details_of(Path::new(&path)))
+        .await
+        .unwrap_or(ShotDetails { iso: None, aperture: None })
+}
+
+/// `shot_details` for a photo, read now.
+fn shot_details_of(photo: &Path) -> ShotDetails {
+    let rat = |r: rawler::formats::tiff::Rational| (r.d > 0).then(|| r.n as f32 / r.d as f32);
+    let from_raw = rawler::rawsource::RawSource::new(photo).ok().and_then(|src| {
+        let dec = rawler::get_decoder(&src).ok()?;
+        let e = dec.raw_metadata(&src, &rawler::decoders::RawDecodeParams::default()).ok()?.exif;
+        Some(ShotDetails {
+            iso: e.iso_speed_ratings.map(u32::from).or(e.iso_speed).or(e.recommended_exposure_index),
+            aperture: e.fnumber.and_then(rat),
         })
+    });
+    from_raw.filter(|d| d.iso.is_some() || d.aperture.is_some()).unwrap_or_else(|| {
+        let exif = std::fs::File::open(photo).ok().and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
+        let field = |tag| exif.as_ref().and_then(|e| e.get_field(tag, exif::In::PRIMARY)).map(|f| f.value.clone());
+        ShotDetails {
+            iso: field(exif::Tag::PhotographicSensitivity).and_then(|v| v.get_uint(0)),
+            aperture: match field(exif::Tag::FNumber) {
+                Some(exif::Value::Rational(r)) => r.first().map(|r| r.to_f32()),
+                _ => None,
+            },
+        }
     })
-    .await
-    .unwrap_or(ShotDetails { iso: None, aperture: None })
 }
 
 /// The computer's core count, for sizing work done several photos at once (the webview's own
@@ -3411,7 +3427,12 @@ pub fn read_lightroom_edit(path: String) -> Option<crate::preset::LightroomSetti
     if !crate::sidecar::lightroom_applies(photo) {
         return None;
     }
-    crate::preset::for_photo(photo)
+    let mut settings = crate::preset::for_photo(photo)?;
+    // Noise from the XMP is off at low ISO (`noise_for_iso`); the ISO is read only when it matters.
+    if settings.sliders.get("noise").is_some_and(|&n| n > 0.0) {
+        settings.noise_for_iso(shot_details_of(photo).iso);
+    }
+    Some(settings)
 }
 
 /// The parametric (region) curve as the engine applies it, sampled for the
@@ -3471,10 +3492,18 @@ pub async fn free_remove_gpu() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(crate::gpumax::unload).await.map_err(|e| e.to_string())
 }
 
-/// The Remove bar's Large / Medium / Lite switch.
+/// Try anyway, after GPU (Smarter) said the graphics card hadn't room: the next removal skips the check.
 #[tauri::command]
-pub fn set_removal_mode(mode: crate::removal::Mode) {
-    crate::removal::set_mode(mode);
+pub fn gpu_remove_try_anyway() {
+    crate::gpumax::try_anyway_once();
+}
+
+/// The Remove bar's Large / Medium / Lite switch.
+/// Off the main thread: leaving GPU unloads GPU (Smarter), which waits for a fill under way to finish
+/// (it holds the model); on the main thread that froze the window until then (22 Dec).
+#[tauri::command]
+pub async fn set_removal_mode(mode: crate::removal::Mode) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::removal::set_mode(mode)).await.map_err(|e| e.to_string())
 }
 
 /// Removes what's in `area` (fractions of the upright, uncropped photo:
@@ -3731,53 +3760,6 @@ mod object_prompt_tests {
         // Nothing painted: nothing to find.
         assert!(object_prompt(&[], 2000.0, 1333.0).is_none());
     }
-}
-
-/// Astro's testing access (Chris, 8 Dec): only a scrambled fingerprint of the code is in the source (Chris: "just
-/// scramble the code"). Entered once, the fingerprint is saved in the app's own data folder (`astro-access`, beside
-/// `models`), so every run on this computer (dev, dev:fast, installed) remembers it. Delete that file to be asked again.
-const ASTRO_ACCESS_HASH: &str = "d3eb62a5e0d1373e2bc7bf024e72a4e5c86f16f13a3c1f334fad243e4199f8a3";
-
-fn astro_access_file() -> Option<std::path::PathBuf> {
-    crate::mask::app_models_dir().and_then(|m| m.parent().map(|p| p.join("astro-access")))
-}
-
-/// The fingerprint of a typed code (any case, spaces round it ignored).
-fn astro_access_hash(code: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(format!("rapidone-astro|{}", code.trim().to_uppercase()));
-    format!("{:x}", h.finalize())
-}
-
-#[tauri::command]
-pub fn astro_access() -> bool {
-    let Some(f) = astro_access_file() else { return false };
-    let Ok(text) = std::fs::read_to_string(&f) else { return false };
-    let t = text.trim();
-    if t == ASTRO_ACCESS_HASH {
-        return true;
-    }
-    // A file from the first version held the code itself: kept as its fingerprint from now on.
-    if astro_access_hash(t) == ASTRO_ACCESS_HASH {
-        let _ = std::fs::write(&f, format!("{ASTRO_ACCESS_HASH}\n"));
-        return true;
-    }
-    false
-}
-
-/// The typed code checked; when it's right, remembered on this computer. Returns whether it was right.
-#[tauri::command]
-pub fn astro_access_try(code: String) -> Result<bool, String> {
-    if astro_access_hash(&code) != ASTRO_ACCESS_HASH {
-        return Ok(false);
-    }
-    let f = astro_access_file().ok_or("no app data folder")?;
-    if let Some(dir) = f.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&f, format!("{ASTRO_ACCESS_HASH}\n")).map_err(|e| e.to_string())?;
-    Ok(true)
 }
 
 /// Upscale's model: whether it's here, and how much a download would be (`upscale.rs`).

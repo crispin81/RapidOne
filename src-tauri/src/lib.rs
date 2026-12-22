@@ -78,6 +78,7 @@ pub mod timelapse;
 pub mod timelapse_render;
 pub mod transform;
 pub mod memguard;
+pub mod vram;
 pub mod memtrim;
 pub mod types;
 pub mod userprofiles;
@@ -152,6 +153,7 @@ pub fn run() {
             commands::scan_folder,
             applog::app_log,
             applog::app_log_excerpt,
+            macmenu::mac_text_action,
             applog::app_log_unclean,
             applog::show_log_file,
             astro::astro_scan_folder,
@@ -172,13 +174,12 @@ pub fn run() {
             stretch::astro_stack_kind,
             stretch::astro_combine_rgb,
             stretch::astro_combine_sho,
+            stretch::astro_split_ho,
             stretch::starnet_status,
             stretch::starnet_prepare,
             stretch::starnet_accept,
             stretch::starnet_decline,
             stretch::graxpert_status,
-            commands::astro_access,
-            commands::astro_access_try,
             stretch::astro_stretch_presets,
             stretch::graxpert_prepare,
             stretch::graxpert_accept,
@@ -257,6 +258,7 @@ pub fn run() {
             commands::removal_hold,
             commands::removal_modes,
             commands::free_remove_gpu,
+            commands::gpu_remove_try_anyway,
             commands::render_status,
             commands::set_render_mode,
             commands::set_removal_mode,
@@ -326,6 +328,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 klein::shutdown();
                 applog::clean_exit();
+                quit::end_without_library_cleanup();
             }
         });
 }

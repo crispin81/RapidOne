@@ -192,6 +192,13 @@ pub fn for_render(name: &str, camera: &str) -> Option<(Profile, Option<Look>)> {
     Some((profile, look))
 }
 
+/// The look called `name` by itself, for a finished picture (`ProfileRender::on_finished`). None for a camera
+/// profile: it turns one camera's RAW colours into real ones, so it has nothing to do on a TIFF.
+pub fn look(name: &str) -> Option<Look> {
+    let path = with_index(|entries| entries.iter().find(|e| e.kind == "look" && e.name == name).map(|e| e.path.clone()))?;
+    Look::load(&path).ok()
+}
+
 /// The default tone curve for camera profiles that leave theirs out (newer
 /// ones rely on the converter's): taken from one of the user's profiles that
 /// carries it in full. Empty when none does.

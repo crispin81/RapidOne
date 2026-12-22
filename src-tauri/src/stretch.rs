@@ -33,6 +33,9 @@ pub struct StretchParams {
     pub gradient: f32,
     /// Colour balance on (neutral background, white balanced on the stars).
     pub balance: bool,
+    /// Broadband's look (Chris, 17 Dec: Natural | Vivid): the colour's strength after the balance, 1.0 Natural
+    /// (as balanced), above 1 Vivid (each pixel's colour pushed away from its own grey; the neutral sky stays grey).
+    pub vivid: f32,
     /// HOO's quick first look (the simple HOO, without StarNet) while the full one is made.
     pub hoo_quick: bool,
     /// HOO / Hubble: how far OIII is lifted above the sky (1.0–2.0; 1.6 by default, Chris 9 Dec).
@@ -147,8 +150,27 @@ pub struct StretchParams {
     /// Starlight out (Add Ha / Add lines): each line less the plain starlight its filter lets through, measured
     /// on the stars (`starlight_k`).
     pub starlight_out: bool,
+    /// Broadband + HO (Chris, 17 Dec): each line's bright-end spread (99.5th percentile less its median), measured on
+    /// the HO's lines WITH their stars, for lines that were made starless (`ho_split`): their match to the broadband
+    /// channels then uses it, as for lines with stars, instead of the starless line's own (much smaller) spread,
+    /// which blew a faint OIII up into a teal sky. Ha, OIII, SII; missing or 0: measured on the line as before.
+    pub line_spread: Vec<f32>,
+    /// Broadband + HO (Chris, 18 Dec: speckle and paleness, measured 17 Dec): the lines go in cleanly. Each line's
+    /// signal is read from a copy smoothed over its own grain (`lines_grain`, full-size px) where it is faint (its raw
+    /// pixels only where it's well above its noise), so the HO's grain no longer switches the glow on and off pixel by
+    /// pixel; and each channel only gets the part of the glow the broadband doesn't already show above its sky
+    /// (Lighten above the sky), so bright cores already in the broadband don't go pale.
+    pub lines_clean: bool,
+    /// With `lines_clean`: Lighten above the sky (only the glow the broadband doesn't show); off: added above the sky.
+    pub lines_lighten: bool,
+    /// The HO's grain size in full-size px (`ho_split::grain`: 1 for its own scale, more when it was enlarged).
+    pub lines_grain: f32,
     /// HOO / Hubble: how far Ha is lifted above the sky (1.0–2.0; 1.0 = as recorded), as `oiii` is for OIII.
     pub ha_lift: f32,
+    /// Quarter turns clockwise (0..3), Stretch's rotate buttons (Chris, 22 Dec): put on last, to the finished
+    /// picture (preview, zoomed detail, thumbnails and every page of the 32-bit TIFF), so no step's cache changes.
+    /// The stack's FITS is never turned.
+    pub quarter: u8,
     /// Set by `effective`: which of the lines (Ha, OIII, SII) the lines file `ha_path` then names holds.
     #[serde(skip)]
     pub lines_on: [bool; 3],
@@ -215,6 +237,7 @@ impl Default for StretchParams {
             deblur_stars: 0.0,
             deblur_nebula: 0.0,
             preview_neutral: false,
+            vivid: 1.0,
             nb_ha: None,
             nb_oiii: None,
             nb_sii: None,
@@ -235,7 +258,12 @@ impl Default for StretchParams {
             sii_path: None,
             line_amount: vec![100.0; 3],
             ha_lift: 1.0,
+            quarter: 0,
             starlight_out: false,
+            line_spread: Vec::new(),
+            lines_clean: false,
+            lines_lighten: false,
+            lines_grain: 1.0,
             hoo_vivid: 0.0,
             hoo_boost: true,
             lines_on: [false; 3],
@@ -461,11 +489,13 @@ struct Colour {
     offset: [f32; 3],
     gain: [f32; 3],
     base: f32,
+    /// Broadband's Vivid (`StretchParams::vivid`): 1.0 none.
+    vivid: f32,
 }
 
 impl Colour {
     fn none() -> Colour {
-        Colour { offset: [0.0; 3], gain: [1.0; 3], base: 0.0 }
+        Colour { offset: [0.0; 3], gain: [1.0; 3], base: 0.0, vivid: 1.0 }
     }
 }
 
@@ -498,13 +528,21 @@ fn measure_colour(rgb: &[f32], stars: bool) -> Colour {
             gain = [((sum[1] / sum[0]) as f32).clamp(0.2, 5.0), 1.0, ((sum[1] / sum[2]) as f32).clamp(0.2, 5.0)];
         }
     }
-    Colour { offset: [bg[0], bg[1], bg[2]], gain, base: bg.iter().sum::<f32>() / 3.0 }
+    Colour { offset: [bg[0], bg[1], bg[2]], gain, base: bg.iter().sum::<f32>() / 3.0, vivid: 1.0 }
 }
 
 fn apply_colour(c: &Colour, rgb: &mut [f32]) {
+    let vivid = c.vivid;
     for p in rgb.chunks_exact_mut(3) {
         for k in 0..3 {
             p[k] = ((p[k] - c.offset[k]) * c.gain[k] + c.base).max(0.0);
+        }
+        if vivid != 1.0 {
+            // Vivid: the colour away from the pixel's own grey, scaled; the grey (and so a neutral sky) unchanged.
+            let l = (p[0] + p[1] + p[2]) / 3.0;
+            for k in 0..3 {
+                p[k] = (l + (p[k] - l) * vivid).max(0.0);
+            }
         }
     }
 }
@@ -1027,6 +1065,8 @@ fn remove_green(rgb: &mut [f32]) {
 
 #[derive(Debug, Clone, Copy)]
 struct AddHa {
+    /// The broadband picture's sky level per channel (`lines_clean`: only glow above what it shows goes in).
+    sky: [f32; 3],
     /// Ha's own gradient (in the whole picture's coordinates), if gradient removal is on.
     gradient: Option<Gradient>,
     /// Ha matched to red: (ha - ha_med) * k + red_med.
@@ -1077,6 +1117,20 @@ fn above_sky(e: f32, sigma: f32) -> f32 {
     let (a, b) = (0.5 * sigma, 2.0 * sigma);
     let t = ((e - a) / (b - a).max(1e-9)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/**
+ * A line's signal above its sky for `lines_clean` (Broadband + HO): `smooth` is the same signal averaged over the HO's
+ * grain. Faint (up to 2x its noise): the smoothed value, gated as `above_sky` gates; from 2x to 6x its noise it blends
+ * into the pixel's own value, which is used as it is above that (the nebula's fine detail kept where it's well
+ * measured). So the grain no longer turns the glow on and off pixel by pixel (17 Dec: 38-48% of faint-nebula pixels
+ * got any glow, varying 1.3-1.6x).
+ */
+fn clean_signal(raw: f32, smooth: f32, sigma: f32) -> f32 {
+    let s = smooth.max(0.0);
+    let t = ((s - 2.0 * sigma) / (4.0 * sigma).max(1e-9)).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    (s + (raw - s) * t) * above_sky(s, sigma)
 }
 
 /// One plane of an interleaved three-plane block.
@@ -1176,20 +1230,31 @@ fn less_starlight(l: f32, c: f32, cont: f32, cmed: f32) -> f32 {
 
 /// A line matched to channel `c` of the colour picture (its sky and the spread of its bright end), with its
 /// starlight out first when asked (`p.starlight_out`).
-fn match_line(colour: &[f32], line: &[f32], c: usize, w: usize, h: usize, p: &StretchParams) -> LineMatch {
+fn match_line(colour: &[f32], line: &[f32], c: usize, idx: usize, w: usize, h: usize, p: &StretchParams) -> LineMatch {
     let (gradient, l) = line_gradient(line, w, h, p);
     let mut cs = sample(colour, c);
     let (cmed, _) = med_mad(&mut cs);
+    let step = (l.len() / 200_000).max(1);
+    // The bright-end spread the match uses: as given (`line_spread`, starless lines), else the line's own as it
+    // comes, with its stars (Broadband + HO, 17 Dec: measured AFTER Starlight out, a faint OIII left with almost
+    // nothing bright was matched up 34x and the sky turned teal; before it, as with Starlight out off).
+    let spread = |v: &[f32]| {
+        let mut s: Vec<f32> = v.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();
+        let (med, _) = med_mad(&mut s);
+        let n = s.len();
+        nth(&mut s, n * 995 / 1000) - med
+    };
+    let given = p.line_spread.get(idx).copied().filter(|s| *s > 0.0);
+    let raw_spread = if given.is_none() && p.starlight_out { Some(spread(&l)) } else { None };
     let cont = if p.starlight_out { starlight_k(colour, &l, c, w, h).unwrap_or(0.0) } else { 0.0 };
     let l: Vec<f32> = l.iter().zip(colour.chunks_exact(3)).map(|(&x, q)| less_starlight(x, q[c], cont, cmed)).collect();
-    let step = (l.len() / 200_000).max(1);
     let mut ls: Vec<f32> = l.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();
     let (med, mad) = med_mad(&mut ls);
     let n = ls.len();
     let hi = nth(&mut ls, n * 995 / 1000);
     let n = cs.len();
     let chi = nth(&mut cs, n * 995 / 1000);
-    let k = ((chi - cmed) / (hi - med).max(1e-7)).clamp(0.05, 50.0);
+    let k = ((chi - cmed) / given.or(raw_spread).unwrap_or(hi - med).max(1e-7)).clamp(0.05, 50.0);
     LineMatch { gradient, med, k, sigma: (mad * k).max(1e-9), cont, cmed }
 }
 
@@ -1211,7 +1276,10 @@ fn bright(x: f32, med: f32, span: f32) -> f32 {
 /// (as fractions): 0 below a0, rising to 1 at a1, 1 up to b1, falling to 0 at b0.
 fn blend_if(b: f32, a0: f32, a1: f32, b1: f32, b0: f32) -> f32 {
     let up = if b <= a0 { 0.0 } else if b >= a1 { 1.0 } else { (b - a0) / (a1 - a0).max(1e-6) };
-    let down = if b >= b0 { 0.0 } else if b <= b1 { 1.0 } else { (b0 - b) / (b0 - b1).max(1e-6) };
+    // Inside the range first (17 Dec, measured on the PC: with the default top b1 = b0 = 100%, a pixel AT 100% was
+    // tested against b0 first and got weight 0, so the brightest Ha, and any pixel where the broadband is at its
+    // top, got no Ha at all while OIII still went in: hard grey-teal patches).
+    let down = if b <= b1 { 1.0 } else if b >= b0 { 0.0 } else { (b0 - b) / (b0 - b1).max(1e-6) };
     up * down
 }
 
@@ -1229,9 +1297,18 @@ fn measure_add_ha(colour: &[f32], lines: &[f32], w: usize, h: usize, p: &Stretch
     // Starlight out: Ha less its share of red (measured on the stars).
     let mut reds = sample(colour, 0);
     let ha_cmed = med_mad(&mut reds).0;
+    let step = (ha.len() / 200_000).max(1);
+    // Ha's bright-end spread for its match to red: as given (starless lines), else with Starlight out its own before
+    // the starlight comes off (as `match_line`), else as it is after.
+    let given = p.line_spread.first().copied().filter(|s| *s > 0.0);
+    let raw_spread = (given.is_none() && p.starlight_out).then(|| {
+        let mut s: Vec<f32> = ha.iter().step_by(step).copied().collect();
+        let (med, _) = med_mad(&mut s);
+        let n = s.len();
+        nth(&mut s, n * 995 / 1000) - med
+    });
     let ha_cont = if p.starlight_out && p.lines_on[0] { starlight_k(colour, &ha, 0, w, h).unwrap_or(0.0) } else { 0.0 };
     let ha: Vec<f32> = ha.iter().zip(colour.chunks_exact(3)).map(|(&x, q)| less_starlight(x, q[0], ha_cont, ha_cmed)).collect();
-    let step = (ha.len() / 200_000).max(1);
     let mut hs: Vec<f32> = ha.iter().step_by(step).copied().collect();
     let (ha_med, ha_mad) = med_mad(&mut hs);
     let n = hs.len();
@@ -1240,7 +1317,7 @@ fn measure_add_ha(colour: &[f32], lines: &[f32], w: usize, h: usize, p: &Stretch
     let (red_med, _) = med_mad(&mut rs);
     let n = rs.len();
     let red_hi = nth(&mut rs, n * 995 / 1000);
-    let k = ((red_hi - red_med) / (ha_hi - ha_med).max(1e-7)).clamp(0.05, 50.0);
+    let k = ((red_hi - red_med) / given.or(raw_spread).unwrap_or(ha_hi - ha_med).max(1e-7)).clamp(0.05, 50.0);
     let mut hs999: Vec<f32> = ha.iter().step_by(step).map(|x| (x - ha_med) * k + red_med).collect();
     let n = hs999.len();
     let ha_span = nth(&mut hs999, n * 999 / 1000) - red_med;
@@ -1248,9 +1325,10 @@ fn measure_add_ha(colour: &[f32], lines: &[f32], w: usize, h: usize, p: &Stretch
     let (base_med, _) = med_mad(&mut lum);
     let n = lum.len();
     let base_span = nth(&mut lum, n * 999 / 1000) - base_med;
-    let oiii = p.lines_on[1].then(|| match_line(colour, &plane_of(lines, 1), 1, w, h, p));
-    let sii = p.lines_on[2].then(|| match_line(colour, &plane_of(lines, 2), 0, w, h, p));
-    AddHa { gradient, ha_med, red_med, k, ha_span: ha_span.max(1e-6), base_med, base_span: base_span.max(1e-6), ha_sigma: (ha_mad * k).max(1e-9), oiii, sii, ha_cont, ha_cmed }
+    let oiii = p.lines_on[1].then(|| match_line(colour, &plane_of(lines, 1), 1, 1, w, h, p));
+    let sii = p.lines_on[2].then(|| match_line(colour, &plane_of(lines, 2), 0, 2, w, h, p));
+    let sky: [f32; 3] = std::array::from_fn(|c| med_mad(&mut sample(colour, c)).0);
+    AddHa { sky, gradient, ha_med, red_med, k, ha_span: ha_span.max(1e-6), base_med, base_span: base_span.max(1e-6), ha_sigma: (ha_mad * k).max(1e-9), oiii, sii, ha_cont, ha_cmed }
 }
 
 /// A soft star mask (0..1) of a block: compact spots brighter than their surroundings (the luminance
@@ -1299,15 +1377,30 @@ fn apply_add_ha(a: &AddHa, rgb: &mut [f32], lines: &[f32], w: usize, h: usize, g
     let (base_b1, base_b0) = (f(4), f(5).max(f(4)));
     let mask = if protect > 0.0 || fix > 0.0 { star_mask(rgb, w, h, geo, noise[1]) } else { vec![0.0; w * h] };
     let (s_o, s_s) = (amount(1), amount(2) * SII_STANDARD);
+    // Clean lines (Broadband + HO): each line's signal above its sky, smoothed over the HO's grain.
+    let clean = p.lines_clean;
+    let r_smooth = ((p.lines_grain.max(1.0) / geo.scale.max(1e-3)).round() as usize).max(1);
+    let smooth = |e: Vec<f32>| if clean { blur(&e, w, h, r_smooth) } else { Vec::new() };
+    let oiii_s = smooth(oiii.as_ref().zip(a.oiii.as_ref()).map(|(l, m)| l.iter().map(|x| (x - m.med) * m.k).collect()).unwrap_or_default());
+    let ha_s = smooth(if ha_on { ha.iter().map(|x| x - a.red_med).collect() } else { Vec::new() });
     for (i, q) in rgb.chunks_exact_mut(3).enumerate() {
         let keep = 1.0 - protect * mask[i];
+        let shown = &base_rgb[i * 3..i * 3 + 3];
         // OIII and SII: each one's signal above its own sky, at its strength, into its colours.
-        for (m, l, s, wts) in [(&a.oiii, &oiii, s_o, OIII_RGB), (&a.sii, &sii, s_s, SII_RGB)] {
+        for (m, l, s, wts, sm) in [(&a.oiii, &oiii, s_o, OIII_RGB, &oiii_s), (&a.sii, &sii, s_s, SII_RGB, &Vec::new())] {
             if let (Some(m), Some(l)) = (m, l) {
-                let e = ((l[i] - m.med) * m.k).max(0.0);
-                let add = s * e * above_sky(e, m.sigma) * keep;
-                for c in 0..3 {
-                    q[c] += add * wts[c];
+                let raw = ((l[i] - m.med) * m.k).max(0.0);
+                if clean && !sm.is_empty() {
+                    let e = clean_signal(raw, sm[i], m.sigma);
+                    for c in 0..3 {
+                        let shown_above = if p.lines_lighten { (shown[c] - a.sky[c]).max(0.0) } else { 0.0 };
+                        q[c] += (s * e * wts[c] * keep - shown_above).max(0.0);
+                    }
+                } else {
+                    let add = s * raw * above_sky(raw, m.sigma) * keep;
+                    for c in 0..3 {
+                        q[c] += add * wts[c];
+                    }
                 }
             }
         }
@@ -1319,7 +1412,11 @@ fn apply_add_ha(a: &AddHa, rgb: &mut [f32], lines: &[f32], w: usize, h: usize, g
                 * blend_if(bright(base, a.base_med, a.base_span), 0.0, 0.0, base_b1, base_b0)
                 * keep;
             let r0 = q[0];
-            if above {
+            if above && clean && !ha_s.is_empty() {
+                let e = clean_signal((hv - a.red_med).max(0.0), ha_s[i], a.ha_sigma);
+                let shown_above = if p.lines_lighten { (shown[0] - a.sky[0]).max(0.0) } else { 0.0 };
+                q[0] = r0 + (wgt * e - shown_above).max(0.0);
+            } else if above {
                 let e = hv - a.red_med;
                 q[0] = r0 + wgt * e.max(0.0) * above_sky(e, a.ha_sigma);
             } else {
@@ -1788,7 +1885,7 @@ fn measure(small: &[f32], ha_small: Option<&[f32]>, w: usize, h: usize, full: &[
         apply_colour(&c2, &mut v);
         (c, Some(hh), Some(c2))
     } else if p.balance {
-        let c = measure_colour(&v, true);
+        let c = Colour { vivid: p.vivid.clamp(1.0, 3.0), ..measure_colour(&v, true) };
         apply_colour(&c, &mut v);
         (c, None, None)
     } else if p.preview_neutral {
@@ -2142,6 +2239,47 @@ pub struct StretchPreview {
     pub starless: bool,
 }
 
+/// An RGB picture turned by quarter turns clockwise (as `image::imageops::rotate90` / 180 / 270), and its new size.
+fn turned(v: Vec<f32>, w: usize, h: usize, quarter: u8) -> (Vec<f32>, usize, usize) {
+    let q = quarter % 4;
+    if q == 0 {
+        return (v, w, h);
+    }
+    let (tw, th) = if q == 2 { (w, h) } else { (h, w) };
+    let mut out = Vec::with_capacity(v.len());
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = match q {
+                1 => (y, h - 1 - x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (w - 1 - y, x),
+            };
+            let at = (sy * w + sx) * 3;
+            out.extend_from_slice(&v[at..at + 3]);
+        }
+    }
+    (out, tw, th)
+}
+
+/// The part on screen (`rect` = left, top, right, bottom, fractions of the picture as shown, so turned) in
+/// pixels of the unturned `w` × `h` picture: left, top, width, height (at least 1 px each way).
+fn unturned_part(rect: [f64; 4], w: usize, h: usize, quarter: u8) -> (usize, usize, usize, usize) {
+    let q = quarter % 4;
+    let (tw, th) = if q % 2 == 1 { (h, w) } else { (w, h) };
+    let x0 = ((rect[0] * tw as f64).floor().max(0.0) as usize).min(tw - 1);
+    let y0 = ((rect[1] * th as f64).floor().max(0.0) as usize).min(th - 1);
+    // The viewer's rect is left, top, RIGHT, BOTTOM (as Edit's render_detail takes it), not a width and
+    // height: read as sizes, the part came out the wrong size and place, so zoom jumped about (7 Dec).
+    let cw = (((rect[2] * tw as f64).ceil() as usize).min(tw).saturating_sub(x0)).max(1);
+    let ch = (((rect[3] * th as f64).ceil() as usize).min(th).saturating_sub(y0)).max(1);
+    match q {
+        1 => (y0, h - x0 - cw, ch, cw),
+        2 => (w - x0 - cw, h - y0 - ch, cw, ch),
+        3 => (w - y0 - ch, x0, ch, cw),
+        _ => (x0, y0, cw, ch),
+    }
+}
+
 fn encode(out: &[f32], w: usize, h: usize, max: u32) -> Result<(String, Vec<u32>), String> {
     let mut hist = vec![0u32; 768];
     let px: Vec<u8> = out
@@ -2190,6 +2328,7 @@ pub async fn astro_stretch_presets(path: String, params: StretchParams, ids: Vec
                     crop[y * side * 3..(y + 1) * side * 3].copy_from_slice(&src[from..from + side * 3]);
                 }
                 apply_warmth(&mut crop, params.warmth, params.tint);
+                let (crop, _, _) = turned(crop, side, side, params.quarter);
                 let (url, _) = encode(&crop, side, side, size.max(48))?;
                 out.push(PresetThumb { id, black: 50.0, midtones: 0.5, url });
             }
@@ -2248,6 +2387,7 @@ pub async fn astro_stretch_presets(path: String, params: StretchParams, ids: Vec
             for x in pic.iter_mut() {
                 *x = x.min(1.0);
             }
+            let (pic, _, _) = turned(pic, side, side, params.quarter);
             let (url, _) = encode(&pic, side, side, size.max(48))?;
             out.push(PresetThumb { id, black: b * 100.0, midtones: m, url });
         }
@@ -2293,6 +2433,7 @@ pub async fn astro_stretch_preview(path: String, params: StretchParams) -> Resul
                 used = true;
             }
         }
+        let (out, w, h) = turned(out, w, h, params.quarter);
         let (url, histogram) = encode(&out, w, h, 1600)?;
         Ok(StretchPreview { url, width: w as u32, height: h as u32, histogram, starless: used })
     })
@@ -2325,12 +2466,7 @@ pub async fn astro_stretch_detail(path: String, params: StretchParams, rect: [f6
             None => (None, None),
         };
         let plan = measure(&src, ha_s.as_deref().map(|v| &v[..]), w, h, &full, fw, fh, &params);
-        let x0 = ((rect[0] * fw as f64).floor().max(0.0) as usize).min(fw - 1);
-        let y0 = ((rect[1] * fh as f64).floor().max(0.0) as usize).min(fh - 1);
-        // The viewer's rect is left, top, RIGHT, BOTTOM (as Edit's render_detail takes it), not a width and
-        // height: read as sizes, the part came out the wrong size and place, so zoom jumped about (7 Dec).
-        let cw = (((rect[2] * fw as f64).ceil() as usize).min(fw).saturating_sub(x0)).max(1);
-        let ch = (((rect[3] * fh as f64).ceil() as usize).min(fh).saturating_sub(y0)).max(1);
+        let (x0, y0, cw, ch) = unturned_part(rect, fw, fh, params.quarter);
         let out = if params.starnet_preview && starnet::ready() {
             // The whole picture and its starless copy through the plan, cropped.
             let geo = Geo::whole(fw, fh, fw, fh);
@@ -2381,6 +2517,7 @@ pub async fn astro_stretch_detail(path: String, params: StretchParams, rect: [f6
             }
             out
         };
+        let (out, cw, ch) = turned(out, cw, ch, params.quarter);
         let (url, _) = encode(&out, cw, ch, width.max(height).max(64))?;
         Ok(url)
     })
@@ -2634,7 +2771,10 @@ fn render(path: &str, params: &StretchParams) -> Result<StretchRender, String> {
             out = with_stars(&s, &st);
         }
         let (combined, nebula, stars) = star_layers(&out, &s, params);
-        out = combined;
+        // Stretch's rotate buttons: every page turned alike, so Edit opens the file the way up Stretch showed it.
+        let (nebula, _, _) = turned(nebula, w, h, params.quarter);
+        let (stars, _, _) = turned(stars, w, h, params.quarter);
+        let (out, w, h) = turned(combined, w, h, params.quarter);
         // Renders in their own folder, named after the target (Chris, 1 Dec: "M 45_render"), never
         // over an earlier one.
         let base = stem.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map(|(a, _)| a.to_string()).unwrap_or_else(|| stem.clone());
@@ -2834,6 +2974,76 @@ mod align {
         format!("{:x}", h.finalize())[..24].to_string()
     }
 
+    /**
+     * A stack's pixel scale in arcseconds per pixel, from its header (None: not there): a plate solve's CD matrix or
+     * CDELT first, then a written scale (PIXSCALE, SCALE, SECPIX), then the camera's pixel size and the focal length
+     * (XPIXSZ µm × XBINNING / FOCALLEN mm × 206.265).
+     */
+    pub(super) fn arcsec_per_px(path: &Path) -> Option<f64> {
+        let h = crate::astro::read_header(path).ok()?;
+        let num = |k: &str| h.get(k).and_then(|v| v.trim().trim_matches('\'').trim().parse::<f64>().ok()).filter(|x| x.is_finite());
+        if let (Some(a), Some(c)) = (num("CD1_1"), num("CD2_1")) {
+            let s = (a * a + c * c).sqrt() * 3600.0;
+            if s > 0.0 {
+                return Some(s);
+            }
+        }
+        if let Some(d) = num("CDELT1").map(f64::abs).filter(|d| *d > 0.0) {
+            return Some(d * 3600.0);
+        }
+        if let Some(s) = ["PIXSCALE", "SCALE", "SECPIX"].iter().find_map(|k| num(k)).filter(|s| *s > 0.0) {
+            return Some(s);
+        }
+        let px = num("XPIXSZ").filter(|x| *x > 0.0)?;
+        let bin = num("XBINNING").filter(|x| *x >= 1.0).unwrap_or(1.0);
+        let fl = num("FOCALLEN").filter(|x| *x > 0.0)?;
+        Some(px * bin / fl * 206.265)
+    }
+
+    /// Planes (as stored) resampled by `f` (new size = old × f), bilinear: a stack from a scope with another pixel
+    /// scale brought to the reference's scale before seiza lines it up (seiza allows only about 8% between them).
+    pub(super) fn rescale(v: &[f32], w: usize, h: usize, n: usize, f: f64) -> (Vec<f32>, usize, usize) {
+        let (nw, nh) = (((w as f64) * f).round().max(1.0) as usize, ((h as f64) * f).round().max(1.0) as usize);
+        let mut out = vec![0f32; nw * nh * n];
+        let at = |p: &[f32], x: usize, y: usize| p[y.min(h - 1) * w + x.min(w - 1)];
+        for c in 0..n {
+            let p = &v[c * w * h..(c + 1) * w * h];
+            let o = &mut out[c * nw * nh..(c + 1) * nw * nh];
+            for y in 0..nh {
+                let sy = (((y as f64) + 0.5) / f - 0.5).max(0.0);
+                let (y0, ty) = (sy.floor() as usize, (sy - sy.floor()) as f32);
+                for x in 0..nw {
+                    let sx = (((x as f64) + 0.5) / f - 0.5).max(0.0);
+                    let (x0, tx) = (sx.floor() as usize, (sx - sx.floor()) as f32);
+                    let top = at(p, x0, y0) * (1.0 - tx) + at(p, x0 + 1, y0) * tx;
+                    let bot = at(p, x0, y0 + 1) * (1.0 - tx) + at(p, x0 + 1, y0 + 1) * tx;
+                    o[y * nw + x] = top * (1.0 - ty) + bot * ty;
+                }
+            }
+        }
+        (out, nw, nh)
+    }
+
+    /// `of` brought to the reference's pixel scale when both headers give one and they differ by more than seiza's
+    /// own tolerance (8%); else `of` as it is (so every pair seiza lined up before is lined up exactly as before).
+    /// Cross-scope Combine (Chris, 17 Dec: broadband from one scope, HO from another): seiza refused a 6.2x difference.
+    fn to_scale(reference: &Path, original: &Path, of: &Path, tmp: &Path, i: usize) -> Result<PathBuf, String> {
+        let (Some(rs), Some(os)) = (arcsec_per_px(reference), arcsec_per_px(original)) else {
+            return Ok(of.to_path_buf());
+        };
+        let f = os / rs;
+        if (f - 1.0).abs() <= 0.08 || !(0.05..=20.0).contains(&f) {
+            return Ok(of.to_path_buf());
+        }
+        let (v, w, h, n) = stored(of)?;
+        let (r, nw, nh) = rescale(&v, w, h, n, f);
+        drop(v);
+        let planes: Vec<&[f32]> = r.chunks_exact(nw * nh).collect();
+        let out = tmp.join(format!("{i}-scaled.fits"));
+        write(&out, &planes, nw, nh, &keep_cards(of))?;
+        Ok(out)
+    }
+
     fn seiza(args: &[&std::ffi::OsStr]) -> Result<String, String> {
         let res = std::process::Command::new(crate::astro::seiza_bin()).args(args).output().map_err(|e| format!("couldn't start seiza to line up the stacks: {e}"))?;
         let all = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
@@ -2845,9 +3055,15 @@ mod align {
     }
 
     /// Two mono files moved onto `reference`'s grid (the second optional): their planes, as stored.
-    fn onto(reference: &Path, a: &Path, b: Option<&Path>, tmp: &Path) -> Result<(Vec<f32>, Option<Vec<f32>>), String> {
+    /// `free`: no limit on how far apart the two are (a stack brought to the reference's scale first: another scope,
+    /// framed and turned its own way, Chris 17 Dec; tested on a 6.2x pair turned 90°, and pairs of different targets
+    /// were still refused). Otherwise seiza's own limit, as before.
+    fn onto(reference: &Path, a: &Path, b: Option<&Path>, tmp: &Path, free: bool) -> Result<(Vec<f32>, Option<Vec<f32>>), String> {
         let out = tmp.join("pair.fits");
         let mut args: Vec<&std::ffi::OsStr> = ["color", "narrowband", "--normalization", "none", "--crop", "none"].iter().map(std::ffi::OsStr::new).collect();
+        if free {
+            args.extend(["--max-registration-drift", "1000000"].iter().map(std::ffi::OsStr::new));
+        }
         args.extend([std::ffi::OsStr::new("--ha"), reference.as_os_str(), std::ffi::OsStr::new("--oiii"), a.as_os_str()]);
         match b {
             Some(bp) => args.extend([std::ffi::OsStr::new("--sii"), bp.as_os_str(), std::ffi::OsStr::new("--palette"), std::ffi::OsStr::new("hos")]),
@@ -2864,10 +3080,24 @@ mod align {
         Ok((v[plane..plane * 2].to_vec(), b.map(|_| v[plane * 2..plane * 3].to_vec())))
     }
 
-    /// The largest box all the planes cover (finite, not 0), shrunk in from the edges: (x0, y0, x1, y1).
-    fn covered(planes: &[&[f32]], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    /// The largest box all the planes cover (finite, not 0): (x0, y0, x1, y1). Shrunk in from the edges all round;
+    /// when one picture is tilted inside the other that gives up far too much (17 Dec, M 42 with a Seestar's LP at
+    /// about 14 degrees: 24% of the frame kept where 58% was covered, and another such pair refused), so the largest
+    /// covered rectangle is found too, trimmed the same way, and used when it keeps at least a tenth more. Only then:
+    /// on ordinary pairs (two nights, one scope) it came out -0.6% to +6.7%, and those keep the box they always had.
+    pub(super) fn covered(planes: &[&[f32]], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
         let ok = |i: usize| planes.iter().all(|p| p[i].is_finite() && p[i] != 0.0);
-        let (mut x0, mut y0, mut x1, mut y1) = (0usize, 0usize, w, h);
+        let area = |b: &(usize, usize, usize, usize)| (b.2 - b.0) * (b.3 - b.1);
+        let edges = trim(&ok, w, (0, 0, w, h));
+        let inner = largest_rect(&ok, w, h).and_then(|b| trim(&ok, w, b));
+        match (edges, inner) {
+            (Some(e), Some(n)) => Some(if area(&n) * 10 >= area(&e) * 11 { n } else { e }),
+            (e, n) => e.or(n),
+        }
+    }
+
+    /// A box shrunk in from its edges until every edge is covered.
+    fn trim(ok: &impl Fn(usize) -> bool, w: usize, (mut x0, mut y0, mut x1, mut y1): (usize, usize, usize, usize)) -> Option<(usize, usize, usize, usize)> {
         // A row or column counts as covered at 99.5% (a hot or dead pixel isn't a gap).
         let row = |y: usize, x0: usize, x1: usize| (x0..x1).filter(|&x| ok(y * w + x)).count() * 1000 >= (x1 - x0) * 995;
         let col = |x: usize, y0: usize, y1: usize| (y0..y1).filter(|&y| ok(y * w + x)).count() * 1000 >= (y1 - y0) * 995;
@@ -2898,6 +3128,35 @@ mod align {
         }
     }
 
+    /// The largest rectangle of covered 8 x 8 px cells (the largest rectangle under a histogram, row by row). A cell
+    /// is covered when at least 8 of 9 samples across it are (a hot or dead pixel isn't a gap).
+    fn largest_rect(ok: &impl Fn(usize) -> bool, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+        const G: usize = 8;
+        let (gw, gh) = (w / G, h / G);
+        // How many covered cells stand above each column, this row included; the last one stays 0 and ends each run.
+        let mut tall = vec![0usize; gw + 1];
+        let mut best = (0usize, (0, 0, 0, 0));
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let n = (0..9).filter(|k| ok((gy * G + k / 3 * 3) * w + gx * G + k % 3 * 3)).count();
+                tall[gx] = if n >= 8 { tall[gx] + 1 } else { 0 };
+            }
+            let mut open: Vec<usize> = Vec::new();
+            for gx in 0..=gw {
+                while let Some(&t) = open.last().filter(|&&t| tall[t] >= tall[gx]) {
+                    open.pop();
+                    let left = open.last().map_or(0, |v| v + 1);
+                    let cells = tall[t] * (gx - left);
+                    if cells > best.0 {
+                        best = (cells, (left * G, (gy + 1 - tall[t]) * G, gx * G, (gy + 1) * G));
+                    }
+                }
+                open.push(gx);
+            }
+        }
+        (best.0 > 0).then_some(best.1)
+    }
+
     fn crop(p: &[f32], w: usize, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> Vec<f32> {
         let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0));
         for y in y0..y1 {
@@ -2910,6 +3169,11 @@ mod align {
         let cache = graxpert::cache_dir()?.parent().ok_or("no models folder")?.join("aligned-cache");
         std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let mut key = format!("align 1|{}", id(reference)?);
+        // Brought to the reference's pixel scale first (17 Dec): a pair that needs it gets its own key (every other
+        // pair keeps the key, and the files, it had).
+        if others.iter().any(|o| matches!((arcsec_per_px(Path::new(reference)), arcsec_per_px(Path::new(o))), (Some(r), Some(s)) if ((s / r) - 1.0).abs() > 0.08)) {
+            key.push_str("|scaled 1");
+        }
         for o in others {
             key.push('|');
             key.push_str(&id(o)?);
@@ -2938,17 +3202,22 @@ mod align {
             // Each file's planes on the reference's grid.
             let mut moved: Vec<Vec<Vec<f32>>> = vec![(0..rn.min(3).max(1)).map(|c| rv[c * plane..(c + 1) * plane].to_vec()).collect()];
             for (i, o) in others.iter().enumerate() {
-                let of = as_fits(o, &tmp)?;
+                let plain = as_fits(o, &tmp)?;
+                let of = to_scale(Path::new(reference), Path::new(o), &plain, &tmp, i)?;
+                let free = of != plain;
+                // Refused, and a scale missing from either header: say so (a different scope can't be brought to scale).
+                let unknown = arcsec_per_px(Path::new(reference)).is_none() || arcsec_per_px(Path::new(o)).is_none();
+                let hint = |e: String| if unknown { format!("{e}. If they're from different scopes: their headers don't give the pixel scale, so they couldn't be brought to one scale first (stack them again in this version of RapidOne: its stacks keep it).") } else { e };
                 let (_, ow, oh, on) = stored(&of)?;
                 let _ = (ow, oh);
                 if on >= 3 {
                     let [r, g, b] = [0, 1, 2].map(|c| tmp.join(format!("{i}-{c}.fits")));
                     seiza(&[std::ffi::OsStr::new("color"), std::ffi::OsStr::new("bands"), std::ffi::OsStr::new("--input"), of.as_os_str(), std::ffi::OsStr::new("--output"), r.as_os_str(), g.as_os_str(), b.as_os_str()])?;
-                    let (rr, gg) = onto(&ref_mono, &r, Some(&g), &tmp)?;
-                    let (bb, _) = onto(&ref_mono, &b, None, &tmp)?;
+                    let (rr, gg) = onto(&ref_mono, &r, Some(&g), &tmp, free).map_err(hint)?;
+                    let (bb, _) = onto(&ref_mono, &b, None, &tmp, free).map_err(hint)?;
                     moved.push(vec![rr, gg.unwrap_or_default(), bb]);
                 } else {
-                    let (m, _) = onto(&ref_mono, &of, None, &tmp)?;
+                    let (m, _) = onto(&ref_mono, &of, None, &tmp, free).map_err(hint)?;
                     moved.push(vec![m]);
                 }
             }
@@ -3126,6 +3395,336 @@ mod dwarf {
     }
 }
 
+/**
+ * Broadband + HO (Chris, 17 Dec: "ok cool lets do that"): a one-shot colour stack shot through a dual-band Ha + OIII
+ * filter (a Seestar's LP, L-eXtreme, Duo-Band …), already on the broadband stack's grid, split into its two lines as
+ * the dual-band method does (`hoo::lines`, the research in reports/Dual band OSC HOO processing.md): Ha is the red,
+ * OIII 0.65 green + 0.35 blue, blue first matched to green's noise. Each is kept at its own sky level (the lines go
+ * in above their skies anyway). They then go into the broadband stack the way a mono Ha + OIII set does (Natural:
+ * `effective`, Add lines, Starlight out), so the broadband stack stays the base and keeps its stars. No leak
+ * unmixing (an OSC's green and blue pixels see a little Ha): left off, as HOO leaves it.
+ *
+ * Starless lines (17 Dec test: an HO from another scope has wider stars, and taking its starlight off pixel by pixel
+ * left pink halos with teal centres on the broadband stars): when StarNet 2 is there the HO's stars come off first
+ * (linear), so the lines bring only the nebula's glow and the broadband stack's stars stay exactly as shot. Their
+ * match to the broadband channels then uses each line's bright-end spread WITH its stars (`spread`), measured on the
+ * same small copy the preview measures on. Without StarNet: the lines with their stars (Starlight out takes them off).
+ * Two mono 32-bit FITS in their own cache folder, made once per HO file.
+ */
+mod ho_split {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    static RUN: Mutex<()> = Mutex::new(());
+
+    fn dir() -> Result<PathBuf, String> {
+        let d = graxpert::cache_dir()?.parent().ok_or("no models folder")?.join("ho-split-cache");
+        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        Ok(d)
+    }
+
+    /// One upright plane as a mono 32-bit FITS, bottom row first (as stacks are stored).
+    fn write_mono(out: &Path, v: &[f32], w: usize, h: usize, what: &str) -> Result<(), String> {
+        let cards = [card("SIMPLE", "T", ""), card("BITPIX", "-32", ""), card("NAXIS", "2", ""), card("NAXIS1", &w.to_string(), ""), card("NAXIS2", &h.to_string(), what), card("ROWORDER", "'BOTTOM-UP'", "bottom row first")];
+        let mut head = cards.concat();
+        head.push_str(&format!("{:<80}", "END"));
+        while head.len() % 2880 != 0 {
+            head.push(' ');
+        }
+        let mut bytes = head.into_bytes();
+        bytes.reserve(w * h * 4 + 2880);
+        for y in (0..h).rev() {
+            for x in &v[y * w..(y + 1) * w] {
+                let x = if x.is_finite() { *x } else { 0.0 };
+                bytes.extend_from_slice(&x.to_be_bytes());
+            }
+        }
+        while bytes.len() % 2880 != 0 {
+            bytes.push(0);
+        }
+        let tmp = out.with_extension("part");
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+    }
+
+    /// The split: the two lines' files, whether their stars are off, and each one's bright-end spread with its stars.
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct HoLines {
+        pub ha: String,
+        pub oiii: String,
+        pub starless: bool,
+        /// Ha, OIII: the 99.5th percentile less the median, on the preview's small copy (`source`'s box), with stars.
+        pub spread: [f32; 2],
+        /// The HO's grain size in full-size px (`grain`).
+        pub grain: f32,
+        /// Ha's share taken out of green and blue (`leak_of`).
+        pub leak: [f32; 2],
+    }
+
+    /**
+     * How wide the line's grain is, in px (`grain_of`) (1: pixel to pixel, as a stack at its own scale; an HO enlarged onto a finer
+     * broadband grid has blobs several px wide: neighbour correlation 0.87-0.91 measured on a 6.2x pair, 17 Dec): the
+     * first step along the rows at which the fine detail (the line less a blur of it) is less than half alike, 1..24.
+     */
+    pub fn grain_of(v: &[f32], w: usize, h: usize) -> f32 {
+        if w < 64 || h < 64 {
+            return 1.0;
+        }
+        let mut fine: Vec<f32> = v.iter().zip(blur(v, w, h, 8)).map(|(a, b)| if a.is_finite() { a - b } else { 0.0 }).collect();
+        // Stars and sharp edges held to 4x the grain's own spread, so the grain is what's measured.
+        let lim = 4.0 * med_mad(&mut fine.iter().step_by((fine.len() / 200_000).max(1)).copied().collect::<Vec<f32>>()).1;
+        fine.iter_mut().for_each(|x| *x = x.clamp(-lim, lim));
+        let rows: Vec<usize> = (16..h - 16).step_by(((h - 32) / 200).max(1)).collect();
+        let corr = |d: usize| {
+            let (mut sxy, mut sxx) = (0f64, 0f64);
+            for &y in &rows {
+                let r = &fine[y * w..(y + 1) * w];
+                for x in 16..w - 16 - d {
+                    sxy += (r[x] * r[x + d]) as f64;
+                    sxx += (r[x] * r[x]) as f64;
+                }
+            }
+            if sxx > 0.0 { sxy / sxx } else { 0.0 }
+        };
+        (1..=24).find(|&d| corr(d) < 0.5).unwrap_or(24) as f32
+    }
+
+    /// A line's bright-end spread as the preview's match measures it: on a box-averaged copy at most 1600 px long.
+    fn spread(v: &[f32], w: usize, h: usize) -> f32 {
+        let k = (w.max(h) / 1600).max(1);
+        let (sw, sh) = (w / k, h / k);
+        let mut s = Vec::with_capacity(sw * sh);
+        for y in 0..sh {
+            for x in 0..sw {
+                let mut acc = 0f32;
+                for by in 0..k {
+                    let row = (y * k + by) * w + x * k;
+                    acc += v[row..row + k].iter().sum::<f32>();
+                }
+                s.push(acc / (k * k) as f32);
+            }
+        }
+        let step = (s.len() / 200_000).max(1);
+        let mut t: Vec<f32> = s.into_iter().step_by(step).filter(|x| x.is_finite()).collect();
+        let (med, _) = med_mad(&mut t);
+        let n = t.len();
+        nth(&mut t, n * 995 / 1000) - med
+    }
+
+    /// A plane's pixel-to-pixel noise: the spread of the difference between pixels `grain` apart along the rows (so an
+    /// enlarged HO's blobs don't hide it), over √2. Unlike the whole frame's spread, a nebula filling the frame doesn't
+    /// count as noise.
+    pub fn pixel_noise(v: &[f32], w: usize, h: usize, grain: f32) -> f32 {
+        let d = (grain.round() as usize).clamp(1, w.saturating_sub(1).max(1));
+        let step = ((w * h) / 400_000).max(1);
+        let mut diffs: Vec<f32> = (0..w * h)
+            .step_by(step)
+            .filter(|i| i % w + d < w)
+            .map(|i| v[i + d] - v[i])
+            .filter(|x| x.is_finite())
+            .collect();
+        if diffs.is_empty() {
+            return 0.0;
+        }
+        med_mad(&mut diffs).1 / std::f32::consts::SQRT_2
+    }
+
+    /// The two lines of an interleaved RGB dual-band picture: (Ha, OIII).
+    /// `leak`: the share of Ha (red above its sky) in green and blue (`leak_of`), taken out of them first.
+    pub fn lines_of(rgb: &[f32], leak: [f32; 2]) -> (Vec<f32>, Vec<f32>) {
+        let step = (rgb.len() / 3 / 200_000).max(1);
+        let stat = |c: usize| med_mad(&mut rgb.chunks_exact(3).step_by(step).map(|q| q[c]).filter(|x| x.is_finite()).collect::<Vec<f32>>());
+        let (r, g, b) = (stat(0), stat(1), stat(2));
+        // Blue matched to green's noise (`hoo::lines`'s kb).
+        let kb = if b.1 > 1e-9 { g.1 / b.1 } else { 1.0 };
+        let ha: Vec<f32> = rgb.chunks_exact(3).map(|q| q[0]).collect();
+        let o3: Vec<f32> = rgb
+            .chunks_exact(3)
+            .map(|q| {
+                let e = q[0] - r.0;
+                g.0 + 0.65 * (q[1] - g.0 - leak[0] * e) + 0.35 * (q[2] - b.0 - leak[1] * e) * kb
+            })
+            .collect();
+        (ha, o3)
+    }
+
+    /**
+     * The share of the Ha that green and blue carry (Chris, 18 Dec: the glow came out pinkish-white, since the OIII
+     * line carried Ha; in dark sky green and red don't correlate). Measured where Ha is well above its noise (5x its
+     * PIXEL noise, `pixel_noise`: against the whole frame's spread only the white reflection nebula passed), as the
+     * low end (20th percentile) of green's and blue's ratio to red on the picture averaged over the grain
+     * (`leak_ratios`): Ha-only gas sits at the leak, real OIII and white light only add above it. [0, 0] with too
+     * few such pixels; at most 1. `grain`: the HO's grain size (`grain_of`). Known: moves ~2x across targets for one
+     * scope (S50 0.33-0.60). `leak_slope` (fine-detail slope) was tried and is NOT used: on starless HOs it read
+     * 0.65-1.0, and it depends on the detail scale chosen (18 Dec).
+     */
+    pub fn leak_of(rgb: &[f32], w: usize, h: usize, grain: f32) -> [f32; 2] {
+        let (mut rg, mut rb) = leak_ratios(rgb, w, h, grain, true);
+        if rg.len() < 300 {
+            return [0.0, 0.0];
+        }
+        [pct(&mut rg, 20).clamp(0.0, 1.0), pct(&mut rb, 20).clamp(0.0, 1.0)]
+    }
+
+    /**
+     * The leak as the slope of green's (blue's) fine detail against red's, through zero (18 Dec: ratios of levels
+     * moved ~2x for one scope from target to target, 0.33-0.60 on the S50, since smooth OIII or white glow adds to
+     * them; this slope gave 0.41-0.60 S50, 0.22-0.35 S30 and matched a star-masked fit within ~0.05 wherever that had
+     * thousands of pixels). Detail: the picture averaged over the grain less averaged over 4x it, on the pixels
+     * `leak_ratios` picks. None with fewer than 300 pixels. Also the number of pixels used.
+     */
+    pub fn leak_slope(rgb: &[f32], w: usize, h: usize, grain: f32) -> Option<([f32; 2], usize)> {
+        let step = (rgb.len() / 3 / 4_000_000).max(1);
+        let stat = |c: usize| med_mad(&mut rgb.chunks_exact(3).step_by(step).map(|q| q[c]).filter(|x| x.is_finite()).collect::<Vec<f32>>());
+        let sky = [stat(0).0, stat(1).0, stat(2).0];
+        let plane = |c: usize| -> Vec<f32> { rgb.chunks_exact(3).map(|q| if q[c].is_finite() { q[c] } else { sky[c] }).collect() };
+        let red = plane(0);
+        let noise = pixel_noise(&red, w, h, grain);
+        let rad = (grain.round() as usize).max(1);
+        let fine = |v: &[f32]| -> (Vec<f32>, Vec<f32>) {
+            let a = blur(v, w, h, rad);
+            let b = blur(v, w, h, rad * 4);
+            let d = a.iter().zip(&b).map(|(x, y)| x - y).collect();
+            (a, d)
+        };
+        let (sr, fr) = fine(&red);
+        drop(red);
+        let (_, fg) = fine(&plane(1));
+        let (_, fb) = fine(&plane(2));
+        let (mut rr, mut rg, mut rb, mut n) = (0f64, 0f64, 0f64, 0usize);
+        for (i, q) in rgb.chunks_exact(3).enumerate().step_by(step) {
+            if q.iter().all(|x| x.is_finite()) && sr[i] - sky[0] > 5.0 * noise && q[0] < 0.95 {
+                let r = fr[i] as f64;
+                rr += r * r;
+                rg += r * fg[i] as f64;
+                rb += r * fb[i] as f64;
+                n += 1;
+            }
+        }
+        if n < 300 || rr <= 0.0 {
+            return None;
+        }
+        Some(([((rg / rr) as f32).clamp(0.0, 1.0), ((rb / rr) as f32).clamp(0.0, 1.0)], n))
+    }
+
+    /// The `p`th percentile of `v`.
+    pub fn pct(v: &mut [f32], p: usize) -> f32 {
+        let n = v.len();
+        nth(v, (n * p / 100).min(n.saturating_sub(1)))
+    }
+
+    /// Green's and blue's ratios to red above their skies, on pixels where red is >5x its pixel noise (`leak_of`).
+    /// `smooth`: the ratios taken on the picture averaged over the HO's grain (18 Dec: on single pixels noise spreads
+    /// the ratios, so their low end fell to 0.20-0.23 on the S50 Horsehead where the leak is ~0.4-0.6); the pixels
+    /// picked are the same either way.
+    pub fn leak_ratios(rgb: &[f32], w: usize, h: usize, grain: f32, smooth: bool) -> (Vec<f32>, Vec<f32>) {
+        let step = (rgb.len() / 3 / 4_000_000).max(1);
+        let stat = |c: usize| med_mad(&mut rgb.chunks_exact(3).step_by(step).map(|q| q[c]).filter(|x| x.is_finite()).collect::<Vec<f32>>());
+        let (r, g, b) = (stat(0), stat(1), stat(2));
+        let plane = |c: usize| -> Vec<f32> { rgb.chunks_exact(3).map(|q| if q[c].is_finite() { q[c] } else { [r.0, g.0, b.0][c] }).collect() };
+        let red = plane(0);
+        let noise = pixel_noise(&red, w, h, grain);
+        let rad = (grain.round() as usize).max(1);
+        let sm = |v: Vec<f32>| if smooth { blur(&v, w, h, rad) } else { v };
+        let (sr, sg, sb) = (sm(red), sm(plane(1)), sm(plane(2)));
+        let (mut rg, mut rb) = (Vec::new(), Vec::new());
+        for (i, q) in rgb.chunks_exact(3).enumerate().step_by(step) {
+            let e = q[0] - r.0;
+            if q.iter().all(|x| x.is_finite()) && e > 5.0 * noise && q[0] < 0.95 {
+                let es = (sr[i] - r.0).max(noise);
+                rg.push((sg[i] - g.0) / es);
+                rb.push((sb[i] - b.0) / es);
+            }
+        }
+        (rg, rb)
+    }
+
+    pub fn split(path: &str) -> Result<HoLines, String> {
+        let m = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+        let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+        let mut starless = starnet::ready();
+        let grain: f32;
+        let leak: [f32; 2];
+        let mut hsh = Sha256::new();
+        hsh.update(format!("ho split 11|{path}|{}|{t}|{starless}", m.len()));
+        let key = format!("{:x}", hsh.finalize())[..24].to_string();
+        let d = dir()?;
+        let (ha_out, o3_out, sp_out) = (d.join(format!("{key}-ha.fits")), d.join(format!("{key}-oiii.fits")), d.join(format!("{key}-spread.txt")));
+        let s = |p: &Path| p.to_string_lossy().to_string();
+        let _g = RUN.lock().map_err(|e| e.to_string())?;
+        let kept = std::fs::read_to_string(&sp_out).ok().and_then(|t| {
+            let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 6).then(|| ([v[0], v[1]], v[2] > 0.5, v[3], [v[4], v[5]]))
+        });
+        let spread_both = match kept.filter(|_| ha_out.is_file() && o3_out.is_file()) {
+            Some((sp, sl, g, lk)) => {
+                starless = sl;
+                grain = g;
+                leak = lk;
+                for f in [&ha_out, &o3_out, &sp_out] {
+                    let _ = std::fs::File::options().append(true).open(f).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                }
+                sp
+            }
+            None => {
+                let planes = crate::astro::read_header(Path::new(path)).ok().and_then(|h| h.get("NAXIS3").and_then(|v| v.trim().parse::<u32>().ok())).unwrap_or(1);
+                if planes < 3 {
+                    return Err(format!("{} is a mono stack: an HO stack is a colour one (shot through a dual-band filter).", Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                }
+                let (rgb, w, h) = load_linear(Path::new(path), 0)?;
+                // StarNet failing (too small a picture …) leaves the lines with their stars, as without it.
+                let sl = if starless {
+                    let _stage = Stage::new("StarNet is taking the stars off the HO stack…");
+                    let clipped: Vec<f32> = rgb.iter().map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }).collect();
+                    starnet::starless_opts(&clipped, w, h, false, true).ok()
+                } else {
+                    None
+                };
+                starless = sl.is_some();
+                // Ha's share in green and blue, measured on the starless copy when there is one (stars are white).
+                let g0 = grain_of(&sl.as_deref().unwrap_or(&rgb).chunks_exact(3).map(|q| q[0]).collect::<Vec<f32>>(), w, h);
+                leak = leak_of(sl.as_deref().unwrap_or(&rgb), w, h, g0);
+                let (ha, o3) = lines_of(&rgb, leak);
+                let sp = [spread(&ha, w, h), spread(&o3, w, h)];
+                drop(rgb);
+                let (mut ha, mut o3) = match sl {
+                    Some(sl) => lines_of(&sl, leak),
+                    None => (ha, o3),
+                };
+                grain = grain_of(&ha, w, h);
+                // Each line spread over 0..1 (lowest 0, peak 1), its spread with it (17 Dec, measured on the PC: GraXpert's
+                // blend maps its result back by the input's range, which only works for data spanning about 0..1, as
+                // stacks do; a starless line came back at ~1%, and scaled to a peak of 1 alone, its sky at 0.5-0.75,
+                // still lost 47%). The match takes out the scale and the offset anyway.
+                let mut sp = sp;
+                let [sp_ha, sp_o3] = &mut sp;
+                for (line, s) in [(&mut ha, sp_ha), (&mut o3, sp_o3)] {
+                    let (lo, hi) = line.iter().copied().filter(|x| x.is_finite()).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+                    if hi > lo {
+                        line.iter_mut().for_each(|x| *x = (*x - lo) / (hi - lo));
+                        *s /= hi - lo;
+                    }
+                }
+                write_mono(&ha_out, &ha, w, h, if starless { "Ha (HO red), stars off" } else { "Ha (HO red)" })?;
+                write_mono(&o3_out, &o3, w, h, if starless { "OIII (HO 0.65 green + 0.35 blue), stars off" } else { "OIII (HO 0.65 green + 0.35 blue)" })?;
+                std::fs::write(&sp_out, format!("{} {} {} {} {} {}", sp[0], sp[1], u8::from(starless), grain, leak[0], leak[1])).map_err(|e| e.to_string())?;
+                graxpert::prune(&d, 36);
+                sp
+            }
+        };
+        note_row_order(&s(&ha_out), false);
+        note_row_order(&s(&o3_out), false);
+        Ok(HoLines { ha: s(&ha_out), oiii: s(&o3_out), starless, spread: spread_both, grain, leak })
+    }
+}
+
+/// Broadband + HO (Chris, 17 Dec): an HO stack (on the broadband stack's grid) as its Ha and OIII lines, (Ha, OIII).
+#[tauri::command]
+pub async fn astro_split_ho(path: String) -> Result<ho_split::HoLines, String> {
+    tauri::async_runtime::spawn_blocking(move || ho_split::split(&path)).await.map_err(|e| e.to_string())?
+}
+
 /// Another stack in the same folder as the one opened, with a guess at what it is.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3281,6 +3880,9 @@ pub struct StackPair {
     /// An SO (SII + OIII) colour stack on its own (Chris, 15 Dec: "Stretch should only offer what's available"):
     /// no colour type fits it without its HO stack, so Stretch offers none and says to merge it with the HO.
     pub so_only: bool,
+    /// The colour stack is broadband for certain (`broadband_filter`; Chris, 17 Dec: every broadband job): Stretch
+    /// offers Broadband only.
+    pub broadband: bool,
 }
 
 /**
@@ -3348,6 +3950,39 @@ fn picked_line(h: &std::collections::BTreeMap<String, String>) -> Option<String>
 /// writes "HO" for its Ha + OIII filter (older firmware "Duo-Band"); Chris, 10 Dec.
 fn names_dual_band(f: &str) -> bool {
     f == "ho" || ["extreme", "enhance", "duo", "dual", "ha+oiii", "haoiii", "nbz", "alp-t"].iter().any(|k| f.contains(k))
+}
+
+/**
+ * Whether a colour FITS stack is broadband for certain, so Stretch offers Broadband only (Chris, 17 Dec: "this
+ * broadband rule across all broadband jobs"):
+ * - Stack picked it: a Manual Colour / Colour + Ha row, or a DwarfLab Broadband session (`RO_LINE` 'broadband').
+ * - Combine made it from mono R, G, B (and L) stacks (FILTER 'RGB' / 'LRGB', `rgb_combine`).
+ * - Its FILTER names a UV/IR-cut filter (a Seestar's IRCUT, a "UV/IR Cut", "UV-IR", …).
+ * - A Dwarf's broadband filter: FILTER 'Astro' with a Dwarf named in its header (the line `dwarf_line_of` reads).
+ * A dual-band FILTER or line still wins (`dual_line`, as before), and a whole SHO file is never broadband. Other
+ * filters (light-pollution ones such as L-Pro or CLS) and no filter at all aren't read as broadband here, so they
+ * keep every type.
+ */
+fn broadband_filter(path: &Path) -> bool {
+    let Ok(h) = crate::astro::read_header(path) else { return false };
+    let colour = h.get("NAXIS").map(|v| v.trim() == "3").unwrap_or(false) && h.get("NAXIS3").map(|v| v.trim() == "3").unwrap_or(false);
+    if !colour || dual_line(path, &h).is_some() || dwarf::has_so(path) {
+        return false;
+    }
+    match picked_line(&h).as_deref() {
+        Some("broadband") => return true,
+        Some(_) => return false,
+        None => {}
+    }
+    let f = h.get("FILTER").map(|v| v.trim().trim_matches('\'').trim().to_string()).unwrap_or_default();
+    names_broadband(&f) || (names_dwarf(&h) && f.eq_ignore_ascii_case("astro"))
+}
+
+/// A FILTER value that always means broadband: a UV/IR-cut filter, or RGB / LRGB (spaces, dashes, slashes and case
+/// ignored).
+fn names_broadband(f: &str) -> bool {
+    let k: String = f.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    k.contains("ircut") || k.contains("uvir") || k == "rgb" || k == "lrgb"
 }
 
 /// Files Stretch made from a stack (GraXpert, Deblur, HOO in the cache): they keep the stack's own row
@@ -3562,7 +4197,7 @@ pub fn astro_stack_pair(path: String) -> Result<StackPair, String> {
     let full = |n: &str| dir.join(n).to_string_lossy().to_string();
     // A mono narrowband set (Chris, 8 Dec): its Ha opens (Stretch combines the set), never paired as Colour + Ha.
     if let Some(nb) = narrowband_set(p) {
-        return Ok(StackPair { colour: nb.ha, ha: None, oiii: None, sii: None, dual_band: false, sho: false, seestar: false, so_only: false });
+        return Ok(StackPair { colour: nb.ha, ha: None, oiii: None, sii: None, dual_band: false, sho: false, seestar: false, so_only: false, broadband: false });
     }
     // Each stack's line from its header first, else its name (`stack_kind`; Chris, 15 Dec: header first).
     let kinds: std::collections::HashMap<String, Option<String>> = files.iter().chain(std::iter::once(&name)).map(|n| (n.clone(), stack_kind(&dir.join(n)))).collect();
@@ -3574,11 +4209,11 @@ pub fn astro_stack_pair(path: String) -> Result<StackPair, String> {
     // The colour stack: the one opened, or (a line opened) the other stack sharing most of its name.
     let colour = if is_line(&name) { files.iter().filter(|n| !is_line(n)).max_by_key(|n| common(n, &name)).map(|n| full(n)) } else { Some(path.clone()) };
     let Some(colour) = colour else {
-        return Ok(StackPair { dual_band: dual_band_filter(p), sho: dwarf::has_so(p), seestar: is_seestar(p), so_only: so_stack(p), colour: path, ha: None, oiii: None, sii: None });
+        return Ok(StackPair { dual_band: dual_band_filter(p), sho: dwarf::has_so(p), seestar: is_seestar(p), so_only: so_stack(p), broadband: broadband_filter(p), colour: path, ha: None, oiii: None, sii: None });
     };
     let cname = Path::new(&colour).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let partner = |want: &dyn Fn(&str) -> bool| files.iter().filter(|n| want(n) && **n != cname).max_by_key(|n| common(n, &cname)).map(|n| full(n));
-    Ok(StackPair { dual_band: dual_band_filter(Path::new(&colour)), sho: dwarf::has_so(Path::new(&colour)), seestar: is_seestar(Path::new(&colour)), so_only: so_stack(Path::new(&colour)), ha: partner(&is_ha), oiii: partner(&is_o3), sii: partner(&is_s2), colour })
+    Ok(StackPair { dual_band: dual_band_filter(Path::new(&colour)), sho: dwarf::has_so(Path::new(&colour)), seestar: is_seestar(Path::new(&colour)), so_only: so_stack(Path::new(&colour)), broadband: broadband_filter(Path::new(&colour)), ha: partner(&is_ha), oiii: partner(&is_o3), sii: partner(&is_s2), colour })
 }
 
 /**
@@ -5062,7 +5697,7 @@ mod rgb_combine {
     /// The stack's cards worth keeping (what took it and what it is of).
     fn keep_cards(path: &str) -> Vec<String> {
         let h = crate::astro::read_header(Path::new(path)).unwrap_or_default();
-        ["OBJECT", "TELESCOP", "INSTRUME", "DATE-OBS", "FOCALLEN", "XPIXSZ"]
+        ["OBJECT", "TELESCOP", "INSTRUME", "DATE-OBS", "FOCALLEN", "XPIXSZ", "XBINNING"]
             .iter()
             .filter_map(|k| h.get(*k).map(|v| format!("{:<80}", format!("{k:<8}= {}", v.trim())).chars().take(80).collect::<String>()))
             .collect()
@@ -5997,6 +6632,21 @@ pub fn graxpert_decline() {
 mod tests {
     use super::*;
 
+    /// Broadband's Vivid (Chris, 17 Dec): a grey pixel (the neutral sky) stays grey, a coloured one's distance from
+    /// its own grey is scaled, and its grey level kept; 1.0 changes nothing.
+    #[test]
+    fn broadband_vivid_keeps_grey_and_scales_colour() {
+        let mut px = vec![0.2, 0.2, 0.2, 0.3, 0.2, 0.1];
+        apply_colour(&Colour { vivid: 1.5, ..Colour::none() }, &mut px);
+        assert_eq!(&px[..3], &[0.2, 0.2, 0.2]);
+        for (got, want) in px[3..].iter().zip([0.35, 0.2, 0.05]) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
+        let mut same = vec![0.3, 0.2, 0.1];
+        apply_colour(&Colour::none(), &mut same);
+        assert_eq!(same, vec![0.3, 0.2, 0.1]);
+    }
+
     /// GraXpert's real complaint is shown, not its bare log prefix (Chris, 9 Dec). Lines as its log had them.
     #[test]
     fn graxpert_error_line_names_the_error() {
@@ -6140,6 +6790,208 @@ mod tests {
         save("12-natural-starlight-out", &set.ha, &StretchParams { nb_natural: true, starlight_out: true, ..nb.clone() });
         save("13-broadband-plus-oiii-starlight-out", &rgb, &StretchParams { oiii_path: Some(set.oiii.clone()), starlight_out: true, ..base.clone() });
         save("14-broadband-plus-ha-starlight-out", &rgb, &StretchParams { ha_path: Some(set.ha.clone()), starlight_out: true, ..base.clone() });
+    }
+
+    /// Broadband + HO (Chris, 17 Dec), as Import and merge runs it: the HO lined up onto the broadband stack, split,
+    /// and added Natural with Starlight out. `ASTRO_BROAD=<colour stack> ASTRO_HO=<dual-band colour stack>
+    /// ASTRO_MODELS=<models folder with starnet2> ASTRO_TEST_OUT=<dir> [ASTRO_NO_ALIGN=1] … broadband_ho_cases --
+    /// --ignored --nocapture`. Writes one PNG per case (full size) and prints what was measured.
+    #[test]
+    #[ignore]
+    fn broadband_ho_cases() {
+        let broad = std::env::var("ASTRO_BROAD").expect("set ASTRO_BROAD");
+        let ho = std::env::var("ASTRO_HO").expect("set ASTRO_HO");
+        let out = std::env::var("ASTRO_TEST_OUT").expect("set ASTRO_TEST_OUT");
+        crate::mask::set_user_models_dir(PathBuf::from(std::env::var("ASTRO_MODELS").expect("set ASTRO_MODELS")));
+        let t = std::time::Instant::now();
+        let (base_file, ho_file) = if std::env::var("ASTRO_NO_ALIGN").is_ok() {
+            (broad.clone(), ho.clone())
+        } else {
+            let lined = align::stacks(&broad, std::slice::from_ref(&ho)).expect("lined up");
+            (lined[0].clone(), lined[1].clone())
+        };
+        println!("lined up in {:.1} s: {base_file} / {ho_file}", t.elapsed().as_secs_f32());
+        let split = ho_split::split(&ho_file).expect("split");
+        println!("split: {split:?}");
+        {
+            let (rgb, w, h) = load_linear(Path::new(&ho_file), 0).unwrap();
+            let g = ho_split::grain_of(&rgb.chunks_exact(3).map(|q| q[0]).collect::<Vec<f32>>(), w, h);
+            for sm in [false, true] {
+                let (mut rg, mut rb) = ho_split::leak_ratios(&rgb, w, h, g, sm);
+                let n = rg.len();
+                let (a, b) = (ho_split::pct(&mut rg, 20), ho_split::pct(&mut rb, 20));
+                let (c, d) = (ho_split::pct(&mut rg, 50), ho_split::pct(&mut rb, 50));
+                println!("leak (with stars) smooth {sm}: {n} px, 20th pct {a:.3}/{b:.3}, median {c:.3}/{d:.3}");
+            }
+            println!("leak (with stars) detail slope: {:?}", ho_split::leak_slope(&rgb, w, h, g));
+        }
+        let (ha, oiii) = (split.ha.clone(), split.oiii.clone());
+        let save = |name: &str, open: &str, p: &StretchParams| {
+            let t = std::time::Instant::now();
+            let (path, params) = effective(open, p).unwrap();
+            let (src, w, h, fw, fh) = source(&path).unwrap();
+            let (full, _, _) = full_size(&path).unwrap();
+            let hs = params.ha_path.as_ref().map(|hp| ha_small(hp, fw, fh, w, h).unwrap());
+            let plan = measure(&src, hs.as_deref().map(|v| &v[..]), w, h, &full, fw, fh, &params);
+            if let Some(a) = &plan.add_ha {
+                println!("{name}: starlight Ha {:.3} OIII {:?}", a.ha_cont, a.oiii.map(|m| m.cont));
+            }
+            let geo = Geo::whole(w, h, fw, fh);
+            let px = apply(&plan, &src, hs.as_deref().map(|v| &v[..]), w, h, &geo, &params);
+            let b: Vec<u8> = px.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
+            image::RgbImage::from_raw(w as u32, h as u32, b).unwrap().save(format!("{out}/{name}.png")).unwrap();
+            println!("{name}: {w}x{h} {:.1} s", t.elapsed().as_secs_f32());
+        };
+        let base = StretchParams { gradient: 100.0, bg_ai: std::env::var("ASTRO_NO_GRAXPERT").is_err(), balance: true, preset: "linked".into(), ..Default::default() };
+        save("01-broadband", &base_file, &base);
+        // Broadband's Vivid (PR 110, stretch.ts BROADBAND_VIVID 1.5): alone and with the HO lines.
+        save("01b-broadband-vivid", &base_file, &StretchParams { vivid: 1.5, ..base.clone() });
+        let nb = StretchParams { nb_ha: Some(ha.clone()), nb_oiii: Some(oiii.clone()), nb_rgb: Some(base_file.clone()), nb_natural: true, nb_strength: vec![100.0, 100.0, 100.0], ..base.clone() };
+        // As the app sends it (stretch.ts): starless lines with their spreads, or (no StarNet) Starlight out.
+        let app = if split.starless { StretchParams { line_spread: vec![split.spread[0], split.spread[1], 0.0], ..nb.clone() } } else { StretchParams { starlight_out: true, ..nb.clone() } };
+        let app = StretchParams { lines_clean: true, lines_lighten: std::env::var("ASTRO_LIGHTEN").is_ok(), lines_grain: split.grain, ..app };
+        // 17 Dec's version (before the clean lines), for the before/after.
+        let before = StretchParams { lines_clean: false, ..app.clone() };
+        save("02-broadband-plus-ho", &ha, &app);
+        save("02v-broadband-plus-ho-vivid", &ha, &StretchParams { vivid: 1.5, ..app.clone() });
+        save("02vb-broadband-plus-ho-vivid-half", &ha, &StretchParams { vivid: 1.5, nb_strength: vec![50.0, 50.0, 100.0], ..app.clone() });
+        save("02b-broadband-plus-ho-half", &ha, &StretchParams { nb_strength: vec![50.0, 50.0, 100.0], ..app.clone() });
+        save("02c-broadband-plus-ho-17dec", &ha, &before);
+        // The lines with their stars, Starlight out (the no-StarNet fallback), for comparison.
+        if split.starless {
+            let l = [ha_with_stars(&ho_file, 0), ha_with_stars(&ho_file, 1)];
+            save("03-broadband-plus-ho-lines-with-stars-starlight-out", &l[0], &StretchParams { nb_ha: Some(l[0].clone()), nb_oiii: Some(l[1].clone()), starlight_out: true, ..nb.clone() });
+        }
+        save("04-ho-alone", &ho_file, &StretchParams { palette: "hoo".into(), ..base.clone() });
+    }
+
+    /// Test only: one line of an HO stack with its stars (0 Ha, 1 OIII) as a mono FITS beside the test output.
+    fn ha_with_stars(ho: &str, which: usize) -> String {
+        let (rgb, w, h) = load_linear(Path::new(ho), 0).unwrap();
+        let (ha, o3) = ho_split::lines_of(&rgb, [0.0, 0.0]);
+        let out = std::env::temp_dir().join(format!("rapidone-ho-test-{which}.fits"));
+        let v = if which == 0 { ha } else { o3 };
+        // Bottom row first, as `write_planes` (three equal planes: read back as the same mono line).
+        narrowband::write_planes_pub(&out, [&v, &v, &v], w, h, "test line").unwrap();
+        note_row_order(&out.to_string_lossy(), false);
+        out.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn blend_if_top_is_inside() {
+        // The default range (to 100%, no feather): a pixel at the very top still takes the line in full.
+        assert_eq!(blend_if(1.0, 0.0, 0.0, 1.0, 1.0), 1.0);
+        assert_eq!(blend_if(0.5, 0.0, 0.0, 0.8, 0.9), 1.0);
+        assert!((blend_if(0.85, 0.0, 0.0, 0.8, 0.9) - 0.5).abs() < 1e-5);
+        assert_eq!(blend_if(0.95, 0.0, 0.0, 0.8, 0.9), 0.0);
+    }
+
+    #[test]
+    fn covered_box_straight_and_tilted() {
+        // A w x h frame covered by a bw x bh picture turned by `deg` about its middle.
+        let mask = |w: usize, h: usize, bw: f32, bh: f32, deg: f32| -> Vec<f32> {
+            let (s, c) = deg.to_radians().sin_cos();
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f32 + 0.5 - w as f32 / 2.0, (i / w) as f32 + 0.5 - h as f32 / 2.0);
+                    let (u, v) = (x * c + y * s, y * c - x * s);
+                    if u.abs() < bw / 2.0 && v.abs() < bh / 2.0 { 1.0 } else { 0.0 }
+                })
+                .collect()
+        };
+        // Straight: the box as always (it may give up a few pixels at the corners), nothing uncovered in it.
+        let mut m = vec![0f32; 400 * 300];
+        for y in 13..291 {
+            m[y * 400 + 21..y * 400 + 387].fill(1.0);
+        }
+        let (x0, y0, x1, y1) = align::covered(&[&m], 400, 300).expect("a straight picture overlaps");
+        assert!(x0 >= 20 && y0 >= 12 && x1 <= 388 && y1 <= 292, "{x0},{y0}..{x1},{y1}");
+        assert!((x1 - x0) * (y1 - y0) * 100 > (387 - 21) * (291 - 13) * 90, "{x0},{y0}..{x1},{y1}");
+        // Covered everywhere but for a dead pixel: the whole frame.
+        let mut m = vec![1f32; 400 * 300];
+        m[150 * 400 + 200] = 0.0;
+        assert_eq!(align::covered(&[&m], 400, 300), Some((0, 0, 400, 300)));
+        // A narrow picture tilted 14 degrees across the frame: a good part of it is kept, and all of it is covered.
+        let m = mask(550, 367, 243.0, 432.0, -14.0);
+        let (x0, y0, x1, y1) = align::covered(&[&m], 550, 367).expect("a tilted picture still overlaps");
+        assert!((x1 - x0) * (y1 - y0) > 550 * 367 / 4, "kept {x0},{y0}..{x1},{y1}");
+        let gaps = (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * 550 + x)).filter(|&i| m[i] == 0.0).count();
+        assert!(gaps * 100 <= (x1 - x0) * (y1 - y0), "{gaps} uncovered");
+        // Nothing covered: no box.
+        assert_eq!(align::covered(&[&vec![0f32; 400 * 300]], 400, 300), None);
+    }
+
+    #[test]
+    fn align_rescale_doubles() {
+        // A 4x2 plane doubled: 8x4, the corners kept, a constant plane stays constant.
+        let v: Vec<f32> = (0..8).map(|i| i as f32).collect();
+        let (r, w, h) = align::rescale(&v, 4, 2, 1, 2.0);
+        assert_eq!((w, h), (8, 4));
+        assert_eq!(r[0], 0.0);
+        assert_eq!(r[w * h - 1], 7.0);
+        let (c, _, _) = align::rescale(&[0.3; 12], 3, 4, 1, 0.5);
+        assert!(c.iter().all(|x| (x - 0.3).abs() < 1e-6));
+    }
+
+    #[test]
+    fn ho_grain_own_scale_and_enlarged() {
+        // White noise: grain 1. The same noise enlarged 6x (bilinear): several px.
+        let (w, h) = (300, 300);
+        let mut seed = 12345u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let v: Vec<f32> = (0..w * h).map(|_| 0.1 + 0.01 * rnd()).collect();
+        assert_eq!(ho_split::grain_of(&v, w, h), 1.0);
+        let small: Vec<f32> = (0..60 * 60).map(|_| 0.1 + 0.01 * rnd()).collect();
+        let (big, bw, bh) = align::rescale(&small, 60, 60, 1, 6.0);
+        let g = ho_split::grain_of(&big, bw, bh);
+        assert!((3.0..=8.0).contains(&g), "enlarged grain {g}");
+    }
+
+    #[test]
+    fn ho_leak_measured_and_taken_out() {
+        // A 200x100 frame: Ha-only gas on the left 30% whose green and blue carry 0.5x and 0.3x of it, real OIII in its
+        // top 10 rows, sky on the right; a little pixel noise everywhere.
+        let (w, h) = (200usize, 100usize);
+        let mut rgb = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let n = ((i * 7919) % 101) as f32 / 100.0 - 0.5;
+                let ha = if x < 60 { 0.2 + 0.1 * (((x * 13 + y * 7) % 17) as f32 / 17.0) } else { 0.0 };
+                // OIII inside the Ha, its edges away from Ha's (where the two share an edge, the slope counts the
+                // OIII's step as leak: +0.04 here).
+                let o3 = if (15..45).contains(&x) && y < 10 { 0.1 } else { 0.0 };
+                rgb.extend_from_slice(&[0.05 + ha + 0.001 * n, 0.04 + 0.5 * ha + o3 + 0.001 * n, 0.03 + 0.3 * ha + o3 + 0.001 * n]);
+            }
+        }
+        let leak = ho_split::leak_of(&rgb, w, h, 1.0);
+        assert!((leak[0] - 0.5).abs() < 0.03 && (leak[1] - 0.3).abs() < 0.03, "leak {leak:?}");
+        let (_, o3) = ho_split::lines_of(&rgb, leak);
+        let (gas, sky, oiii) = (o3[50 * w + 30], o3[50 * w + 150], o3[5 * w + 30]);
+        // Ha-only gas: no OIII left; real OIII keeps it.
+        assert!((gas - sky).abs() < 0.01, "Ha-only {gas} vs sky {sky}");
+        assert!(oiii - sky > 0.07, "OIII {}", oiii - sky);
+    }
+
+    #[test]
+    fn ho_split_lines() {
+        // A dual-band pixel: red = Ha; green and blue both OIII, blue twice as noisy (matched to green first).
+        let mut rgb = Vec::new();
+        for i in 0..4000 {
+            let n = ((i * 7919) % 101) as f32 / 100.0 - 0.5;
+            let (ha, o3) = if i % 10 == 0 { (0.3, 0.2) } else { (0.0, 0.0) };
+            rgb.extend_from_slice(&[0.10 + ha + 0.01 * n, 0.05 + o3 + 0.01 * n, 0.04 + 2.0 * o3 + 0.02 * n]);
+        }
+        let (ha, o3) = ho_split::lines_of(&rgb, [0.0, 0.0]);
+        assert_eq!(ha.len(), 4000);
+        // Ha is red as it is.
+        assert!((ha[0] - rgb[0]).abs() < 1e-6);
+        // OIII sits at green's sky; blue's half weight comes in at green's scale: 0.2 above the sky where OIII is.
+        assert!((o3[1] - 0.05).abs() < 0.02, "sky {}", o3[1]);
+        assert!((o3[0] - o3[1] - 0.2).abs() < 0.03, "line {}", o3[0] - o3[1]);
     }
 
     #[test]
@@ -6407,6 +7259,38 @@ mod tests {
         assert!(narrowband_set(&d.join("M16_Ha.fits")).unwrap().rgb.unwrap().ends_with("M16_stack.fits"));
         assert!(narrowband_set(&d.join("M16_Ha-2.fits")).unwrap().rgb.is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The rotate buttons: turned as `image`'s own rotations, and the zoomed part cut from the unturned picture,
+    /// then turned, is the same pixels as that part of the whole turned picture, whichever the turn.
+    #[test]
+    fn quarter_turns() {
+        let (w, h) = (7usize, 5usize);
+        let v: Vec<f32> = (0..w * h * 3).map(|i| i as f32).collect();
+        let img = image::Rgb32FImage::from_raw(w as u32, h as u32, v.clone()).unwrap();
+        for q in 0..4u8 {
+            let want = match q {
+                1 => image::imageops::rotate90(&img),
+                2 => image::imageops::rotate180(&img),
+                3 => image::imageops::rotate270(&img),
+                _ => img.clone(),
+            };
+            let (whole, tw, th) = turned(v.clone(), w, h, q);
+            assert_eq!((tw as u32, th as u32), want.dimensions());
+            assert_eq!(&whole, want.as_raw(), "turn {q}");
+            // Each part on screen, in whole pixels of the picture as shown.
+            for (l, t, r, b) in [(0, 0, tw, th), (1, 2, 3, 5), (2, 0, 5, 1), (tw - 1, th - 1, tw, th)] {
+                let rect = [l as f64 / tw as f64, t as f64 / th as f64, r as f64 / tw as f64, b as f64 / th as f64];
+                let (x0, y0, cw, ch) = unturned_part(rect, w, h, q);
+                let part: Vec<f32> = (y0..y0 + ch).flat_map(|y| v[(y * w + x0) * 3..(y * w + x0 + cw) * 3].to_vec()).collect();
+                let (part, pw, ph) = turned(part, cw, ch, q);
+                // The part as asked for (rounding may take in a pixel more, never fewer).
+                let (l0, t0) = ((rect[0] * tw as f64).floor() as usize, (rect[1] * th as f64).floor() as usize);
+                assert!(l0 <= l && t0 <= t && l0 + pw >= r && t0 + ph >= b, "turn {q}");
+                let cut: Vec<f32> = (t0..t0 + ph).flat_map(|y| whole[(y * tw + l0) * 3..(y * tw + l0 + pw) * 3].to_vec()).collect();
+                assert_eq!(part, cut, "turn {q}, part {l},{t},{r},{b}");
+            }
+        }
     }
 
     /// Several asks for the same blend at once (preview, zoom, thumbnails) all succeed (Chris, 8 Dec: "file not
@@ -7325,6 +8209,7 @@ mod tests {
         for (name, filter) in [("none_stack.fits", None), ("other_stack.fits", Some("L-Ultimate"))] {
             let p = write(name, filter);
             assert!(!dual_band_filter(&p), "{name}: broadband before");
+            assert!(!broadband_filter(&p), "{name}: no UV/IR-cut name, so every type stays");
             assert_eq!(stack_kind(&p).as_deref(), Some("rgb"));
             crate::astro::stamp_stack_line(&p, "HO").unwrap();
             assert!(dual_band_filter(&p), "{name}: dual-band once noted");
@@ -7340,6 +8225,34 @@ mod tests {
         // A stack nobody picked a line for is unchanged in meaning.
         let plain = write("plain_stack.fits", Some("IRCUT"));
         assert!(!dual_band_filter(&plain));
+        // A UV/IR-cut filter (Chris, 17 Dec): Broadband only; once a line is picked in Stack, not any more.
+        assert!(broadband_filter(&plain), "IRCUT is broadband");
+        for f in ["UV/IR Cut", "uv-ir", "UVIR"] {
+            assert!(broadband_filter(&write("uvir_stack.fits", Some(f))), "{f} is broadband");
+        }
+        assert!(!broadband_filter(&write("lpro_stack.fits", Some("L-Pro"))), "a light-pollution filter isn't read as broadband");
+        crate::astro::stamp_stack_line(&plain, "HO").unwrap();
+        assert!(!broadband_filter(&plain), "a line picked in Stack wins");
+        // Every broadband job (Chris, 17 Dec): a Manual Colour row or a DwarfLab Broadband session (RO_LINE
+        // 'broadband'), whatever the frames' FILTER said or if they had none (camera RAW).
+        for (name, filter) in [("manual_stack.fits", None), ("dwarf_stack.fits", Some("Astro")), ("lpro2_stack.fits", Some("L-Pro"))] {
+            let p = write(name, filter);
+            crate::astro::stamp_stack_line(&p, "broadband").unwrap();
+            assert!(broadband_filter(&p), "{name}: picked as broadband in Stack");
+            assert!(!dual_band_filter(&p), "{name}: not HO");
+        }
+        // A dual-band FILTER still wins over a picked broadband (as before), so nothing changes for those.
+        let duo = write("duo_stack.fits", Some("L-eXtreme"));
+        crate::astro::stamp_stack_line(&duo, "broadband").unwrap();
+        assert!(!broadband_filter(&duo) && dual_band_filter(&duo));
+        // Combine's RGB / LRGB from mono stacks (FILTER 'RGB' / 'LRGB').
+        assert!(broadband_filter(&write("M42_RGB.fits", Some("RGB"))));
+        assert!(broadband_filter(&write("M42_LRGB.fits", Some("LRGB"))));
+        // A Dwarf's Astro filter only with a Dwarf named: another camera's "Astro" keeps every type.
+        assert!(!broadband_filter(&write("astro_stack.fits", Some("Astro"))), "Astro without a Dwarf named");
+        let dwarf = write("draco_stack.fits", Some("Astro"));
+        crate::astro::add_cards(&dwarf, &[card("INSTRUME", "'DWARF3'", "")]).unwrap();
+        assert!(broadband_filter(&dwarf), "a Dwarf's Astro filter");
         let _ = std::fs::remove_dir_all(&root);
     }
 

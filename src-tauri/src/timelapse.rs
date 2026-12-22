@@ -131,7 +131,7 @@ pub fn mean_log_luminance(rgb: &[u8]) -> Option<f32> {
     Some(mean.log2() as f32)
 }
 
-/// Timelapse's testing access (Chris, 16 Dec), done as astro's: only a scrambled fingerprint of the code is in the
+/// Timelapse's testing access (Chris, 16 Dec): only a scrambled fingerprint of the code is in the
 /// source. Entered once, the fingerprint is saved in the app's own data folder (`timelapse-access`, beside `models`),
 /// so every run on this computer remembers it. Delete that file to be asked again.
 const TIMELAPSE_ACCESS_HASH: &str = "4bbdb5d2f430a5b93c307f0147b75075d0c083eca22b73d404d299319f5c84c0";

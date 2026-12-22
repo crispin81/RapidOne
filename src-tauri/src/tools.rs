@@ -212,6 +212,16 @@ pub struct ToolTuning {
     /// Stops the shadow tint darkens per unit, brightness otherwise kept
     /// (below 0: the old behaviour, brightness not kept).
     pub cal_tint_dark: f32,
+    /// Magenta (+) tint's blue lift and darkening grow as (the chosen white balance's blue
+    /// multiplier / 2) to this power (0 = off): Lightroom's did, photo by photo, on the
+    /// 21 Dec Calibration kit (Shadows Tint +30 in the darks: b* -0.3 at a blue multiplier
+    /// of 1.3, -4.2 at 3.2).
+    pub cal_tint_blue_wb: f32,
+    /// The same for the magenta tint's darkening (Lightroom's: L* -0.4 at a blue multiplier of 1.3,
+    /// -2.4 at 3.2).
+    pub cal_tint_dark_wb: f32,
+    /// Stops the green (-) tint darkens per unit (Lightroom's barely does).
+    pub cal_tint_dark_minus: f32,
     /// 1 = turn the camera's own primaries (0 = ProPhoto's).
     pub cal_camera: f32,
     /// Fine tuning Blue Hue also turns the Aqua, Blue and Purple mixer bands
@@ -547,24 +557,34 @@ impl Default for ToolTuning {
         Self {
             // Fine tuning fitted 2026-10-07 to Lightroom's Calibration kits
             // (14 photos, 10 cameras, Adobe Color): 72% of Lightroom's change
-            // (74% weighted).
-            cal_hue: [0.3317, 0.3307, 0.3277],
+            // (74% weighted). 2026-12-21, in the chosen white balance's own space (see
+            // calibration_matrix_for) on the new Calibration kit (6 photos, S5 II / GFX 100S / Z 6,
+            // As Shot and 3200 K, each slider alone): Saturation boosts about twice Lightroom's
+            // (x0.52 / 0.46 / 0.52), cuts and Red / Green Hue ~11% short. Shadows Tint
+            // left as it was: scaling it up made it worse (its shape differs, not its strength).
+            cal_hue: [0.3682, 0.3671, 0.3277],
             cal_hue_rot: 0.9882,
             cal_hue_pow: 1.0759,
             cal_sat_pow: 0.7428,
-            cal_sat_plus: [5.0938, 4.8547, 4.3579],
-            cal_sat_minus: [0.6663, 0.6667, 0.6643],
-            cal_tint: 0.1475,
-            cal_tint_from: -4.9303,
-            cal_tint_to: 2.3467,
+            cal_sat_plus: [2.649, 2.233, 2.266],
+            cal_sat_minus: [0.7529, 0.7534, 0.7307],
+            cal_tint: 0.1708,
+            cal_tint_from: -5.9459,
+            cal_tint_to: 2.5186,
             // Lightroom's magenta shadow tint: less green, red and blue lifted about
             // as much; stronger with the as-shot red x blue white-balance multipliers
             // (`cal_tint_wb`). Refitted 2026-10-08 on 106 photos / 94 camera models.
-            cal_tint_red: 0.9729,
-            cal_tint_blue: 1.0361,
+            // 2026-12-21 on the new Calibration kit at As Shot and 3200 K: Lightroom's magenta
+            // leans blue rather than red, and its blue and darkening grow with the white balance's
+            // blue multiplier (`cal_tint_blue_wb`, `cal_tint_dark_wb`); green barely darkens.
+            cal_tint_red: -0.2459,
+            cal_tint_blue: 1.8415,
             cal_tint_camera: 0.0,
-            cal_tint_wb: 1.1414,
-            cal_tint_dark: 0.8378,
+            cal_tint_wb: 1.8029,
+            cal_tint_dark: 1.7,
+            cal_tint_blue_wb: 1.2,
+            cal_tint_dark_wb: 1.8,
+            cal_tint_dark_minus: 0.3,
             cal_camera: 0.0,
             cal_blue_mix: [0.15, 0.15, 0.1],
             // Mixer fitted 2026-10-07 to Lightroom's HSL kits (8 colourful
@@ -844,6 +864,18 @@ pub fn calibration_matrix(s: &ToolSettings, t: &ToolTuning, camera: Option<&(Mat
     Some(mul3(&crate::whitebalance::invert3(&to_pp), &mul3(&m, &to_pp)))
 }
 
+/// Fine tuning's primaries matrix for a ProPhoto space whose white is the chosen white balance
+/// (the Adobe profile's own working space, `ProfileRender::to_prophoto`), carried to where the
+/// render applies it: before `to_prophoto`, on scene light still balanced for the as-shot light.
+/// Built in the scene's own space instead (`calibration_matrix`), white stays white only at As
+/// Shot: with a custom white balance greys and creams took a cast (a wedding cake photo, Green
+/// Saturation +8 at 3114 K: Lightroom 0.0 b*, ours +2.1; Blue Hue +30 turned greys green),
+/// measured on the 21 Dec Calibration kit (6 photos x As Shot / 3200 K x each slider alone).
+pub fn calibration_matrix_for(s: &ToolSettings, t: &ToolTuning, to_prophoto: &Mat3) -> Option<Mat3> {
+    let m = primaries_matrix(s, t)?;
+    Some(mul3(&crate::whitebalance::invert3(to_prophoto), &mul3(&m, to_prophoto)))
+}
+
 fn primaries_matrix(s: &ToolSettings, t: &ToolTuning) -> Option<Mat3> {
     let hue = [s.cal_red_hue, s.cal_green_hue, s.cal_blue_hue];
     let sat = [s.cal_red_sat, s.cal_green_sat, s.cal_blue_sat];
@@ -883,7 +915,8 @@ fn primaries_matrix(s: &ToolSettings, t: &ToolTuning) -> Option<Mat3> {
 /// `camera` is (Rec.2020 -> white-balanced camera RGB, and back): with it the
 /// tint works on the camera's own channels, so its strength and colour
 /// differ by camera as Lightroom's do.
-pub fn shadow_tint(c: [f32; 3], amount: f32, t: &ToolTuning, camera: Option<&(Mat3, Mat3)>, wb_gain: f32) -> [f32; 3] {
+/// `wb_blue`: the chosen white balance's blue multiplier (green = 1).
+pub fn shadow_tint(c: [f32; 3], amount: f32, t: &ToolTuning, camera: Option<&(Mat3, Mat3)>, wb_gain: f32, wb_blue: f32) -> [f32; 3] {
     if amount == 0.0 {
         return c;
     }
@@ -896,7 +929,8 @@ pub fn shadow_tint(c: [f32; 3], amount: f32, t: &ToolTuning, camera: Option<&(Ma
     let a = amount / 100.0 * t.cal_tint * w * (wb_gain / 3.0).max(0.1).powf(t.cal_tint_wb);
     // Magenta = less green, plus some red and blue lift (`cal_tint_red`,
     // `cal_tint_blue`; Lightroom's leans blue and also darkens a little).
-    let tint = |c: [f32; 3]| [c[0] * 2f32.powf(a * t.cal_tint_red), c[1] * 2f32.powf(-a), c[2] * 2f32.powf(a * t.cal_tint_blue)];
+    let bw = if a > 0.0 { (wb_blue / 2.0).max(0.1).powf(t.cal_tint_blue_wb) } else { 1.0 };
+    let tint = |c: [f32; 3]| [c[0] * 2f32.powf(a * t.cal_tint_red), c[1] * 2f32.powf(-a), c[2] * 2f32.powf(a * t.cal_tint_blue * bw)];
     let out = match camera {
         Some((to_cam, from_cam)) if t.cal_tint_camera > 0.5 => apply3(from_cam, tint(apply3(to_cam, c))).map(|x| x.max(0.0)),
         _ => tint(c),
@@ -907,7 +941,8 @@ pub fn shadow_tint(c: [f32; 3], amount: f32, t: &ToolTuning, camera: Option<&(Ma
     if l2 <= 1e-9 || t.cal_tint_dark < 0.0 {
         return out;
     }
-    let k = l / l2 * 2f32.powf(-a.abs() * t.cal_tint_dark);
+    let dark = if a > 0.0 { a * t.cal_tint_dark * (wb_blue / 2.0).max(0.1).powf(t.cal_tint_dark_wb) } else { -a * t.cal_tint_dark_minus };
+    let k = l / l2 * 2f32.powf(-dark);
     out.map(|x| x * k)
 }
 

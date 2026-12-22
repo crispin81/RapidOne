@@ -54,6 +54,8 @@ export function pasteSnapshot(source: Snapshot, target: Snapshot, groups: string
       else delete edits[id];
     }
     for (const part of g.parts) {
+      // A profile picked for this TIFF itself stays (sidecar.ts PROFILE_ON_FINISHED).
+      if (part === "profile" && edits.profileOnFinished) continue;
       // Each part's type matches between snapshots; TypeScript can't see it through the key.
       (out as Record<Part, unknown>)[part] = source[part];
     }

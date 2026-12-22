@@ -119,6 +119,16 @@ pub(crate) fn stamp_stack_header(stack: &Path, frame: &Path) -> Result<(), Strin
             }
         }
     }
+    // The pixel scale's parts (Chris, 17 Dec: Combine lines up stacks from scopes with other pixel scales by them;
+    // seiza's stack carries none): the light frames' own values, as written.
+    for k in ["FOCALLEN", "XPIXSZ", "YPIXSZ", "XBINNING", "YBINNING"] {
+        if let (false, Some(v)) = (sh.contains_key(k), fh.get(k)) {
+            let v = v.trim();
+            if !v.is_empty() && v.parse::<f64>().is_ok() {
+                add.push(format!("{:<80}", format!("{k:<8}= {v:>20} / of the light frames").chars().take(80).collect::<String>()));
+            }
+        }
+    }
     if !sh.contains_key("ROWORDER") {
         if let Some(td) = crate::stretch::header_top_down(&fh) {
             add.push(string_card("ROWORDER", if td { "TOP-DOWN" } else { "BOTTOM-UP" }, "rows as the light frames"));
@@ -2326,7 +2336,15 @@ fn run_dwarf(
             matched: None,
         });
         let r2 = refine.clone();
-        stack_core(frames, &stacked, tif, extra, method, sigma_low, sigma_high, keep_best, progress, r2.map(|r| Box::new(move |f| r(f)) as Box<dyn Fn(f32) + Send>))
+        let r = stack_core(frames, &stacked, tif, extra, method, sigma_low, sigma_high, keep_best, progress, r2.map(|r| Box::new(move |f| r(f)) as Box<dyn Fn(f32) + Send>))?;
+        // A Broadband session says so in its stack's header (Chris, 17 Dec: Broadband only in Stretch for every
+        // broadband job), as a Manual Colour row does; HO and SO stacks are left as they were.
+        if line == DwarfLine::Broadband {
+            if let Err(e) = stamp_stack_line(Path::new(&r.tif), "broadband") {
+                eprintln!("Stack: couldn't note the filter (broadband) in {}: {e}", r.tif);
+            }
+        }
+        Ok(r)
     };
     if !(has(DwarfLine::Ho) && has(DwarfLine::So)) {
         let line = all[0].line;

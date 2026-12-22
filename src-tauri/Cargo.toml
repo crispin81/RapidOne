@@ -1,6 +1,6 @@
 [package]
 name = "rapidone"
-version = "1.3.3"
+version = "1.4.0"
 description = "RapidOne RAW editor"
 authors = ["Chris Cork Photography"]
 edition = "2021"
@@ -92,6 +92,9 @@ gtk = "0.18"
 # Stopping WebKit's web process before the window closes (quit.rs): the WebKitGTK bindings the
 # webview is built on. MIT, already in the tree via wry (same 2.0 version; terminate_web_process is 2.34+).
 webkit2gtk = { version = "2.0", features = ["v2_34"] }
+# Free graphics memory before GPU (Smarter) Remove (vram.rs): Vulkan's memory budget. MIT OR Apache-2.0,
+# already in the tree via wgpu's Vulkan backend (same 0.38).
+ash = "0.38"
 
 # Apple Silicon Macs: ONNX Runtime with CoreML, so AI noise reduction runs on the Mac's graphics
 # (ONNX Runtime ships CoreML builds for Apple Silicon only; Intel Macs stay on the CPU), and WebGPU
@@ -100,6 +103,11 @@ webkit2gtk = { version = "2.0", features = ["v2_34"] }
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["coreml", "webgpu", "half"] }
 # The system's memory pressure level (memguard.rs, sysctlbyname). MIT / Apache-2.0, already in the tree.
 libc = "0.2"
+
+# The Mac menu bar's Copy / Paste on text (macmenu.rs: NSApplication sendAction, as the standard items do).
+# MIT, already in the tree via Tauri.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 
 [profile.release]
 codegen-units = 1

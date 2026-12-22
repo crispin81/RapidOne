@@ -1,13 +1,22 @@
 // Generated field lists (see params.rs): every field of Tuning and ToolTuning, by name.
 fn put_tuning(w: &mut Params, t: &crate::pipeline::Tuning) {
     use crate::pipeline::Tuning;
-    let Tuning { contrast_plus, contrast_minus, contrast_pivot, contrast_bright, contrast_fade_from, contrast_fade_to, contrast_toe_from, contrast_toe_to, contrast_sat_plus, contrast_sat_minus, contrast_rgb, contrast_sat_soft, highlights_plus, highlights_minus, highlights_centre, highlights_width, shadows_plus, shadows_minus, shadows_centre, shadows_width, whites_plus, whites_minus, whites_from, whites_to, whites_minus_from, whites_minus_to, blacks_plus, blacks_minus, blacks_centre, blacks_width, tone_local, tone_local_wb, tone_radius, tone_eps, tone_key, tone_key_ref, tone_key_dark, tone_key_dark_span, tone_pp, sat_pp, shadows_pow, blacks_plus_centre, blacks_plus_width, curve_pp, tone_span, tone_span_ref, tone_table, tone_adapt, tone_adapt_no_exposure, tone_adapt_h, tone_adapt_s, tone_adapt_w, tone_adapt_hc, tone_adapt_sc, tone_adapt_wc, tone_grid, tone_minmax, tone_chroma, whites_minus_pow, shadows_plus_width_lo, contrast_after_tone, whites_key, whites_contrast, wb_curve, hs_own, hs_adaptive, highlights_minus_model, highlights_plus_model, shadows_plus_model, shadows_minus_model, photo_stats, shadows_highlights_link, highlights_tail, highlights_tail_width, highlights_global, highlights_global_from, highlights_global_width, shadows_global, shadows_global_from, shadows_global_width, highlights_local, highlights_key, shadows_local, shadows_key, whites_minus_curve, whites_plus_curve, blacks_minus_curve, blacks_plus_curve, contrast_key, tone_texture, saturation_plus, saturation_minus, saturation_hue, vibrance_plus, vibrance_minus, vibrance_soft, vibrance_hue, vibrance_curve, curve, look_chroma, look_hue, look_light, look_comp, look_lut, look_warm, look_pp, look_hsv, look_hsv_dark, blue_s, display_curve, display_blue_curve, yellow_sat_extra, blue_s_half, adobe_fix_l, adobe_fix_c, tools: _ } = *t;
+    let Tuning { contrast_plus, contrast_minus, contrast_pivot, contrast_bright, contrast_fade_from, contrast_fade_to, contrast_plus_fade_from, contrast_plus_fade_to, contrast_plus_fade_shared, contrast_plus_fade_sat_from, contrast_plus_fade_sat_to, contrast_plus_fade_hue_from, contrast_plus_fade_hue_to, contrast_plus_fade_hue_end_from, contrast_plus_fade_hue_end_to, contrast_toe_from, contrast_toe_to, contrast_sat_plus, contrast_sat_minus, contrast_rgb, contrast_sat_soft, highlights_plus, highlights_minus, highlights_centre, highlights_width, shadows_plus, shadows_minus, shadows_centre, shadows_width, whites_plus, whites_minus, whites_from, whites_to, whites_minus_from, whites_minus_to, blacks_plus, blacks_minus, blacks_centre, blacks_width, tone_local, tone_local_wb, tone_radius, tone_eps, tone_key, tone_key_ref, tone_key_dark, tone_key_dark_span, tone_pp, sat_pp, shadows_pow, blacks_plus_centre, blacks_plus_width, curve_pp, tone_span, tone_span_ref, tone_table, tone_adapt, tone_adapt_no_exposure, tone_adapt_h, tone_adapt_s, tone_adapt_w, tone_adapt_hc, tone_adapt_sc, tone_adapt_wc, tone_grid, tone_minmax, tone_chroma, whites_minus_pow, shadows_plus_width_lo, contrast_after_tone, whites_key, whites_contrast, wb_curve, hs_own, hs_adaptive, shadows_adaptive, highlights_minus_model, highlights_plus_model, shadows_plus_model, shadows_minus_model, photo_stats, shadows_highlights_link, highlights_tail, highlights_tail_width, highlights_tail_plus, shadows_highlights_plus_link, shadows_highlights_plus_link_width, shadows_highlights_plus_local, shadows_highlights_plus_mid, shadows_highlights_plus_mid_fade, highlights_plus_ease, highlights_recover, highlights_global, highlights_global_from, highlights_global_width, shadows_global, shadows_global_from, shadows_global_width, highlights_local, highlights_key, shadows_local, shadows_key, whites_minus_curve, whites_plus_curve, blacks_minus_curve, blacks_plus_curve, contrast_key, tone_texture, saturation_plus, saturation_minus, saturation_hue, vibrance_plus, vibrance_minus, vibrance_soft, vibrance_hue, vibrance_curve, curve, look_chroma, look_hue, look_light, look_comp, look_lut, look_warm, look_pp, look_hsv, look_hsv_dark, blue_s, display_curve, display_blue_curve, yellow_sat_extra, blue_s_half, adobe_fix_l, adobe_fix_c, tools: _ } = *t;
     w.put("T_CONTRAST_PLUS", contrast_plus);
     w.put("T_CONTRAST_MINUS", contrast_minus);
     w.put("T_CONTRAST_PIVOT", contrast_pivot);
     w.put("T_CONTRAST_BRIGHT", contrast_bright);
     w.put("T_CONTRAST_FADE_FROM", contrast_fade_from);
     w.put("T_CONTRAST_FADE_TO", contrast_fade_to);
+    w.put("T_CONTRAST_PLUS_FADE_FROM", contrast_plus_fade_from);
+    w.put("T_CONTRAST_PLUS_FADE_TO", contrast_plus_fade_to);
+    w.put("T_CONTRAST_PLUS_FADE_SHARED", contrast_plus_fade_shared);
+    w.put("T_CONTRAST_PLUS_FADE_SAT_FROM", contrast_plus_fade_sat_from);
+    w.put("T_CONTRAST_PLUS_FADE_SAT_TO", contrast_plus_fade_sat_to);
+    w.put("T_CONTRAST_PLUS_FADE_HUE_FROM", contrast_plus_fade_hue_from);
+    w.put("T_CONTRAST_PLUS_FADE_HUE_TO", contrast_plus_fade_hue_to);
+    w.put("T_CONTRAST_PLUS_FADE_HUE_END_FROM", contrast_plus_fade_hue_end_from);
+    w.put("T_CONTRAST_PLUS_FADE_HUE_END_TO", contrast_plus_fade_hue_end_to);
     w.put("T_CONTRAST_TOE_FROM", contrast_toe_from);
     w.put("T_CONTRAST_TOE_TO", contrast_toe_to);
     w.put("T_CONTRAST_SAT_PLUS", contrast_sat_plus);
@@ -68,6 +77,7 @@ fn put_tuning(w: &mut Params, t: &crate::pipeline::Tuning) {
     w.put("T_WB_CURVE", wb_curve);
     w.put("T_HS_OWN", hs_own);
     w.put("T_HS_ADAPTIVE", hs_adaptive);
+    w.put("T_SHADOWS_ADAPTIVE", shadows_adaptive);
     w.put("T_HIGHLIGHTS_MINUS_MODEL", highlights_minus_model);
     w.put("T_HIGHLIGHTS_PLUS_MODEL", highlights_plus_model);
     w.put("T_SHADOWS_PLUS_MODEL", shadows_plus_model);
@@ -76,6 +86,14 @@ fn put_tuning(w: &mut Params, t: &crate::pipeline::Tuning) {
     w.put("T_SHADOWS_HIGHLIGHTS_LINK", shadows_highlights_link);
     w.put("T_HIGHLIGHTS_TAIL", highlights_tail);
     w.put("T_HIGHLIGHTS_TAIL_WIDTH", highlights_tail_width);
+    w.put("T_HIGHLIGHTS_TAIL_PLUS", highlights_tail_plus);
+    w.put("T_SHADOWS_HIGHLIGHTS_PLUS_LINK", shadows_highlights_plus_link);
+    w.put("T_SHADOWS_HIGHLIGHTS_PLUS_LINK_WIDTH", shadows_highlights_plus_link_width);
+    w.put("T_SHADOWS_HIGHLIGHTS_PLUS_LOCAL", shadows_highlights_plus_local);
+    w.put("T_SHADOWS_HIGHLIGHTS_PLUS_MID", shadows_highlights_plus_mid);
+    w.put("T_SHADOWS_HIGHLIGHTS_PLUS_MID_FADE", shadows_highlights_plus_mid_fade);
+    w.put("T_HIGHLIGHTS_PLUS_EASE", highlights_plus_ease);
+    w.put("T_HIGHLIGHTS_RECOVER", highlights_recover);
     w.put("T_HIGHLIGHTS_GLOBAL", highlights_global);
     w.put("T_HIGHLIGHTS_GLOBAL_FROM", highlights_global_from);
     w.put("T_HIGHLIGHTS_GLOBAL_WIDTH", highlights_global_width);
@@ -122,7 +140,7 @@ fn put_tuning(w: &mut Params, t: &crate::pipeline::Tuning) {
 
 fn put_tool_tuning(w: &mut Params, t: &crate::tools::ToolTuning) {
     use crate::tools::ToolTuning;
-    let ToolTuning { cal_hue, cal_hue_rot, cal_hue_pow, cal_sat_pow, cal_sat_plus, cal_sat_minus, cal_tint, cal_tint_from, cal_tint_to, cal_tint_red, cal_tint_blue, cal_tint_camera, cal_tint_wb, cal_tint_dark, cal_camera, cal_blue_mix, mix_hue, mix_hue_neg, mix_sat_plus, mix_sat_minus, mix_lum_plus, mix_lum_minus, mix_chroma_full, mix_width, mix_lum_chroma, mix_centre, mix_prophoto, mix_table, mix_before_tone, grade_table, mix_lum_band, mix_lum_sat_full, mix_lum_surface_up, mix_lum_surface_down, mix_sat_surface_up, mix_sat_surface_down, mix_lum_band_v_up, mix_lum_band_v_down, mix_lum_floor, mix_lum_floor_down, mix_lum_sat_pow, mix_lum_hsl, mix_lum_dark, mix_sat_hsl, mix_sat_soft, mix_sat_hsv, mix_sat_curve, mix_sat_gamma, mix_hue_value, mix_sat_strong, mix_sat_bright, mix_lum_pale, mix_lum_hsl_strong, mix_surface_pp, curve_gamma, curve_hue_keep, curve_toe, curve_spline, grade_sat, grade_lum, grade_balance, grade_hue_offset, grade_range_hue, grade_hue_warp, grade_hue_gain, grade_hue_space, grade_lift, grade_lum_chroma, grade_chroma_damp, grade_rgb, grade_rgb_gain, grade_rgb_gamma, grade_rgb_pp, grade_pure, grade_pure_gain, grade_pure_offset, grade_black, grade_white, grade_curves, grade_lum_curves, grade_lum_rgb, grade_lum_rgb_gamma, grade_tint_chan, grade_blend, grade_lift_up, grade_lift_down, grade_lift_satpow, grade_tint_surface, grade_set_gain, grade_set_turn, grade_set_light, vig_amount, vig_from, vig_to, tex_amount, tex_radius, tex_knee, tex_dark, tex_pow, tex_minus, tex_tone_lo, tex_tone_hi, tex_chroma, tex_chroma_knee, tex_chroma_hi, clar_mid, clar_pow, clar_minus, clar_cexp, clar_eq, clar_net, clar_disp, clar_fr, clar_rb, clar_pb, clar_rd, clar_pd, clar_sigma, clar_alpha, clar_w, clar_n_amount, clar_n_pow, clar_n_radius, clar_n_knee, clar_n_tone, dehaze_sat, dz_gamma, dz_haze, dz_m_amt, dz_m_pow, dz_m_med, dz_m_dark, dz_p_pow, dz_w, dz_t0, dz_patch, dz_smooth, dz_a_frac, dz_p_col, dz_m_col, dz_m_loc, dz_m_a, dz_gf, dz_dpow, dz_eps } = *t;
+    let ToolTuning { cal_hue, cal_hue_rot, cal_hue_pow, cal_sat_pow, cal_sat_plus, cal_sat_minus, cal_tint, cal_tint_from, cal_tint_to, cal_tint_red, cal_tint_blue, cal_tint_camera, cal_tint_wb, cal_tint_dark, cal_tint_blue_wb, cal_tint_dark_wb, cal_tint_dark_minus, cal_camera, cal_blue_mix, mix_hue, mix_hue_neg, mix_sat_plus, mix_sat_minus, mix_lum_plus, mix_lum_minus, mix_chroma_full, mix_width, mix_lum_chroma, mix_centre, mix_prophoto, mix_table, mix_before_tone, grade_table, mix_lum_band, mix_lum_sat_full, mix_lum_surface_up, mix_lum_surface_down, mix_sat_surface_up, mix_sat_surface_down, mix_lum_band_v_up, mix_lum_band_v_down, mix_lum_floor, mix_lum_floor_down, mix_lum_sat_pow, mix_lum_hsl, mix_lum_dark, mix_sat_hsl, mix_sat_soft, mix_sat_hsv, mix_sat_curve, mix_sat_gamma, mix_hue_value, mix_sat_strong, mix_sat_bright, mix_lum_pale, mix_lum_hsl_strong, mix_surface_pp, curve_gamma, curve_hue_keep, curve_toe, curve_spline, grade_sat, grade_lum, grade_balance, grade_hue_offset, grade_range_hue, grade_hue_warp, grade_hue_gain, grade_hue_space, grade_lift, grade_lum_chroma, grade_chroma_damp, grade_rgb, grade_rgb_gain, grade_rgb_gamma, grade_rgb_pp, grade_pure, grade_pure_gain, grade_pure_offset, grade_black, grade_white, grade_curves, grade_lum_curves, grade_lum_rgb, grade_lum_rgb_gamma, grade_tint_chan, grade_blend, grade_lift_up, grade_lift_down, grade_lift_satpow, grade_tint_surface, grade_set_gain, grade_set_turn, grade_set_light, vig_amount, vig_from, vig_to, tex_amount, tex_radius, tex_knee, tex_dark, tex_pow, tex_minus, tex_tone_lo, tex_tone_hi, tex_chroma, tex_chroma_knee, tex_chroma_hi, clar_mid, clar_pow, clar_minus, clar_cexp, clar_eq, clar_net, clar_disp, clar_fr, clar_rb, clar_pb, clar_rd, clar_pd, clar_sigma, clar_alpha, clar_w, clar_n_amount, clar_n_pow, clar_n_radius, clar_n_knee, clar_n_tone, dehaze_sat, dz_gamma, dz_haze, dz_m_amt, dz_m_pow, dz_m_med, dz_m_dark, dz_p_pow, dz_w, dz_t0, dz_patch, dz_smooth, dz_a_frac, dz_p_col, dz_m_col, dz_m_loc, dz_m_a, dz_gf, dz_dpow, dz_eps } = *t;
     w.put("TT_CAL_HUE", cal_hue);
     w.put("TT_CAL_HUE_ROT", cal_hue_rot);
     w.put("TT_CAL_HUE_POW", cal_hue_pow);
@@ -137,6 +155,9 @@ fn put_tool_tuning(w: &mut Params, t: &crate::tools::ToolTuning) {
     w.put("TT_CAL_TINT_CAMERA", cal_tint_camera);
     w.put("TT_CAL_TINT_WB", cal_tint_wb);
     w.put("TT_CAL_TINT_DARK", cal_tint_dark);
+    w.put("TT_CAL_TINT_BLUE_WB", cal_tint_blue_wb);
+    w.put("TT_CAL_TINT_DARK_WB", cal_tint_dark_wb);
+    w.put("TT_CAL_TINT_DARK_MINUS", cal_tint_dark_minus);
     w.put("TT_CAL_CAMERA", cal_camera);
     w.put("TT_CAL_BLUE_MIX", cal_blue_mix);
     w.put("TT_MIX_HUE", mix_hue);

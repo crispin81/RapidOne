@@ -108,13 +108,70 @@ fn hs_curve(e: f32, amount: f32, m: u32, rising: bool) -> f32 {
     return signum(amount) * min(g, 4.0);
 }
 
+// pipeline::shadows_link
+fn shadows_link(shadows: f32, highlights: f32) -> f32 {
+    if shadows <= 0.0 { return 1.0; }
+    if highlights < 0.0 { return max(1.0 - P(T_SHADOWS_HIGHLIGHTS_LINK) * -highlights / 100.0, 0.0); }
+    return 1.0 + P(T_SHADOWS_HIGHLIGHTS_PLUS_LINK) * (1.0 - exp(-highlights / max(P(T_SHADOWS_HIGHLIGHTS_PLUS_LINK_WIDTH), 1.0)));
+}
+
+// pipeline::shadows_linked
+fn shadows_linked(e: f32, shadows: f32, highlights: f32, offset: f32) -> f32 {
+    var sm = T_SHADOWS_MINUS_MODEL;
+    if shadows > 0.0 { sm = T_SHADOWS_PLUS_MODEL; }
+    let link = shadows_link(shadows, highlights);
+    let own = hs_curve(e, shadows, sm, false);
+    if shadows <= 0.0 || highlights <= 0.0 { return link * own; }
+    let o = T_SHADOWS_HIGHLIGHTS_PLUS_MID;
+    var mid = P(o)
+        * (1.0 - exp(-highlights / max(P(T_SHADOWS_HIGHLIGHTS_PLUS_LINK_WIDTH), 1.0)))
+        * (1.0 - exp(-shadows / max(P(o + 3u), 1.0)))
+        * bump(e, P(o + 1u), max(P(o + 2u), 0.1));
+    let from_e = P(T_SHADOWS_HIGHLIGHTS_PLUS_MID_FADE);
+    let to_e = P(T_SHADOWS_HIGHLIGHTS_PLUS_MID_FADE + 1u);
+    if to_e > from_e { mid *= 1.0 - ramp(e, from_e, to_e); }
+    return own + (link - 1.0) * hs_curve(e + P(T_SHADOWS_HIGHLIGHTS_PLUS_LOCAL) * offset, shadows, sm, false) + mid;
+}
+
+// pipeline::highlights_plus_ease
+fn highlights_plus_ease(lift: f32, lifted: f32, highlights: f32) -> f32 {
+    let o = T_HIGHLIGHTS_PLUS_EASE;
+    if highlights <= 0.0 || P(o) <= 0.0 { return 0.0; }
+    return P(o) * min(lift, P(o + 3u)) * ramp(lifted, P(o + 1u), max(P(o + 2u), P(o + 1u) + 0.1));
+}
+
 // pipeline::highlights_weight
-fn highlights_weight(p: f32) -> f32 {
+fn highlights_weight(p: f32, plus: bool) -> f32 {
     let b = bump(p, P(T_HIGHLIGHTS_CENTRE), P(T_HIGHLIGHTS_WIDTH));
-    if P(T_HIGHLIGHTS_TAIL) > 0.0 && p < P(T_HIGHLIGHTS_CENTRE) {
+    if P(T_HIGHLIGHTS_TAIL) > 0.0 && (!plus || P(T_HIGHLIGHTS_TAIL_PLUS) > 0.5) && p < P(T_HIGHLIGHTS_CENTRE) {
         return max(b, P(T_HIGHLIGHTS_TAIL) * exp((p - P(T_HIGHLIGHTS_CENTRE)) / max(P(T_HIGHLIGHTS_TAIL_WIDTH), 0.1)));
     }
     return b;
+}
+
+// pipeline::highlights_recover
+fn highlights_recover(e: f32, highlights: f32) -> f32 {
+    let knee = P(T_HIGHLIGHTS_RECOVER + 1u);
+    let h = P(T_HIGHLIGHTS_RECOVER) * min(-highlights / 100.0, 1.0);
+    let d_full = P(T_HIGHLIGHTS_RECOVER + 2u) - knee;
+    if highlights >= 0.0 || h <= 0.0 || d_full <= 0.0 || e <= knee { return e; }
+    let x = (e - knee) / (d_full + h);
+    if x >= 1.0 { return e - h; }
+    return knee + d_full * (1.0 - powf(1.0 - x, (d_full + h) / d_full));
+}
+
+// pipeline::recover_colour
+fn recover_colour(c: vec3f, highlights: f32, offset: f32) -> vec3f {
+    if highlights >= 0.0 || P(T_HIGHLIGHTS_RECOVER) <= 0.0 { return c; }
+    let hi = max3(c);
+    if hi <= 1e-7 { return c; }
+    let e = log2(hi / 0.18) + P(T_HIGHLIGHTS_RECOVER + 3u) * offset;
+    let shift = highlights_recover(e, highlights) - e;
+    if shift >= 0.0 { return c; }
+    let g = exp2(shift);
+    let keep = g * exp2(P(T_HIGHLIGHTS_RECOVER + 4u) * shift);
+    let grey = (c.x + c.y + c.z) / 3.0;
+    return max(vec3f(grey * g) + (c - vec3f(grey)) * keep, vec3f(0.0));
 }
 
 // pipeline::monotone_curve through (0, 0), (x1, y1), (1, 1)
@@ -178,6 +235,7 @@ struct Chain {
     key: f32,
     wf: f32,
     wt: f32,
+    offset: f32,
 }
 
 fn band_pos(c: Chain, e: f32) -> f32 { return P(T_TONE_KEY_REF) + (e - P(T_TONE_KEY_REF)) * c.stretch; }
@@ -190,22 +248,27 @@ fn tone_chain(s: Tone, c: Chain, e0: f32) -> vec2f {
         if s.highlights < 0.0 { hm = T_HIGHLIGHTS_MINUS_MODEL; }
         e += hs_curve(e, s.highlights, hm, true);
         var link = 1.0;
-        if s.shadows > 0.0 { link = max(1.0 - P(T_SHADOWS_HIGHLIGHTS_LINK) * max(-s.highlights, 0.0) / 100.0, 0.0); }
+        link = shadows_link(s.shadows, s.highlights);
         var sm = T_SHADOWS_MINUS_MODEL;
         if s.shadows > 0.0 { sm = T_SHADOWS_PLUS_MODEL; }
         e += link * hs_curve(e, s.shadows, sm, false);
     } else {
-        e += strength(s.highlights, P(T_HIGHLIGHTS_PLUS), P(T_HIGHLIGHTS_MINUS))
-            * (highlights_weight(band_pos(c, e + c.at_hi)) + P(T_HIGHLIGHTS_GLOBAL) * ramp(c.key, P(T_HIGHLIGHTS_GLOBAL_FROM), P(T_HIGHLIGHTS_GLOBAL_FROM) + max(P(T_HIGHLIGHTS_GLOBAL_WIDTH), 0.1)));
+        let lift = strength(s.highlights, P(T_HIGHLIGHTS_PLUS), P(T_HIGHLIGHTS_MINUS))
+            * (highlights_weight(band_pos(c, e + c.at_hi), s.highlights > 0.0) + P(T_HIGHLIGHTS_GLOBAL) * ramp(c.key, P(T_HIGHLIGHTS_GLOBAL_FROM), P(T_HIGHLIGHTS_GLOBAL_FROM) + max(P(T_HIGHLIGHTS_GLOBAL_WIDTH), 0.1)));
+        e += lift - highlights_plus_ease(lift, e + lift, s.highlights);
+        if on(T_SHADOWS_ADAPTIVE) {
+            e += shadows_linked(e, s.shadows, s.highlights, c.offset);
+        } else {
         var sh = s.shadows;
         if s.shadows > 0.0 && P(T_SHADOWS_POW) != 1.0 { sh = 100.0 * powf(s.shadows / 100.0, P(T_SHADOWS_POW)); }
         let sp = band_pos(c, e + c.at_lo);
         var sw = P(T_SHADOWS_WIDTH);
         if sh > 0.0 && P(T_SHADOWS_PLUS_WIDTH_LO) > 0.0 && sp < P(T_SHADOWS_CENTRE) { sw = P(T_SHADOWS_PLUS_WIDTH_LO); }
         var link = 1.0;
-        if sh > 0.0 { link = max(1.0 - P(T_SHADOWS_HIGHLIGHTS_LINK) * max(-s.highlights, 0.0) / 100.0, 0.0); }
+        link = shadows_link(sh, s.highlights);
         e += link * strength(sh, P(T_SHADOWS_PLUS), P(T_SHADOWS_MINUS))
             * (bump(sp, P(T_SHADOWS_CENTRE), sw) + P(T_SHADOWS_GLOBAL) * (1.0 - ramp(c.key, P(T_SHADOWS_GLOBAL_FROM), P(T_SHADOWS_GLOBAL_FROM) + max(P(T_SHADOWS_GLOBAL_WIDTH), 0.1))));
+        }
     }
     if on(T_WB_CURVE) {
         let ew = whites_curve(e, s.whites);
@@ -239,6 +302,7 @@ fn tone_bands_span(c: vec3f, s: Tone, offset: f32, key: f32, span: f32) -> vec3f
     var ch: Chain;
     ch.stretch = powf(P(T_TONE_SPAN_REF) / max(span, 1.0), P(T_TONE_SPAN));
     ch.key = key;
+    ch.offset = offset;
     if on(T_TONE_MINMAX) {
         let o = P(T_TONE_LOCAL) * offset;
         let ow = P(T_TONE_LOCAL_WB) * offset;
@@ -274,23 +338,30 @@ fn tone_bands_span(c: vec3f, s: Tone, offset: f32, key: f32, span: f32) -> vec3f
         if lo > 1e-7 { let e = log2(lo / 0.18); nl = lo * exp2(tone_chain(s, ch, e).x - e); }
         var out: vec3f;
         if hi - lo < 1e-9 { out = vec3f(nh); } else { out = nl + (nh - nl) * (p - lo) / (hi - lo); }
-        return ap3(M(K_PP_FROM), out);
+        return ap3(M(K_PP_FROM), recover_colour(out, s.highlights, offset));
     }
     let r = tone_chain(s, ch, start);
     let ev = r.x;
     let scale = exp2(ev - start);
-    if P(T_TONE_CHROMA) == 0.0 { return c * scale; }
+    if P(T_TONE_CHROMA) == 0.0 { return recover_colour(c * scale, s.highlights, offset); }
     let keep = exp2(r.y - start) * powf(exp2(ev - r.y), 1.0 - P(T_TONE_CHROMA));
-    return max(l * scale + (c - l) * keep, vec3f(0.0));
+    return recover_colour(max(l * scale + (c - l) * keep, vec3f(0.0)), s.highlights, offset);
 }
 
 // pipeline::contrast_at's `map`
-fn contrast_map(v: f32, k: f32, pivot: f32) -> f32 {
+fn contrast_map(v: f32, k: f32, pivot: f32) -> f32 { return contrast_map_at(v, k, pivot, 0.0, 0.0); }
+
+// `share` of the near-white ease is read at `sev` (stops over grey), the rest at `v` itself.
+fn contrast_map_at(v: f32, k: f32, pivot: f32, sev: f32, share: f32) -> f32 {
     if v <= 1e-6 { return v; }
     let ev = log2(v / 0.18);
     let d = ev - pivot;
     if d > 0.0 {
-        let fade = 1.0 - ramp(ev, P(T_CONTRAST_FADE_FROM), P(T_CONTRAST_FADE_TO));
+        var fade = 1.0 - ramp(ev, P(T_CONTRAST_FADE_FROM), P(T_CONTRAST_FADE_TO));
+        if k > 1.0 {
+            let own = ramp(ev, P(T_CONTRAST_PLUS_FADE_FROM), P(T_CONTRAST_PLUS_FADE_TO));
+            fade *= 1.0 - (own + (ramp(sev, P(T_CONTRAST_PLUS_FADE_FROM), P(T_CONTRAST_PLUS_FADE_TO)) - own) * share);
+        }
         let kk = 1.0 + (k - 1.0) * P(T_CONTRAST_BRIGHT) * fade;
         return v * exp2(pivot + d * kk - ev);
     }
@@ -306,6 +377,18 @@ fn contrast_map(v: f32, k: f32, pivot: f32) -> f32 {
         off = k * f + (to - f) * (k + 1.0) / 2.0 + (a - to);
     }
     return v * exp2(pivot - off - ev);
+}
+
+// pipeline::warm_share
+fn warm_share(c0: vec3f) -> f32 {
+    let c = max(c0, vec3f(0.0));
+    let hi = max(c.x, c.y);
+    if c.z >= min(c.x, c.y) || hi <= 1e-6 { return 0.0; }
+    var hue: f32;
+    if c.x >= c.y { hue = (c.y - c.z) / (c.x - c.z); } else { hue = 2.0 - (c.x - c.z) / (c.y - c.z); }
+    return ramp(1.0 - c.z / hi, P(T_CONTRAST_PLUS_FADE_SAT_FROM), P(T_CONTRAST_PLUS_FADE_SAT_TO))
+        * ramp(hue, P(T_CONTRAST_PLUS_FADE_HUE_FROM), P(T_CONTRAST_PLUS_FADE_HUE_TO))
+        * (1.0 - ramp(hue, P(T_CONTRAST_PLUS_FADE_HUE_END_FROM), P(T_CONTRAST_PLUS_FADE_HUE_END_TO)));
 }
 
 // pipeline::contrast_at
@@ -328,7 +411,10 @@ fn contrast_at(c0: vec3f, amount: f32, key: f32) -> vec3f {
         let nl = contrast_map(max(lo, 0.0), k, pivot);
         var out: vec3f;
         if P(T_CONTRAST_RGB) > 2.5 {
-            out = vec3f(contrast_map(max(c.x, 0.0), k, pivot), contrast_map(max(c.y, 0.0), k, pivot), contrast_map(max(c.z, 0.0), k, pivot));
+            var sev = 0.0;
+            var share = 0.0;
+            if amount > 0.0 && P(T_CONTRAST_PLUS_FADE_SHARED) > 0.5 { sev = log2(hi / 0.18); share = warm_share(c); }
+            out = vec3f(contrast_map_at(max(c.x, 0.0), k, pivot, sev, share), contrast_map_at(max(c.y, 0.0), k, pivot, sev, share), contrast_map_at(max(c.z, 0.0), k, pivot, sev, share));
         } else if hi - lo < 1e-9 {
             out = vec3f(nh);
         } else {

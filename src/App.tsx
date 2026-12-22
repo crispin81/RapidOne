@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import "./moduleTweaks.css";
-import { ALL_SLIDERS, ASTRO_SLIDERS, defaultsFor, formatValue, nudge, panelForKey, SLIDER_GROUPS, SUBJECT_SLIDERS, type Adjustments, type SliderDef } from "./adjustments";
+import { ALL_SLIDERS, ASTRO_SLIDERS, defaultsFor, formatValue, isFinishedPicture, nudge, panelForKey, SLIDER_GROUPS, SUBJECT_SLIDERS, type Adjustments, type SliderDef } from "./adjustments";
 import { DEFAULT_PICKS, MIXER_HOLD, holdTarget, tapPick, type PanelPicks } from "./panelKeys";
 import {
   adobeColorAvailable,
@@ -82,6 +82,8 @@ import {
   removalAvailable,
   removalModes,
   freeRemoveGpu,
+  gpuMemoryLow,
+  gpuRemoveTryAnyway,
   setRemovalMode,
   type RemovalMode,
   type RemovalModes,
@@ -110,15 +112,13 @@ import {
   setRatingAndPick,
   setLabel,
   engineSettingsFrom,
-  DEFAULT_PROFILE,
+  defaultProfile,
   type LightroomSettings,
   type ProfileId,
   type RenderSettings,
   pickColour,
   astroStretchPreview,
   astroStretchPresets,
-  astroAccess,
-  astroAccessTry,
   astroStretchRender,
   astroStretchDetail,
   astroKeepFits,
@@ -127,6 +127,7 @@ import {
   astroAlignStacks,
   astroCombineRgb,
   astroCombineSho,
+  astroSplitHo,
   astroFolderStacks,
   astroStackKind,
   upscalerStatus,
@@ -138,7 +139,7 @@ import {
   type UpscaleFactor,
   type UpscalerStatus,
 } from "./api";
-import { applyLightroom, describeApplied, parsePreset, presetWarnings, presetFromLightroom, presetFromState, presetText, type RapidPreset } from "./preset";
+import { applyLightroom, describeApplied, parsePreset, presetWarnings, presetFromLightroom, presetFromPhoto, presetFromState, presetText, type RapidPreset } from "./preset";
 import PresetMenu, { type PresetScope } from "./components/PresetMenu";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu";
 import { AlertTriangle } from "lucide-react";
@@ -146,6 +147,7 @@ import { Check, Loader2, Maximize2, RotateCcw, Star, Trash2 } from "lucide-react
 import { LABELS, labelForKey } from "./labels";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import AutoStyleMenu, { type AutoStyleScope } from "./components/AutoStyleMenu";
 import DenoiseMenu from "./components/DenoiseMenu";
@@ -176,7 +178,7 @@ import { ASTRO_MODES, MODES, type Mode } from "./components/ModeSwitch";
 import { HOME_MODES, HomeModeContext, hiddenIn, shownOnlyInAstro, type AstroTab, type EditPart, type HomeMode, type HomeModeState } from "./astroMode";
 import StretchPanel from "./components/AstroTab";
 import MergeDialog, { mergeProblem, mergeResultOf, type MergeResult, type MergeRow } from "./components/MergeDialog";
-import { isTiffPath, migrateStretchSettings, outsideTiffPaused, STRETCH_CHOICES, STRETCH_FILE_EXTENSIONS, STRETCH_FILE_FILTER, STRETCH_TAKES_OUTSIDE_TIFFS, STRETCH_NEUTRALS, STRETCH_PRESETS, stretchParams, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "./stretch";
+import { isTiffPath, migrateStretchSettings, outsideTiffPaused, STRETCH_CHOICES, STRETCH_FILE_EXTENSIONS, STRETCH_FILE_FILTER, STRETCH_TAKES_OUTSIDE_TIFFS, STRETCH_NEUTRALS, STRETCH_PRESETS, stretchParams, turnImage, turnOf, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "./stretch";
 import StackTab from "./components/StackTab";
 import { NEW_STACK, type StackResult, type StackSession } from "./stack";
 import { RapidCulling } from "rapidculling/ui";
@@ -197,7 +199,7 @@ import TifLayersPanel from "./components/TifLayersPanel";
 import FlyThroughDialog from "./components/FlyThroughDialog";
 import BokehBrushOverlay from "./components/BokehBrushOverlay";
 import ViewSwitch, { folderFor, viewOf, type FolderViews } from "./components/ViewSwitch";
-import { editFromSnapshot, editHasContent, parseSidecar, sidecarText, snapshotFromEdit, type PhotoLook, type SidecarFile } from "./sidecar";
+import { editFromSnapshot, editHasContent, parseSidecar, PROFILE_ON_FINISHED, sidecarText, snapshotFromEdit, type PhotoLook, type SidecarFile } from "./sidecar";
 import { IS_MAC, keyLabel } from "./macKeys";
 import { newHistory, recordChange, redo, undo, withEntry, type History, type Snapshot } from "./history";
 import type { FullPreview, PhotoInfo, ScanProgress, ViewerImage } from "./types";
@@ -209,6 +211,7 @@ import RenderPanel, { VideoFrameOverlay, type RenderState } from "./components/T
 import TimelapseTimeline, { type TimelineLine } from "./components/TimelapseTimeline";
 import { TimelapseSwitch } from "./components/TimelapseSwitch";
 import { useClickOff } from "./useClickOff";
+import { HOME_BACKDROP } from "./homeBackdrops";
 import { loadAstroTunnelImage, saveAstroTunnelImage, type AstroTunnelImage } from "./astroTunnel";
 
 /** The TIF layers' top entry (Chris, 11 Dec): edits the layers as put together. */
@@ -262,11 +265,13 @@ const STRETCH_FOLDER_KEY = "rapidone.astro.stretchFolder";
 const ASTRO_SUFFIX = ".astro";
 /** Timelapse remembers its own last folder and frame too (plan, 15 Dec), so photography's are never touched. */
 const TIMELAPSE_SUFFIX = ".timelapse";
+/** The ending of a mode's own "last folder" and "last photo" keys: photography's have none. */
+const suffixOf = (m: HomeMode) => (m === "astro" ? ASTRO_SUFFIX : m === "timelapse" ? TIMELAPSE_SUFFIX : "");
+/** Timelapse's home picture (Chris, 16 Dec): the first frame of the last timelapse folder opened. */
+const TIMELAPSE_FIRST_FRAME_KEY = "rapidone.timelapse.firstFrame";
 /** The home screen's last mode (photography / astro), so the next launch opens in it. */
-/** Astro's testing access (Chris, 8 Dec): checked on the Rust side, which holds only the code's fingerprint;
- *  entered once on this computer. Release Christmas Eve 2026. */
-const ASTRO_ACCESS_KEY = "rapidone.astro.access";
-/** Timelapse's testing access (Chris, 16 Dec), as astro's: checked on the Rust side, entered once on this computer. */
+/** Timelapse's testing access (Chris, 16 Dec): checked on the Rust side, which holds only the code's fingerprint;
+ *  entered once on this computer. (Astro's was removed for its release, Chris, 22 Dec.) */
 const TIMELAPSE_ACCESS_KEY = "rapidone.timelapse.access";
 const HOME_MODE_KEY = "rapidone.homeMode";
 const STACK_SESSION_KEY = "rapidone.astro.stackSession";
@@ -318,6 +323,11 @@ const BEFORE_KEEPS = new Set([
 
 export default function App() {
   const [folder, setFolder] = useState<string | null>(null);
+  // Which mode's memory the open folder was opened under (memorySuffix's value then): no mode shows
+  // another's folder or picture on its home screen (Chris, 16 Dec for timelapse; 22 Dec for all three).
+  const [folderSuffix, setFolderSuffix] = useState("");
+  const openFolderSuffix = useRef<string | null>(null);
+  openFolderSuffix.current = folder === null ? null : folderSuffix;
   const [photosByPath, setPhotosByPath] = useState<Record<string, PhotoInfo>>({});
   const [currentPath, setCurrentPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<ViewerImage | null>(null);
@@ -419,6 +429,11 @@ export default function App() {
   const [cropAspect, setCropAspect] = useState("Free");
   // The user has added Adobe Color (Lightroom edits asking for it use theirs).
   const [adobeAvailable, setAdobeAvailable] = useState(false);
+  // The starting profile for a photo with none chosen: Adobe Color once the user has it, else Shinobi
+  // Colour (Chris, 20 Dec 2026). A ref too, for callbacks that build settings when they're called.
+  const startProfile = defaultProfile(adobeAvailable);
+  const startProfileRef = useRef(startProfile);
+  startProfileRef.current = startProfile;
   // Profiles the user added (Documents/RapidOne/Profiles).
   const [userProfilesList, setUserProfilesList] = useState<UserProfile[]>([]);
   const refreshUserProfiles = useCallback(() => {
@@ -470,8 +485,7 @@ export default function App() {
   const [homeMode, setHomeModeRaw] = useState<HomeMode>(() => {
     try {
       const saved = localStorage.getItem(HOME_MODE_KEY);
-      // Astro only once its testing code has been entered on this computer (Chris, 8 Dec).
-      if (saved === "astro" && localStorage.getItem(ASTRO_ACCESS_KEY) !== "1") return "photography";
+      // Timelapse only once its testing code has been entered on this computer (Chris, 16 Dec).
       if (saved === "timelapse" && localStorage.getItem(TIMELAPSE_ACCESS_KEY) !== "1") return "photography";
       return HOME_MODES.find((m) => m.id === saved && m.ready)?.id ?? "photography";
     } catch {
@@ -483,7 +497,7 @@ export default function App() {
   const timelapse = homeMode === "timelapse";
   // Which last folder / photo to remember and resume: photography's, or astro's or timelapse's own.
   const memorySuffix = useRef("");
-  memorySuffix.current = astro ? ASTRO_SUFFIX : timelapse ? TIMELAPSE_SUFFIX : "";
+  memorySuffix.current = suffixOf(homeMode);
   // Astro mode's rules: the parts of Edit it hides (the list is ASTRO_HIDES in astroMode.tsx).
   const hidden = (part: EditPart) => hiddenIn(homeMode, part);
   // Astro's TIF layers (Chris, 6 Dec; astroMode.tsx ASTRO_ADDS): Stretch's layered TIFF, each layer
@@ -550,6 +564,27 @@ export default function App() {
       return next;
     });
   }, []);
+  // How far each rendered TIFF was turned by Stretch's rotate buttons (quarter turns; not listed: none), so
+  // Before lines up when stretching it again from its FITS, which is never turned.
+  const [renderedTurns, setRenderedTurns] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("rapidone.astro.renderedTurns") ?? "{}") ?? {};
+    } catch {
+      return {};
+    }
+  });
+  const markRenderedTurn = useCallback((tif: string, quarter: number) => {
+    if (!quarter) return;
+    setRenderedTurns((m) => {
+      const next = { ...m, [tif]: quarter };
+      try {
+        localStorage.setItem("rapidone.astro.renderedTurns", JSON.stringify(next));
+      } catch {
+        // No storage: only this session.
+      }
+      return next;
+    });
+  }, []);
   // Stretch working from a kept FITS rather than the picture selected (its rendered TIFF).
   const [stretchSource, setStretchSource] = useState<string | null>(null);
   // A stack to open in Stretch with every setting reset (set when going back from Edit).
@@ -558,7 +593,7 @@ export default function App() {
   const [stretchReturn, setStretchReturn] = useState<{ tif: string; fits: string | null } | null>(null);
   // The question asked on the way from Stretch to Stack (a new stack): the picture being stretched.
   const [stackAsk, setStackAsk] = useState<string | null>(null);
-  const [stretchView, setStretchView] = useState<{ path: string; url: string; width: number; height: number } | null>(null);
+  const [stretchView, setStretchView] = useState<{ path: string; url: string; width: number; height: number; quarter: number } | null>(null);
   // The 32-bit FITS copy is always kept on the move to Edit now (Chris, 1 Dec): no tick box.
   // Stack's session: what was shot, the frames added, the settings (nothing stacked yet).
   // Stack's choices and folders (Deep space / Landscape, Manual / Smart scope, the setup, the folders
@@ -684,22 +719,33 @@ export default function App() {
   }, []);
   // The start screen's picture: the last photo worked on, from its folder's
   // cache; undefined (the Isle of Skye default) if there's none or it's gone.
+  // Timelapse's is its own (Chris, 16 Dec): the first frame of the last timelapse folder, never
+  // photography's photo; the default picture until a timelapse folder has been opened.
   const [startImage, setStartImage] = useState<string | undefined>();
+  // Looked up again at each change of mode, so photography's is the last photo open there this session,
+  // not the one from before the app started (Chris, 22 Dec). Astro doesn't use it (astroTunnel, below).
   useEffect(() => {
     let last: string | null = null;
     try {
-      last = localStorage.getItem(LAST_PHOTO_KEY);
+      last = localStorage.getItem(homeMode === "timelapse" ? TIMELAPSE_FIRST_FRAME_KEY : LAST_PHOTO_KEY);
     } catch {
       // No storage: keep the default picture.
     }
+    setStartImage(undefined);
     if (!last) return;
+    let live = true;
     cachedPreview(last)
-      .then((c) => c && setStartImage(c.preview.imageBase64))
+      .then((c) => live && c && setStartImage(c.preview.imageBase64))
       .catch(() => {});
-  }, []);
+    return () => {
+      live = false;
+    };
+  }, [homeMode]);
   // Resume last session (the home screen's second choice on a fresh start): the
   // folder and photo of last time, opened again.
-  const [lastFolders] = useState<{ photography: string | null; astro: string | null; timelapse: string | null }>(() => {
+  // Kept up to date as folders are opened (each mode its own), so a mode switched to later in the session
+  // offers its own folder, not the one it had at start-up.
+  const [lastFolders, setLastFolders] = useState<{ photography: string | null; astro: string | null; timelapse: string | null }>(() => {
     try {
       return {
         photography: localStorage.getItem(LAST_FOLDER_KEY),
@@ -905,7 +951,7 @@ export default function App() {
   // Stretch shows Edit's library, filmstrip and viewer (Chris, 1 Dec), with its own panel.
   const editLayout = mode === "edit" || mode === "stretch";
   // The stack Stretch has open was shot through a dual-band filter (its HOO default, for Reset all adjustments).
-  const [stretchDualBand, setStretchDualBand] = useState<{ for: string; dual: boolean; sho?: boolean; seestar?: boolean; so?: boolean } | null>(null);
+  const [stretchDualBand, setStretchDualBand] = useState<{ for: string; dual: boolean; sho?: boolean; seestar?: boolean; so?: boolean; broadband?: boolean } | null>(null);
   // A colour stack whose header doesn't say how it was shot (Chris, 15 Dec: "so it only shows the default if it's
   // certain, otherwise a question"): HO when its stars say so for certain (`astro_type_guess`), else asked.
   const [stretchGuess, setStretchGuess] = useState<{ for: string; pick: "ho" | "broadband" | null; reason: string } | null>(null);
@@ -929,10 +975,11 @@ export default function App() {
       .then(async (p) => {
         if (!live) return;
         // A dual-band stack (its FITS FILTER: a Seestar's LP, a Dwarf's HO …) opens as HO (`colourTypeOf`).
-        setStretchDualBand({ for: here, dual: p.dualBand, sho: Boolean(p.sho), seestar: Boolean(p.seestar), so: Boolean(p.soOnly) });
+        setStretchDualBand({ for: here, dual: p.dualBand, sho: Boolean(p.sho), seestar: Boolean(p.seestar), so: Boolean(p.soOnly), broadband: Boolean(p.broadband) });
         // An SO (SII + OIII) stack alone (Chris, 15 Dec): no colour type is what it is, so Colour stays off.
         if (p.soOnly) setNotice(`${here.split(/[\\/]/).pop()} is an SII + OIII (SO) stack: on its own it has no colour type here. Import and merge it with its HO stack for SHO.`);
-        if (p.dualBand || p.sho || p.soOnly) return;
+        // Broadband for certain (Chris, 17 Dec): nothing to guess or ask.
+        if (p.dualBand || p.sho || p.soOnly || p.broadband) return;
         // No filter in the file: its stars, picked only when certain, else asked (once per file, unless a type was
         // already picked for it).
         const g = await astroTypeGuess(here).catch(() => null);
@@ -966,7 +1013,19 @@ export default function App() {
   // An SO stack alone: no colour type offered (Colour off), until it's merged with its HO stack.
   const soOnlyHere = Boolean(stretchPath && stretchDualBand?.for === stretchPath && stretchDualBand.so);
   // What the renders get: Colour off for an SO stack alone (the choices themselves left as they are).
-  const stretchChoicesHere = useMemo(() => (soOnlyHere ? { ...stretchChoices, colourOff: true } : stretchChoices), [soOnlyHere, stretchChoices]);
+  // Broadband for certain (`broadband_filter`: UV/IR-cut or Dwarf Astro FILTER, Combine's RGB / LRGB, picked as
+  // broadband in Stack): Broadband only (Chris, 17 Dec), whatever type was saved for it.
+  const broadbandHere = Boolean(stretchPath && stretchDualBand?.for === stretchPath && stretchDualBand.broadband);
+  // Without the rotate buttons' turn: a turn mustn't ask the engine for anything (it's put on what's shown, below).
+  const choicesKey = JSON.stringify({ ...stretchChoices, quarter: undefined });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stretchLook = useMemo<StretchChoices>(() => ({ ...stretchChoices, quarter: undefined }), [choicesKey]);
+  const turnRef = useRef(0);
+  turnRef.current = turnOf(stretchChoices.quarter);
+  const stretchChoicesHere = useMemo(
+    () => (soOnlyHere ? { ...stretchLook, colourOff: true } : broadbandHere && stretchLook.colourType && stretchLook.colourType !== "broadband" ? { ...stretchLook, colourType: "broadband" as const } : stretchLook),
+    [soOnlyHere, broadbandHere, stretchLook],
+  );
   // Add lines (Chris, 9 Dec): OIII and SII stacks beside the colour one, without a full Ha + OIII set.
   const linesFound = useMemo(() => {
     const here = stretchPath;
@@ -1010,6 +1069,8 @@ export default function App() {
             // Unlinked and Keep colours are gone (Chris, 9 Dec): a stack saved on either opens on Normal.
             else if (f.preset === "unlinked" || f.preset === "colours") setStretchPreset("linked");
           }
+          // Never opened in Stretch before: the way up it was shot, not the last stack's turn.
+          if (!f) setStretchChoices((c) => (c.quarter ? { ...c, quarter: 0 } : c));
         } catch {
           // An unreadable file: Stretch starts as it is.
         }
@@ -1043,7 +1104,7 @@ export default function App() {
     let live = true;
     const t = window.setTimeout(() => {
       setStretchBusy(true);
-      const params = stretchParams(stretch, stretchChoicesHere, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere);
+      const params = stretchParams(stretch, { ...stretchChoicesHere, quarter: turnRef.current }, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere);
       const hooKey = [stretchPath, params.gradient, params.bgAi, params.bgSmoothing, params.deblurStars, params.noiseAi, params.noiseStrength, params.starnetUpsample].join("|");
       const dual = params.palette === "hoo" || params.palette === "hubble";
       // No quick first look any more (Chris, 9 Dec: the simple HOO came up pink and lost the Hubble look):
@@ -1052,7 +1113,7 @@ export default function App() {
       const show = (p: { histogram: number[]; url: string; width: number; height: number }) => {
         if (!live) return;
         setStretchHistogram(p.histogram);
-        setStretchView({ path: currentPath ?? stretchPath, url: p.url, width: p.width, height: p.height });
+        setStretchView({ path: currentPath ?? stretchPath, url: p.url, width: p.width, height: p.height, quarter: params.quarter });
       };
       const full = () =>
         astroStretchPreview(stretchPath, params).then((p) => {
@@ -1067,7 +1128,7 @@ export default function App() {
       live = false;
       window.clearTimeout(t);
     };
-  }, [mode, stretchPreviewOn, currentPath, stretchPath, stretchPreset, stretch, stretchChoices, stretchChoicesHere, haFound, nbSet, linesFound, dualBandHere, shoFileHere, seestarHere]);
+  }, [mode, stretchPreviewOn, currentPath, stretchPath, stretchPreset, stretch, stretchChoicesHere, haFound, nbSet, linesFound, dualBandHere, shoFileHere, seestarHere]);
   // Stretch's six preset thumbnails (Chris, 7 Dec), redone when anything before the stretch changes; while
   // the Levels follow the preset, they take the picked preset's black point and midtones.
   const [presetThumbs, setPresetThumbs] = useState<{ id: string; black: number; midtones: number; url: string }[] | null>(null);
@@ -1101,10 +1162,83 @@ export default function App() {
     // Only what comes before the stretch: picking a preset or moving Levels doesn't redo them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, stretchPath, upstreamKey]);
-  const viewerPreview: ViewerImage | null =
-    mode === "stretch" && stretchPreviewOn && stretchView && stretchView.path === currentPath
-      ? { path: stretchView.path, imageBase64: stretchView.url, width: stretchView.width, height: stretchView.height, source: "engine" }
-      : preview;
+  // The picture Stretch shows, before its turn: the engine's stretched one, or the linear stack while the first is
+  // being made. `turnIn`: the turn it has in it already (the engine puts on the one set when it was asked; a TIFF
+  // Stretch rendered, stretched again from its FITS, has its own).
+  const linearTurn = currentPath && currentPath !== stretchPath ? (renderedTurns[currentPath] ?? 0) : 0;
+  const stretchBase: { image: ViewerImage; turnIn: number } | null =
+    mode !== "stretch"
+      ? null
+      : stretchPreviewOn && stretchView && stretchView.path === currentPath
+        ? { image: { path: stretchView.path, imageBase64: stretchView.url, width: stretchView.width, height: stretchView.height, source: "engine" }, turnIn: stretchView.quarter }
+        : preview && preview.path === currentPath
+          ? { image: preview, turnIn: linearTurn }
+          : null;
+  // A turn is put on the picture already on screen, here, never by asking the engine again (Chris, 22 Dec: "graxpert
+  // seems to hold it up"): a new preview waits for any GraXpert run under way.
+  const wantTurn = turnOf(stretchChoices.quarter);
+  const turnBy = stretchBase ? turnOf(wantTurn - stretchBase.turnIn) : 0;
+  const turnSrc = stretchBase && turnBy !== 0 ? stretchBase.image.imageBase64 : null;
+  const [turnedView, setTurnedView] = useState<{ of: string; by: number; src: string | null } | null>(null);
+  useEffect(() => {
+    if (!turnSrc) {
+      setTurnedView(null);
+      return;
+    }
+    let live = true;
+    turnImage(turnSrc, turnBy)
+      .then((src) => live && setTurnedView({ of: turnSrc, by: turnBy, src }))
+      // Couldn't be turned here: shown as it is, rather than nothing new ever showing.
+      .catch(() => live && setTurnedView({ of: turnSrc, by: turnBy, src: null }));
+    return () => {
+      live = false;
+    };
+  }, [turnSrc, turnBy]);
+  // Until the turned one is ready (a moment), what was on screen stays.
+  const lastStretchShown = useRef<{ image: ViewerImage; turn: number } | null>(null);
+  const turnedHere = turnedView && turnedView.of === turnSrc && turnedView.by === turnBy ? turnedView : null;
+  const stretchShown: { image: ViewerImage; turn: number } | null = !stretchBase
+    ? null
+    : turnBy === 0 || (turnedHere && !turnedHere.src)
+      ? { image: stretchBase.image, turn: stretchBase.turnIn }
+      : turnedHere?.src
+        ? {
+            image: {
+              ...stretchBase.image,
+              imageBase64: turnedHere.src,
+              ...(turnBy % 2 ? { width: stretchBase.image.height, height: stretchBase.image.width } : {}),
+            },
+            turn: wantTurn,
+          }
+        : lastStretchShown.current?.image.path === currentPath
+          ? lastStretchShown.current
+          : { image: stretchBase.image, turn: stretchBase.turnIn };
+  useEffect(() => {
+    lastStretchShown.current = stretchShown;
+  });
+  const viewerPreview: ViewerImage | null = stretchShown ? stretchShown.image : preview;
+  // The turn of the picture on screen: the zoomed-in part is asked for at this one, so it never lands on a picture
+  // still the old way up.
+  const shownTurn = stretchShown ? stretchShown.turn : wantTurn;
+  // Stretch's Before (the linear stack, as Edit's engine shows it) turned to match After.
+  const beforeTurn = turnOf(shownTurn - linearTurn);
+  const beforeSrc = mode === "stretch" && preview && currentPath && preview.path === currentPath ? preview.imageBase64 : null;
+  const [turnedBefore, setTurnedBefore] = useState<{ of: string; turn: number; src: string } | null>(null);
+  useEffect(() => {
+    if (!beforeSrc || beforeTurn === 0) {
+      setTurnedBefore(null);
+      return;
+    }
+    let live = true;
+    turnImage(beforeSrc, beforeTurn)
+      .then((src) => live && setTurnedBefore({ of: beforeSrc, turn: beforeTurn, src }))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [beforeSrc, beforeTurn]);
+  const stretchBefore =
+    beforeTurn === 0 ? (preview?.imageBase64 ?? null) : turnedBefore && turnedBefore.of === beforeSrc && turnedBefore.turn === beforeTurn ? turnedBefore.src : null;
   // The handover ends once the TIFF is open with its own preview (or on any error: stretchRendering ends).
   useEffect(() => {
     if (!handover) return;
@@ -1132,7 +1266,9 @@ export default function App() {
   const curves = (currentPath && curvesByPath[currentPath]) || DEFAULT_CURVES;
   const grade = (currentPath && gradeByPath[currentPath]) || DEFAULT_GRADE;
   const mixer = (currentPath && mixerByPath[currentPath]) || DEFAULT_MIXER;
-  const profile = (currentPath && profileByPath[currentPath]) || DEFAULT_PROFILE;
+  const profile = (currentPath && profileByPath[currentPath]) || startProfile;
+  // A profile picked for this TIFF, FITS or JPEG in astro Edit (sidecar.ts PROFILE_ON_FINISHED).
+  const profileIsOnFinished = Boolean(currentPath && isFinishedPicture(currentPath) && edits[currentPath]?.[PROFILE_ON_FINISHED]);
   const crop = (currentPath && cropByPath[currentPath]) || NO_CROP;
   const removals = (currentPath && removalsByPath[currentPath]) || NO_REMOVALS;
   const gradients = (currentPath && gradientsByPath[currentPath]) || NO_GRADIENTS;
@@ -1307,7 +1443,8 @@ export default function App() {
       // Timelapse: editing the frame on screen makes it a keyframe (no question asked).
       onFrameEdited.current(path);
       try {
-        localStorage.setItem(LAST_PHOTO_KEY + memorySuffix.current, path);
+        // Under the mode its folder was opened in, whichever the home screen is on.
+        localStorage.setItem(LAST_PHOTO_KEY + (openFolderSuffix.current ?? memorySuffix.current), path);
       } catch {
         // Not fatal: the start screen just shows the default picture.
       }
@@ -1405,6 +1542,8 @@ export default function App() {
     }
   }, []);
   // What's copied, and whether it has been pasted since (the Paste button glows until then).
+  // The Mac menu bar's Edit → Copy opens the Copy settings menu: a count CopyPasteMenu watches.
+  const [copyMenuAsk, setCopyMenuAsk] = useState(0);
   const [copied, setCopied] = useState<{ from: string; snap: Snapshot; groups: string[]; pasted?: boolean } | null>(null);
   // After a paste onto several photos, each is brought up to date in the background as a
   // learned look's photos are (prepareFull), and editing carries on: nothing is locked, at any
@@ -1436,7 +1575,7 @@ export default function App() {
       return engineSettingsFrom(
         { ...defaultsFor(path), ...shot, ...s.edits } as Adjustments,
         Boolean(shot),
-        s.profile ?? DEFAULT_PROFILE,
+        s.profile ?? startProfileRef.current,
         s.mixer ?? DEFAULT_MIXER,
         s.curves ?? DEFAULT_CURVES,
         s.grade ?? DEFAULT_GRADE,
@@ -1488,7 +1627,7 @@ export default function App() {
     const plain = engineSettingsFrom(
       { ...defaultsFor(path), ...shot, ...geometry } as Adjustments,
       Boolean(shot),
-      DEFAULT_PROFILE,
+      startProfileRef.current,
       DEFAULT_MIXER,
       DEFAULT_CURVES,
       DEFAULT_GRADE,
@@ -2128,7 +2267,7 @@ export default function App() {
       return engineSettingsFrom(
         { ...defaultsFor(path), ...shot, ...s.edits } as Adjustments,
         Boolean(shot),
-        s.profile ?? DEFAULT_PROFILE,
+        s.profile ?? startProfileRef.current,
         s.mixer ?? DEFAULT_MIXER,
         s.curves ?? DEFAULT_CURVES,
         s.grade ?? DEFAULT_GRADE,
@@ -2287,8 +2426,20 @@ export default function App() {
   // The last removal, for Try again: the same request with the next seed
   // (the model's next version), replacing it in place.
   const [lastRemove, setLastRemove] = useState<{ path: string; file: string; seed: number; run: (seed: number) => Promise<Removal> } | null>(null);
+  // GPU (Smarter) found too little free graphics memory: the removal it was asked for, to run again
+  // on the CPU or anyway (21 Dec). Other programs are never named here (no product names in the app).
+  const [gpuLow, setGpuLow] = useState<{
+    needMb: number;
+    freeMb: number;
+    totalMb: number;
+    path: string;
+    run: (seed: number) => Promise<Removal>;
+    seed: number;
+    replace?: string;
+  } | null>(null);
   const runRemove = useCallback(
     async (path: string, run: (seed: number) => Promise<Removal>, seed = 0, replace?: string) => {
+      setGpuLow(null);
       setRemoveBusy(true);
       try {
         const r = await run(seed);
@@ -2300,7 +2451,10 @@ export default function App() {
         });
         setLastRemove({ path, file: r.file, seed, run });
       } catch (e) {
-        setError(`Remove failed: ${e}`);
+        // Not enough free graphics memory for GPU (Smarter): asked instead of failing (vram.rs).
+        const low = gpuMemoryLow(e);
+        if (low) setGpuLow({ ...low, path, run, seed, replace });
+        else setError(`Remove failed: ${e}`);
       } finally {
         setRemoveBusy(false);
         // GPU (Smarter) may now be on the graphics card: the Remove bar's "GPU OFF".
@@ -2660,6 +2814,9 @@ export default function App() {
     if (scan !== scanRef.current) return;
     setHome(false);
     setFolder(chosen);
+    setFolderSuffix(memorySuffix.current);
+    const which = memorySuffix.current === ASTRO_SUFFIX ? "astro" : memorySuffix.current === TIMELAPSE_SUFFIX ? "timelapse" : "photography";
+    setLastFolders((l) => (l[which] === chosen ? l : { ...l, [which]: chosen }));
     try {
       localStorage.setItem(LAST_FOLDER_KEY + memorySuffix.current, chosen);
     } catch {
@@ -2724,29 +2881,8 @@ export default function App() {
 
   // The home screen's mode row. Switching set keeps the tab chosen in step:
   // Astro has no Cull or Retouch, Photography no Stack or Stretch.
-  // Astro asks for its testing code first (Chris, 8 Dec); remembered on this computer once right: in the
-  // app's data folder (`astro-access`, shared by dev, dev:fast and installed builds), mirrored here.
-  const [astroGate, setAstroGate] = useState(false);
-  useEffect(() => {
-    void astroAccess()
-      .then((ok) => {
-        if (!ok) return;
-        try {
-          localStorage.setItem(ASTRO_ACCESS_KEY, "1");
-        } catch {
-          // No storage: the file still answers.
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-  const astroUnlocked = () => {
-    try {
-      return localStorage.getItem(ASTRO_ACCESS_KEY) === "1";
-    } catch {
-      return false;
-    }
-  };
-  // Timelapse asks for its own testing code the same way (Chris, 16 Dec).
+  // Timelapse asks for its testing code first (Chris, 16 Dec); remembered on this computer once right: in the
+  // app's data folder (`timelapse-access`, shared by dev, dev:fast and installed builds), mirrored here.
   const [timelapseGate, setTimelapseGate] = useState(false);
   useEffect(() => {
     void timelapseAccess()
@@ -2768,10 +2904,6 @@ export default function App() {
     }
   };
   const setHomeMode = useCallback((m: HomeMode) => {
-    if (m === "astro" && !astroUnlocked()) {
-      setAstroGate(true);
-      return;
-    }
     if (m === "timelapse" && !timelapseUnlocked()) {
       setTimelapseGate(true);
       return;
@@ -2782,6 +2914,9 @@ export default function App() {
     } catch {
       // No storage: it opens in Photography next time.
     }
+    // Another mode's folder open: the home screen stays up, even if that folder is still being read (its first
+    // photo would otherwise open in this mode).
+    if (openFolderSuffix.current !== null && openFolderSuffix.current !== suffixOf(m)) setHome(true);
     // Into Astro: its home screen until a tab is picked there.
     if (m === "astro") setModePicked(false);
     // Timelapse's Ramp group exists only there: never left selected in another mode.
@@ -2800,6 +2935,17 @@ export default function App() {
   // the mode doesn't change then, and the ask was lost; Chris, 10 Dec).
   const [askStretchTick, setAskStretchTick] = useState(0);
   const enterStretchRef = useRef<(picked: string) => void>(() => undefined);
+  /** No folder and no photo open; a folder still being read is dropped. */
+  const closeFolder = useCallback(() => {
+    scanRef.current++;
+    setFolder(null);
+    setPhotosByPath({});
+    setCurrentPath(null);
+    setPreview(null);
+    setSelection(new Set());
+    setProgress(null);
+    setResumePhoto(null);
+  }, []);
   const openAstro = useCallback(
     (tab: AstroTab) => {
       if (tab === "stretch") {
@@ -2811,6 +2957,8 @@ export default function App() {
         })();
         return;
       }
+      // Another mode's folder is never taken along: Stack, then the Edit tab, would show photography's photo.
+      if (openFolderSuffix.current !== null && openFolderSuffix.current !== memorySuffix.current) closeFolder();
       setHome(false);
       // Stack and Stretch from the tunnel menu start as a clean slate (Chris, 10 Dec: "stretch can always be
       // a clean slate", "stack can be a clean slate too, only edit gets the memory"): no folder, no picture,
@@ -2822,19 +2970,12 @@ export default function App() {
       // Edit opens as the Edit tab, photo or not (with none, its viewer offers to open a folder).
       pickMode(tab);
     },
-    [pickMode, setStackSession],
+    [pickMode, setStackSession, closeFolder],
   );
   // Into Stretch on a picked Working file: the clean slate, then the file opened once Stretch is the tab.
   const enterStretch = (picked: string) => {
     setHome(false);
-    scanRef.current++;
-    setFolder(null);
-    setPhotosByPath({});
-    setCurrentPath(null);
-    setPreview(null);
-    setSelection(new Set());
-    setProgress(null);
-    setResumePhoto(null);
+    closeFolder();
     setStretchSource(null);
     setNbMerged(null);
     setStretchView(null);
@@ -2869,8 +3010,9 @@ export default function App() {
     try {
       // The 32-bit FITS is always kept (Chris, 1 and 3 Dec): every render can be stretched again from it.
       // Preview is for the screen: the file always has its stars (Chris, 9 Dec).
-      const r = await astroStretchRender(stretchPath, stretchParams(stretch, { ...stretchChoicesHere, starsHidden: false }, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere));
+      const r = await astroStretchRender(stretchPath, stretchParams(stretch, { ...stretchChoicesHere, starsHidden: false, quarter: turnOf(stretchChoices.quarter) }, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere));
       markRendered(r.tif, r.fits);
+      markRenderedTurn(r.tif, turnOf(stretchChoices.quarter));
       // The last Stretch picture stays on screen while the render's folder opens (it clears the open photo
       // first: the tunnel flashed up, Chris 9 Dec), until the TIFF is open in Edit.
       setHandover({ photo: currentPhoto, preview: viewerPreview, until: r.tif });
@@ -2890,7 +3032,7 @@ export default function App() {
     } finally {
       setStretchRendering(false);
     }
-  }, [stretchPath, stretch, stretchChoices, stretchChoicesHere, stretchPreset, loadFolder, openAstro, haFound, nbSet, linesFound, dualBandHere, shoFileHere, seestarHere, markRendered, currentPhoto, viewerPreview]);
+  }, [stretchPath, stretch, stretchChoices, stretchChoicesHere, stretchPreset, loadFolder, openAstro, haFound, nbSet, linesFound, dualBandHere, shoFileHere, seestarHere, markRendered, markRenderedTurn, currentPhoto, viewerPreview]);
   // Stretch's Working file (Chris, 1 Dec; 10 Dec: FITS or a 16 / 32-bit TIFF, and partners offered): its folder is
   // read for the picture (the strip shows only this file), Stretch working on the file itself.
   const openStretchOn = useCallback(
@@ -2966,8 +3108,9 @@ export default function App() {
       const name = (p: string) => p.split(/[\\/]/).pop();
       let r = picked;
       // Dual-band colour stacks (Chris, 15 Dec): an HO alone opens as HO; HO + SO, lined up on the HO's grid, are
-      // saved as one SHO file beside the HO (as a Draco lays it out) and opened as SHO.
-      if (r.ho) {
+      // saved as one SHO file beside the HO (as a Draco lays it out) and opened as SHO. With a broadband stack (or
+      // mono R, G and B) it's Broadband + HO, below.
+      if (r.ho && !r.rgb && !(r.red && r.green && r.blue)) {
         if (!r.so) {
           await openStretchOn(r.ho, { type: "ho" });
           return;
@@ -2999,7 +3142,7 @@ export default function App() {
       let linesMoved: Record<string, string> = {};
       if (r.red && r.green && r.blue) {
         const ref = r.lum ?? r.red;
-        const all = [ref, ...[r.red, r.green, r.blue, r.ha, r.oiii, r.sii].filter((p): p is string => Boolean(p) && p !== ref)];
+        const all = [ref, ...[r.red, r.green, r.blue, r.ha, r.oiii, r.sii, r.ho].filter((p): p is string => Boolean(p) && p !== ref)];
         let lined = all;
         if (r.align) {
           setNotice(`Lining up ${all.map((p) => name(p)).join(", ")} by their stars…`);
@@ -3019,12 +3162,44 @@ export default function App() {
           setError(`Import and merge: ${e}`);
           return;
         }
-        if (!r.ha) {
+        if (!r.ha && !r.ho) {
           await openStretchOn(rgb, { type: "broadband" });
           return;
         }
-        linesMoved = Object.fromEntries([r.ha, r.oiii, r.sii].filter((p): p is string => Boolean(p)).map((p) => [p, on(p)!]));
+        linesMoved = Object.fromEntries([r.ha, r.oiii, r.sii, r.ho].filter((p): p is string => Boolean(p)).map((p) => [p, on(p)!]));
         r = { ...r, rgb, red: null, green: null, blue: null, lum: null, align: false };
+      }
+      // Broadband + HO (Chris, 17 Dec): the broadband stack stays the base (its grid, its stars); the HO is lined up
+      // onto it, split into its Ha and OIII (`astroSplitHo`), and they go in as a mono set's lines do (Natural, their
+      // starlight out: `fromHo`). Opened on the broadband stack, typed Broadband.
+      if (r.ho && r.rgb) {
+        const ho = linesMoved[r.ho] ?? r.ho;
+        let lined = [r.rgb, ho];
+        if (r.align) {
+          setNotice(`Lining up ${name(r.rgb)} and ${name(r.ho)} by their stars…`);
+          try {
+            lined = await astroAlignStacks(r.rgb, [ho]);
+          } catch (e) {
+            setError(`Import and merge: ${e}`);
+            return;
+          }
+        }
+        setNotice(`Splitting ${name(r.ho)} into its Ha and OIII…`);
+        let split: Awaited<ReturnType<typeof astroSplitHo>>;
+        try {
+          split = await astroSplitHo(lined[1]);
+        } catch (e) {
+          setError(`Import and merge: ${e}`);
+          return;
+        }
+        const base = lined[0];
+        const ns: NarrowbandSet = { ha: split.ha, oiii: split.oiii, sii: null, rgb: base, imported: false, fromHo: r.ho, starless: split.starless, lineSpread: split.spread, grain: split.grain };
+        // Its type is known (Broadband, picked here): no "what is this stack" question for the lined-up copy.
+        typeAnswered.current.add(base);
+        setNbMerged({ for: base, set: ns });
+        await openStretchOn(r.rgb, { type: "broadband", source: r.align ? base : null });
+        setNotice(`Combining ${name(r.rgb)} with ${name(r.ho)}'s Ha and OIII`);
+        return;
       }
       // The grid everything goes onto: the Ha's for a set, the broadband stack's for broadband + Ha.
       const set = Boolean(r.ha && r.oiii);
@@ -3095,7 +3270,8 @@ export default function App() {
             run: () => {
               let photo: string | null = null;
               try {
-                photo = localStorage.getItem(LAST_PHOTO_KEY + memorySuffix.current);
+                // Timelapse opens at its first frame (Chris, 16 Dec), as its home picture shows.
+                photo = memorySuffix.current === TIMELAPSE_SUFFIX ? null : localStorage.getItem(LAST_PHOTO_KEY + memorySuffix.current);
               } catch {
                 // No storage: the folder opens at its first photo.
               }
@@ -3170,7 +3346,9 @@ export default function App() {
   useEffect(() => {
     if (!currentPath) return;
     try {
-      localStorage.setItem(LAST_PHOTO_KEY + memorySuffix.current, currentPath);
+      // Under the mode its folder was opened in: a folder still being read when the home screen's mode is
+      // changed must not become the new mode's last photo.
+      localStorage.setItem(LAST_PHOTO_KEY + (openFolderSuffix.current ?? memorySuffix.current), currentPath);
     } catch {
       // Not fatal.
     }
@@ -3514,10 +3692,18 @@ export default function App() {
   useEffect(() => setCropping(false), [currentPath]);
 
   const setProfile = useCallback(
-    (next: ProfileId) => {
+    (next: ProfileId | "asIs") => {
       if (!currentPath) return;
       record(currentPath, "profile");
-      setProfileByPath((prev) => ({ ...prev, [currentPath]: next }));
+      // A finished picture (astro): the profile goes on top of it, and "As is" takes it off.
+      if (isFinishedPicture(currentPath)) {
+        setEdits((prev) => {
+          const { [PROFILE_ON_FINISHED]: _was, ...rest } = (prev[currentPath] ?? {}) as Record<string, number>;
+          const edit = next === "asIs" ? rest : { ...rest, [PROFILE_ON_FINISHED]: 1 };
+          return withEntry(prev, currentPath, Object.keys(edit).length ? (edit as (typeof prev)[string]) : undefined);
+        });
+      }
+      setProfileByPath((prev) => withEntry(prev, currentPath, next === "asIs" ? undefined : next));
     },
     [currentPath, record],
   );
@@ -3698,7 +3884,7 @@ export default function App() {
         state: applyLightroom(
           {
             edits: now.edits[p] ?? {},
-            profile: now.profileByPath[p] ?? DEFAULT_PROFILE,
+            profile: now.profileByPath[p] ?? startProfileRef.current,
             mixer: now.mixerByPath[p] ?? DEFAULT_MIXER,
             curves: now.curvesByPath[p] ?? DEFAULT_CURVES,
             grade: now.gradeByPath[p] ?? DEFAULT_GRADE,
@@ -3711,6 +3897,8 @@ export default function App() {
         Object.fromEntries(next.map(({ path, state }) => [path, key(state)]));
       const edits = pick((s) => s.edits);
       const profiles = pick((s) => s.profile);
+      // A preset leaves the profile picked for a TIFF itself (astro) as it is.
+      for (const p of paths) if (now.edits[p]?.[PROFILE_ON_FINISHED] && now.profileByPath[p]) profiles[p] = now.profileByPath[p];
       const mixers = pick((s) => s.mixer);
       const curves = pick((s) => s.curves);
       const grades = pick((s) => s.grade);
@@ -3849,7 +4037,8 @@ export default function App() {
       setSubjectFraction(null);
     }
   }, []);
-  const applySubjectAll = useCallback(async () => {
+  // `lead`: The Works' style summary, put before this run's own (its style stays on a cancel).
+  const applySubjectAll = useCallback(async (lead?: string) => {
     subjectCancelRef.current = false;
     const here = Math.max(0, photos.findIndex((p) => p.path === currentPath));
     const all = photos.map((p, i) => ({ p: p.path, d: Math.abs(i - here) })).sort((a, b) => a.d - b.d).map((x) => x.p);
@@ -3929,18 +4118,27 @@ export default function App() {
       }
       setSubjectProgress(null);
       setSubjectFraction(null);
-      setNotice("Stopped finding people. The photos are back as they were before.");
+      setNotice(
+        lead
+          ? "Stopped finding people. The People masks it added are gone again; the style and straightening stay (Undo takes those back)."
+          : "Stopped finding people. The photos are back as they were before.",
+      );
       return;
     }
     setSubjectProgress(null);
     setSubjectFraction(null);
     setNotice(
+      (lead ? `${lead} ` : "") +
       `People mask on ${all.length} photo${all.length === 1 ? "" : "s"}` +
         (adding.length < all.length ? ` (${all.length - adding.length} had one already)` : "") +
         (missed ? `; nobody found in ${missed}` : "") +
         ". People Mask Exposure and Contrast are in the main panel (Shift+P).",
     );
   }, [photos, currentPath, record, markReady, prepareFull, ready]);
+  // The latest applySubjectAll, for The Works to call once its style pass is done (its own
+  // closure's photos/ready are from before the pass).
+  const applySubjectAllRef = useRef(applySubjectAll);
+  applySubjectAllRef.current = applySubjectAll;
   const applyDenoiseAll = useCallback(
     async (minIso: number, amount: number) => {
       // The photo on screen first, then outward from it, so what you're looking at changes first.
@@ -3991,7 +4189,9 @@ export default function App() {
   const applyAutoStyle = useCallback(
     async (style: AutoStyle, scope: AutoStyleScope) => {
       // With "+ straighten": each photo levelled too, in the same pass (one render for both).
-      const level = scope === "all-straighten";
+      const level = scope === "all-straighten" || scope === "works";
+      // The Works: then a People mask on each photo's subject (Chris, 20 Dec).
+      const works = scope === "works";
       const all = scope !== "photo";
       let levelled = 0;
       // The photo on screen first, then outward from it, so what you're looking at changes first.
@@ -4020,7 +4220,7 @@ export default function App() {
         (own
           ? presetFromState(style.name, {
               edits: own.edits ?? {},
-              profile: own.profile ?? DEFAULT_PROFILE,
+              profile: own.profile ?? startProfileRef.current,
               mixer: own.mixer ?? DEFAULT_MIXER,
               curves: own.curves ?? DEFAULT_CURVES,
               grade: own.grade ?? DEFAULT_GRADE,
@@ -4102,14 +4302,22 @@ export default function App() {
       flush();
       setAutoStyleProgress(null);
       setAutoStyleFraction(null);
-      setNotice(
+      const summary =
         `Applied style "${style.name}"${look ? " (its look, then" : " ("} white balance, tint${withContrast ? ", exposure and contrast" : " and exposure"}) to ${done - failed.length} photo${done - failed.length === 1 ? "" : "s"}` +
           (level ? `, ${levelled} levelled` : "") +
           (failed.length
             ? `; ${failed.length} couldn't be read (${failed.slice(0, 3).map(baseName).join(", ")}${failed.length > 3 ? "…" : ""})${look ? `, so ${failed.length === 1 ? "it has" : "they have"} the look only` : ""}`
             : "") +
-          ".",
-      );
+          ".";
+      if (!works) {
+        setNotice(summary);
+        return;
+      }
+      // The Works: People mask on every photo, as its all-photos button does (its own progress, ×
+      // and undo step per photo), once the style's edits have reached the interface (a frame, then
+      // the next task), so it starts from them.
+      await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      await applySubjectAllRef.current(summary);
     },
     [photos, currentPath, record, applyLightroomTo, prepareFull, setLook],
   );
@@ -4146,13 +4354,13 @@ export default function App() {
     (name: string) => {
       if (!currentPath) return;
       const snap = snapshotOf(currentPath);
-      const preset = presetFromState(name, {
+      const preset = presetFromPhoto(name, {
         edits: snap.edits ?? {},
-        profile: snap.profile ?? DEFAULT_PROFILE,
+        profile: snap.profile ?? startProfileRef.current,
         mixer: snap.mixer ?? DEFAULT_MIXER,
         curves: snap.curves ?? DEFAULT_CURVES,
         grade: snap.grade ?? DEFAULT_GRADE,
-      });
+      }, defaultsFor(currentPath), asShotRef.current[currentPath]);
       savePreset(name, presetText(preset))
         .then(() => {
           reloadPresets();
@@ -4314,8 +4522,10 @@ export default function App() {
     () => ({}),
     [edits, curvesByPath, gradeByPath, mixerByPath, profileByPath, cropByPath, removalsByPath, gradientsByPath, creativeByPath],
   );
+  // Only over a folder opened in timelapse: with photography's or astro's still open behind the home screen, it
+  // measured their photos and wrote its timelapse.json into their folder (22 Dec).
   const tl = useTimelapse({
-    active: timelapse,
+    active: timelapse && folderSuffix === TIMELAPSE_SUFFIX,
     folder,
     photosByPath,
     editsVersion: timelapseEditsVersion,
@@ -4324,6 +4534,20 @@ export default function App() {
     loadEdits: loadTimelapseEdits,
     asShot,
   });
+  // The home screen with a folder from another mode open (astro's, then Photography picked on the home
+  // screen, or any other pair): it shows as if none were open, so it offers this mode's own resume or a
+  // folder, and this mode's own last picture, never the other mode's (Chris, 16 and 22 Dec).
+  const homeForeign = home && folder !== null && folderSuffix !== memorySuffix.current;
+  // Timelapse's home picture next time: the open timelapse folder's first frame.
+  const firstFrame = timelapse && folderSuffix === TIMELAPSE_SUFFIX ? (tl.frames[0]?.path ?? null) : null;
+  useEffect(() => {
+    if (!firstFrame) return;
+    try {
+      localStorage.setItem(TIMELAPSE_FIRST_FRAME_KEY, firstFrame);
+    } catch {
+      // No storage: the default picture next time.
+    }
+  }, [firstFrame]);
   onFrameEdited.current = (path: string) => {
     if (timelapse && path === currentPath) tl.markKeyframe(path);
   };
@@ -4864,7 +5088,7 @@ export default function App() {
             question: "Reset all adjustments?",
             onConfirm: () => {
               setStretch({ ...STRETCH_NEUTRALS });
-              // The type back to the stack's own (Broadband | HO | SHO), HO's look Dual band to Hubble.
+              // The type back to the stack's own (Broadband | HO | SHO), HO's look Hubble HOO.
               setStretchChoices({ ...STRETCH_CHOICES, palette: dual ? "hubble" : "natural" });
               setStretchPreset("linked");
             },
@@ -4998,8 +5222,8 @@ export default function App() {
   // Latest state for the keyboard handlers, which are registered once.
   // Export's dialog is open, in front: the shortcuts are off (set once `exporter` is made, below).
   const exportOpenRef = useRef(false);
-  const live = useRef({ photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, toggleKeyframe: tl.toggleKeyframe });
-  live.current = { photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, toggleKeyframe: tl.toggleKeyframe };
+  const live = useRef({ photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe });
+  live.current = { photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe };
 
   // The next / previous photo (←/→, and a swipe on a touch screen: Viewer's onSwipe).
   const goToPhoto = useCallback((delta: number) => {
@@ -5043,6 +5267,9 @@ export default function App() {
 
     function onKeyDown(e: KeyboardEvent) {
       if (live.current.mode !== "edit" || exportOpenRef.current) return;
+      // The home screen over another mode's folder: no key reaches that folder's photo, and Escape doesn't
+      // open it in this mode (TerminalPrompt has its own keys).
+      if (live.current.homeForeign) return;
       if (e.key === "Escape") stepStopped = true;
       const { held, values, neutrals, currentPhoto, setSlider, updateFlags, updateLabel, stepHistory } = live.current;
 
@@ -5389,11 +5616,14 @@ export default function App() {
     };
   }, []);
 
-  // The Mac menu bar's Edit items (src-tauri/src/macmenu.rs; other systems have no menu bar).
-  // In Edit they do what the keys do: Undo/Redo the photo's edits, Select All the photos, Copy /
-  // Paste Adjustments as ⇧⌘C / ⇧⌘V. Typing in a box, or anywhere the keys don't work on photos
-  // (the home screen, Cull, Retouch, Export's dialog), Undo/Redo/Select All act on the text as the
-  // standard Mac menu did. A key the page already handled isn't done again by the menu.
+  // The Mac menu bar's Edit items (src-tauri/src/macmenu.rs; other systems have no menu bar): Undo,
+  // Redo, Copy, Paste and Select All (Chris, 16 + 19 Dec 2026). In Edit, on the photos, Undo/Redo
+  // step the photo's edits (as ⌘Z / ⇧⌘Z do), Copy opens the Copy settings menu (as the Copy button
+  // does), Paste pastes the adjustments to the selected photos (as the Paste button and ⇧⌘V do),
+  // Select All selects the photos. Typing in a box, or anywhere else (the home screen, Cull, Retouch,
+  // Export's dialog), they are the system's own text actions. ⇧⌘C / ⇧⌘V have no menu items: the
+  // page's own keys do them.
+  // A key the page already handled isn't done again by the menu.
   useEffect(() => {
     if (!IS_MAC || isStreaming) return;
     const handled = { code: "", shift: false, at: 0 };
@@ -5403,9 +5633,9 @@ export default function App() {
     const keyOf: Record<string, [string, boolean]> = {
       undo: ["KeyZ", false],
       redo: ["KeyZ", true],
+      copy: ["KeyC", false],
+      paste: ["KeyV", false],
       "select-all": ["KeyA", false],
-      "copy-adjustments": ["KeyC", true],
-      "paste-adjustments": ["KeyV", true],
     };
     function onMenu(id: string) {
       const key = keyOf[id];
@@ -5417,23 +5647,32 @@ export default function App() {
         ((t.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "color"].includes((t as HTMLInputElement).type)) ||
           t.tagName === "TEXTAREA" ||
           t.isContentEditable);
-      const onPhotos = live.current.mode === "edit" && !exportOpenRef.current && !typing;
       if (id === "undo" || id === "redo") {
-        if (!onPhotos) {
+        // As before 16 Dec (PR 29): the home screen counts as on the photos for Undo/Redo.
+        if (live.current.mode !== "edit" || exportOpenRef.current || typing) {
           document.execCommand(id);
           return;
         }
         // Just after a delete (its Undo bar up): Undo puts the photos back.
         const deleted = undoDeleteRef.current;
         if (deleted && id === "undo") void undoTrashRef.current(deleted.items);
-        else live.current.stepHistory(id);
-      } else if (id === "select-all") {
-        if (!onPhotos || live.current.home) document.execCommand("selectAll");
-        else setSelection(new Set(live.current.photos.map((p) => p.path)));
-      } else if (onPhotos && !live.current.home) {
-        if (id === "copy-adjustments") live.current.copySettings();
-        else live.current.pasteSettings("selected");
+        else if (!live.current.homeForeign) live.current.stepHistory(id);
+        return;
       }
+      const onPhotos = live.current.mode === "edit" && !exportOpenRef.current && !typing && !live.current.home;
+      if (id === "select-all") {
+        if (onPhotos) setSelection(new Set(live.current.photos.map((p) => p.path)));
+        else document.execCommand("selectAll");
+        return;
+      }
+      // Text picked on the page (not in a box) still copies as text.
+      const textPicked = !typing && (window.getSelection()?.toString() ?? "") !== "";
+      if (onPhotos && !live.current.noCopyPaste && !(id === "copy" && textPicked)) {
+        if (id === "copy") setCopyMenuAsk((n) => n + 1);
+        else live.current.pasteSettings("selected");
+        return;
+      }
+      void invoke("mac_text_action", { action: id });
     }
     window.addEventListener("keydown", onKeyHandled);
     const unlisten = listen<string>("app-menu", (e) => onMenu(e.payload));
@@ -5488,7 +5727,7 @@ export default function App() {
       const settings = engineSettingsFrom(
         values,
         false,
-        s.profile ?? DEFAULT_PROFILE,
+        s.profile ?? startProfileRef.current,
         s.mixer ?? DEFAULT_MIXER,
         s.curves ?? DEFAULT_CURVES,
         s.grade ?? DEFAULT_GRADE,
@@ -5734,14 +5973,17 @@ export default function App() {
   // (index 0: they are being prepared, none started yet.)
   const batchRef = useRef<{ index: number; total: number } | null>(null);
   const [handBackBatch, setHandBackBatch] = useState<{ index: number; total: number } | null>(null);
+  // The window is closing: a save still running, or one closing starts, says so.
+  const closingRef = useRef(false);
+  const CLOSING_NOTICE = "Saving Retouch's edits before closing…";
   const onHandBackBatch = useCallback((total: number) => {
-    setNotice(null);
+    setNotice(closingRef.current ? CLOSING_NOTICE : null);
     batchRef.current = { index: 0, total };
     setHandBackBatch({ index: 0, total });
     setHandBackStage(1);
   }, []);
   const onHandBackStart = useCallback((_source: string, batch?: { index: number; total: number }) => {
-    setNotice(null);
+    setNotice(closingRef.current ? CLOSING_NOTICE : null);
     batchRef.current = batch ?? null;
     setHandBackBatch(batch ?? null);
     setHandBackStage(1);
@@ -5802,17 +6044,19 @@ export default function App() {
   }, [folder]);
   useEffect(() => {
     const win = getCurrentWindow();
-    let closing = false;
     const unlisten = win.onCloseRequested(async (event) => {
       event.preventDefault();
-      if (closing) {
+      if (closingRef.current) {
         void closeApp().catch(() => win.destroy());
         return;
       }
-      closing = true;
+      closingRef.current = true;
       try {
+        // Going back to Edit has normally saved them all already, and then this does nothing and says
+        // nothing. The message comes with a photo that is really being saved (onHandBackBatch,
+        // onHandBackStart), or now if a save from leaving Retouch is still running.
         if (retouchFlush.current) {
-          setNotice("Saving Retouch's edits before closing…");
+          if (batchRef.current) setNotice(CLOSING_NOTICE);
           await retouchFlush.current();
         }
       } catch {
@@ -5894,6 +6138,11 @@ export default function App() {
         folder={folder}
         profile={profile}
         profileEnabled={Boolean(currentPhoto)}
+        finishedPicture={isFinishedPicture(currentPath)}
+        profileOnFinished={
+          // Astro picks one for a finished picture; elsewhere only to show, or take off, one picked there.
+          shownOnlyInAstro(homeMode, "finishedProfile") || profileIsOnFinished ? (profileIsOnFinished ? profile : "asIs") : undefined
+        }
         adobeAvailable={adobeAvailable}
         userProfiles={userProfilesList}
         onAddProfiles={() => void addOwnProfiles()}
@@ -5904,6 +6153,10 @@ export default function App() {
         onMode={pickModeChecked}
         onOpenFile={() => void openStretchFile()}
         onMerge={() => setMergeAsk({ rows: [], single: null })}
+        turn={{
+          onTurn: (by) => setStretchChoices((c) => ({ ...c, quarter: turnOf((c.quarter ?? 0) + by) })),
+          disabled: !stretchPath || !currentPhoto || stretchRendering,
+        }}
         modes={astro ? ASTRO_MODES : MODES}
         atHome={atHome}
         retouchSlots={{ left: setRetouchLeft, right: setRetouchRight }}
@@ -5989,6 +6242,8 @@ export default function App() {
             <AutoStyleMenu
               styles={autoStyles}
               applyDisabled={!folder}
+              works={!hidden("peopleMask")}
+              worksBusy={subjectProgress != null}
               progress={autoStyleProgress}
               fraction={autoStyleFraction}
               onApply={(s, scope) => void applyAutoStyle(s, scope)}
@@ -6011,6 +6266,7 @@ export default function App() {
               onPaste={pasteSettings}
               pasteFresh={Boolean(copied && !copied.pasted)}
               selectedCount={selection.size}
+              openAsk={copyMenuAsk}
             />
             )}
           </>
@@ -6037,6 +6293,44 @@ export default function App() {
             Undo
           </button>
           <button type="button" onClick={() => setUndoDelete(null)} title="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
+      {gpuLow && (
+        <div className="notice-banner">
+          <span>
+            GPU (Smarter) needs about {(gpuLow.needMb / 1024).toFixed(1)} GB of graphics memory, but only {(gpuLow.freeMb / 1024).toFixed(1)} GB of the card&apos;s{" "}
+            {(gpuLow.totalMb / 1024).toFixed(0)} GB is free (the rest is in use by RapidOne&apos;s screen and other programs). Close some programs, or remove on the CPU.
+          </span>
+          <button
+            type="button"
+            className="notice-banner__action"
+            title="Remove this on the CPU instead (Remove switches to CPU)"
+            onClick={() => {
+              const g = gpuLow;
+              setGpuLow(null);
+              void setRemovalMode("lite")
+                .then(refreshRemover)
+                .then(() => runRemove(g.path, g.run, g.seed, g.replace));
+            }}
+          >
+            Use CPU
+          </button>
+          <button
+            type="button"
+            className="notice-banner__action"
+            style={{ marginLeft: 8 }}
+            title="Try on the graphics card anyway. If it runs out of memory, GPU (Smarter) won't work again until RapidOne restarts"
+            onClick={() => {
+              const g = gpuLow;
+              setGpuLow(null);
+              void gpuRemoveTryAnyway().then(() => runRemove(g.path, g.run, g.seed, g.replace));
+            }}
+          >
+            Try anyway
+          </button>
+          <button type="button" onClick={() => setGpuLow(null)} title="Dismiss">
             ×
           </button>
         </div>
@@ -6185,13 +6479,13 @@ export default function App() {
             />
           )}
           <Viewer
-            photo={handover?.photo ?? currentPhoto}
+            photo={homeForeign ? null : (handover?.photo ?? currentPhoto)}
             onSwipe={goToPhoto}
             grid={keystoneGrid}
             preview={handover?.preview ?? viewerPreview}
             cameraPreview={cameraPreview}
             // Stretch (Chris, 7 Dec: no View panel): Before is the stack as it is, linear, After the stretch.
-            beforePreview={mode === "stretch" ? (preview && currentPath ? { path: currentPath, imageBase64: preview.imageBase64 } : null) : beforePreview}
+            beforePreview={mode === "stretch" ? (stretchBefore && currentPath ? { path: currentPath, imageBase64: stretchBefore } : null) : beforePreview}
             compareWith={mode === "stretch" ? "before" : compareWith}
             onCompareWith={mode === "stretch" ? undefined : setCompareWith}
             noCompare={libraryView}
@@ -6225,22 +6519,23 @@ export default function App() {
             emptyTitle={mode === "stretch" ? "STRETCH // bring out the faint" : undefined}
             // Stretch works on one Working file (Chris, 1 Dec), so its empty screen opens the file picker (Chris, 16 Dec).
             emptyOpen={mode === "stretch" ? { text: "> open working file", run: () => void openStretchFile() } : undefined}
-            folderName={folder ? (folder.split(/[\\/]/).filter(Boolean).pop() ?? folder) : null}
+            folderName={folder && !homeForeign ? (folder.split(/[\\/]/).filter(Boolean).pop() ?? folder) : null}
             onResume={() => {
               setHome(false);
               setModePicked(true);
             }}
             resumeSession={resumeSession}
             progress={progress}
-            startImage={startImage}
+            startImage={startImage ?? HOME_BACKDROP[timelapse ? "timelapse" : "photography"]}
             // Astro's home tunnel (and its empty Edit / Stretch): astro's own last Edit picture, Storr if none yet.
-            tunnelImage={astro ? { src: astroTunnel?.src } : undefined}
+            tunnelImage={astro ? { src: astroTunnel?.src ?? HOME_BACKDROP.astro } : undefined}
             still={held !== null || adjusting || (mode === "stretch" && stretchHeld)}
             // With the masks open, right-click does nothing (no photo menu over the layers).
             onMenu={gradientTool ? () => undefined : mode === "stretch" ? openStretchMenu : openLoupeMenu}
             fullFrame={fullFrame}
             bottomInset={panelVisible && !home && !homeLayout && (shownPhoto || mode === "stretch") ? dockHeight : 0}
             surround={surround}
+            resizeAtOnce={astro}
             cropping={cropping}
             crop={crop}
             cropAspect={cropAspect}
@@ -6252,7 +6547,7 @@ export default function App() {
             onDetailActive={onDetailActive}
             detailKey={
               mode === "stretch" && stretchPreviewOn
-                ? `${currentPath}\u0001stretch\u0001${JSON.stringify(stretchParams(stretch, stretchChoicesHere, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere))}`
+                ? `${currentPath}\u0001stretch\u0001${JSON.stringify(stretchParams(stretch, { ...stretchChoicesHere, quarter: shownTurn }, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere))}`
                 : `${currentPath}\u0001${engineKey}\u0001${creativeFull}`
             }
             onDetail={(rect, w, h, interactive) =>
@@ -6263,7 +6558,7 @@ export default function App() {
                     renderLayersDetail(currentPath, tifLayerRendersRef.current(currentPath, engineSettingsRef.current) ?? [], rect, w, h, interactive)
                 : mode === "stretch" && stretchPreviewOn
                   ? // Stretch zoomed in: the part on screen at full resolution, as the final render has it (Chris, 1 Dec).
-                    astroStretchDetail(stretchPath ?? currentPath, stretchParams(stretch, stretchChoicesHere, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere), rect, w, h)
+                    astroStretchDetail(stretchPath ?? currentPath, stretchParams(stretch, { ...stretchChoicesHere, quarter: shownTurn }, stretchPreset, haFound, nbSet, linesFound, dualBandHere, stretchPath, shoFileHere, seestarHere), rect, w, h)
                   : renderDetail(currentPath, engineSettingsRef.current, rect, w, h, interactive)
             }
             removeOverlay={(img, frame) => bokehBrush ? (
@@ -6607,6 +6902,7 @@ export default function App() {
                 dualBand={dualBandHere}
                 shoFile={shoFileHere}
                 soOnly={soOnlyHere}
+                broadband={broadbandHere}
               />
             </div>
           )}
@@ -6794,22 +7090,8 @@ export default function App() {
           </div>
         </div>
       )}
-      {astroGate && (
-        <AstroAccessDialog
-          onCancel={() => setAstroGate(false)}
-          onUnlock={() => {
-            try {
-              localStorage.setItem(ASTRO_ACCESS_KEY, "1");
-            } catch {
-              // No storage: asked again next time.
-            }
-            setAstroGate(false);
-            setHomeMode("astro");
-          }}
-        />
-      )}
       {timelapseGate && (
-        <AstroAccessDialog
+        <TestingAccessDialog
           title="TIMELAPSE // testing"
           label="Timelapse testing access"
           release="Official release: New Year's Eve 2026."
@@ -7023,22 +7305,21 @@ export default function App() {
   );
 }
 
-/** Astrophotography's testing access: the code, and when it's released (Chris, 8 Dec). Timelapse uses the same
- *  box with its own title and check (Chris, 16 Dec); the defaults are astro's. */
-function AstroAccessDialog({
+/** A mode's testing access: the code, and when it's released. Timelapse's only since astro's was removed (Chris, 22 Dec). */
+function TestingAccessDialog({
   onUnlock,
   onCancel,
-  title = "ASTROPHOTOGRAPHY // testing",
-  label = "Astrophotography testing access",
-  release = "Official release: Christmas Eve 2026.",
-  check = astroAccessTry,
+  title,
+  label,
+  release,
+  check,
 }: {
   onUnlock: () => void;
   onCancel: () => void;
-  title?: string;
-  label?: string;
-  release?: string | null;
-  check?: (code: string) => Promise<boolean>;
+  title: string;
+  label: string;
+  release: string;
+  check: (code: string) => Promise<boolean>;
 }) {
   const [code, setCode] = useState("");
   const [wrong, setWrong] = useState(false);
@@ -7051,11 +7332,11 @@ function AstroAccessDialog({
     <div className="starnet-dialog" role="dialog" aria-modal="true" aria-label={label} onKeyDown={(e) => e.stopPropagation()}>
       <div className="starnet-dialog__box terminal">
         <div className="terminal__line terminal__line--title">{title}</div>
-        {release && <p>{release}</p>}
+        <p>{release}</p>
         <p>Enter testing access code</p>
         <input
           type="text"
-          className="astro-access__input"
+          className="testing-access__input"
           value={code}
           autoFocus
           spellCheck={false}

@@ -515,6 +515,7 @@ pub fn watch_web_process(app: &tauri::App) {
         use tauri::Manager;
         use webkit2gtk::WebViewExt;
         let Some(window) = app.get_webview_window("main") else { return };
+        web_process::start_watch();
         let _ = window.with_webview(|webview| {
             webview.inner().connect_web_process_terminated(|_, reason| {
                 if reason == webkit2gtk::WebProcessTerminationReason::TerminatedByApi {
@@ -522,12 +523,131 @@ pub fn watch_web_process(app: &tauri::App) {
                     line("webview", "The page's web process was stopped for closing.");
                 } else {
                     line("webview", &format!("The page's web process ended: {reason:?}. The window may go blank until RapidOne is restarted."));
+                    // Which process it was and how it ended, so the system log (journal, coredumpctl)
+                    // can be matched to it: some of these crashes leave no core dump.
+                    line("webview", &web_process::ended_report());
                 }
             });
         });
     }
     #[cfg(not(target_os = "linux"))]
     let _ = app;
+}
+
+/// Linux: the page's web processes (WebKitGTK's children of RapidOne), watched from /proc so a crash
+/// can be matched to the system log. Their process ids are logged as they start; their memory is
+/// sampled every 30 s; when one ends its last memory reading is logged, and its exit status if the
+/// kernel still holds it (a process not yet reaped: signal or exit code, from /proc/<pid>/stat).
+#[cfg(target_os = "linux")]
+mod web_process {
+    use super::line;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// pid -> last memory reading in kB (VmRSS), for each web process seen.
+    static SEEN: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+
+    /// RapidOne's own children named WebKitWebProcess ("WebKitWebProces" in /proc, cut at 15).
+    fn web_children() -> Vec<u32> {
+        let mut out = Vec::new();
+        let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return out };
+        for task in tasks.flatten() {
+            let Ok(children) = std::fs::read_to_string(task.path().join("children")) else { continue };
+            for pid in children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()) {
+                let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+                if comm.trim_end().starts_with("WebKitWebProces") {
+                    out.push(pid);
+                }
+            }
+        }
+        out
+    }
+
+    fn rss_kb(pid: u32) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        status.lines().find(|l| l.starts_with("VmRSS:"))?.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    fn sample() {
+        let pids = web_children();
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        for pid in pids {
+            let rss = rss_kb(pid).unwrap_or(0);
+            if seen.insert(pid, rss).is_none() {
+                line("webview", &format!("The page's web process is pid {pid} ({} MB).", rss / 1024));
+            }
+        }
+    }
+
+    pub fn start_watch() {
+        let _ = std::thread::Builder::new().name("web-process-watch".into()).spawn(|| {
+            // The page's process starts just after the window: a first look soon, then every 30 s.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            loop {
+                sample();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        });
+    }
+
+    /// How a process that is gone (or going) ended, from /proc/<pid>/stat while it is a zombie.
+    fn how_it_ended(pid: u32) -> String {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return "already reaped, exit status not seen".into();
+        };
+        // Fields after the ")" that ends the name: state is the first, exit_code the 50th.
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { return "stat unreadable".into() };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let state = fields.first().copied().unwrap_or("?");
+        if state != "Z" && state != "X" {
+            return format!("still running (state {state})");
+        }
+        match fields.get(49).and_then(|c| c.parse::<i32>().ok()) {
+            Some(code) if code & 0x7f != 0 => format!("killed by signal {}{}", code & 0x7f, if code & 0x80 != 0 { ", core dumped" } else { "" }),
+            Some(code) => format!("exited with code {}", (code >> 8) & 0xff),
+            None => format!("state {state}, exit code not given"),
+        }
+    }
+
+    pub fn ended_report() -> String {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parts = Vec::new();
+        let mut gone = Vec::new();
+        for (pid, rss) in seen.iter() {
+            let how = how_it_ended(*pid);
+            if how.starts_with("still running") {
+                continue;
+            }
+            parts.push(format!("pid {pid}: {how}; last seen at {} MB", rss / 1024));
+            gone.push(*pid);
+        }
+        // Reported once: a later web process's end doesn't repeat this one.
+        for pid in gone {
+            seen.remove(&pid);
+        }
+        if parts.is_empty() {
+            "No ended web process found among those seen.".into()
+        } else {
+            format!("Web process that ended: {}.", parts.join("; "))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// A child that's ended but not yet waited for (a zombie) gives up how it ended.
+        #[test]
+        fn reads_how_an_unreaped_child_ended() {
+            let killed = std::process::Command::new("sh").args(["-c", "kill -9 $$"]).spawn().unwrap();
+            let exited = std::process::Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(super::how_it_ended(killed.id()), "killed by signal 9");
+            assert_eq!(super::how_it_ended(exited.id()), "exited with code 3");
+            let mut running = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+            assert!(super::how_it_ended(running.id()).starts_with("still running"));
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+    }
 }
 
 // ---- For the bug report ---------------------------------------------------------------------------

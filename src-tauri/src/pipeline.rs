@@ -151,6 +151,27 @@ fn filmic(x: f32, k: &[f32; 5]) -> f32 {
     (x * (k[0] * x + k[1])) / (x * (k[2] * x + k[3]) + k[4])
 }
 
+/// A profile's curve for a picture that is already toned: the same shape, scaled so that black, mid-grey
+/// (18%) and white stay where they are. As it is (for scene light) it would show such a picture's white as a
+/// light grey, or with a RAW's baseline exposure blow its bright parts out.
+fn curve_on_finished(k: &[f32; 5]) -> [f32; 5] {
+    if *k == [0.0; 5] {
+        return *k;
+    }
+    let (mut lo, mut hi) = (0.01f32, 100.0f32);
+    for _ in 0..60 {
+        let g = (lo * hi).sqrt();
+        if filmic(0.18 * g, k) / filmic(g, k) < MID_GREY_OUT {
+            lo = g;
+        } else {
+            hi = g;
+        }
+    }
+    let white = filmic((lo * hi).sqrt(), k);
+    // `ToneCurve::with` finds the same gain again for the scaled curve: 18% still lands on MID_GREY_OUT.
+    [k[0] / white, k[1] / white, k[2], k[3], k[4]]
+}
+
 /// Display-linear value mid-grey should land on: L* 50, where Adobe's
 /// default rendering puts an 18% grey card.
 const MID_GREY_OUT: f32 = 0.184;
@@ -256,7 +277,7 @@ impl Measured {
     /// photo to come out as in the whole (the tone map and statistics for the
     /// tone sliders, Clarity's and Dehaze's measures).
     pub fn covers(&self, s: &RenderSettings) -> bool {
-        let tuning = s.profile.tuning();
+        let tuning = s.tuning();
         let tone = !ToneMap::wanted(s, &tuning) || self.tone_map.is_some();
         // As render_core_q decides it needs the photo's statistics.
         let any = s.highlights != 0.0 || s.shadows != 0.0 || s.whites != 0.0 || s.blacks != 0.0;
@@ -266,6 +287,23 @@ impl Measured {
         let def = (s.tools.clarity == 0.0 && s.tools.dehaze == 0.0)
             || self.definition.as_ref().is_some_and(|d| d.covers(&s.tools, &tuning.tools));
         tone && stats && def
+    }
+}
+
+impl RenderSettings {
+    /// A profile picked for a finished picture (`profile_on_finished`).
+    pub fn on_finished(&self) -> bool {
+        self.profile_on_finished > 0.5
+    }
+
+    /// The profile's tuning; on a finished picture its curve keeps black, mid-grey and white in place.
+    pub fn tuning(&self) -> Tuning {
+        let t = self.profile.tuning();
+        if self.on_finished() {
+            Tuning { curve: curve_on_finished(&t.curve), ..t.without_look() }
+        } else {
+            t
+        }
     }
 }
 
@@ -346,6 +384,11 @@ pub struct RenderSettings {
     /// profiles folder): used in place of `profile` for the cameras it covers.
     #[serde(default)]
     pub user_profile: Option<String>,
+    /// 1: the profile was picked for a finished picture (TIFF, FITS, JPEG; astro Edit, Chris, 22 Dec) and goes
+    /// on top of it (`RenderSettings::tuning`). 0, as every edit before then: such a picture renders "As is",
+    /// whatever `profile` says. Means nothing on a RAW.
+    #[serde(default)]
+    pub profile_on_finished: f32,
     /// Shinobi Colour's colour correction for this camera model (`camera_fix`),
     /// applied first to scene light. Filled in by the engine's caller, not the UI.
     #[serde(skip)]
@@ -670,14 +713,94 @@ fn hs_curve(e: f32, amount: f32, m: &[f32; 11], st: &[f32; 4], rising: bool) -> 
     amount.signum() * g.min(4.0)
 }
 
-/// Highlights' band weight at a position: the bell, with `highlights_tail` below it.
-fn highlights_weight(p: f32, t: &Tuning) -> f32 {
+/// Shadows' lift factor from Highlights (only with Shadows above 0): - Highlights weakens it by
+/// `shadows_highlights_link`, + Highlights strengthens it by `shadows_highlights_plus_link`.
+fn shadows_link(shadows: f32, highlights: f32, t: &Tuning) -> f32 {
+    if shadows <= 0.0 {
+        1.0
+    } else if highlights < 0.0 {
+        (1.0 - t.shadows_highlights_link * -highlights / 100.0).max(0.0)
+    } else {
+        1.0 + t.shadows_highlights_plus_link * (1.0 - (-highlights / t.shadows_highlights_plus_link_width.max(1.0)).exp())
+    }
+}
+
+/// The adaptive Shadows curve with its link to Highlights: stops to add at `e`, `offset` being the
+/// area's brightness relative to the pixel. + Highlights with + Shadows: the link's extra lift reads
+/// the area (`shadows_highlights_plus_local`), so dark lines in a bright surface aren't lifted like
+/// real shadows, and a mid-tone lift joins it (`shadows_highlights_plus_mid`).
+fn shadows_linked(e: f32, shadows: f32, highlights: f32, offset: f32, t: &Tuning) -> f32 {
+    let m = if shadows > 0.0 { &t.shadows_plus_model } else { &t.shadows_minus_model };
+    let link = shadows_link(shadows, highlights, t);
+    let own = hs_curve(e, shadows, m, &t.photo_stats, false);
+    if shadows <= 0.0 || highlights <= 0.0 {
+        return link * own;
+    }
+    let [k, centre, width, shadows_width] = t.shadows_highlights_plus_mid;
+    let [fade_from, fade_to] = t.shadows_highlights_plus_mid_fade;
+    let mid = k
+        * (1.0 - (-highlights / t.shadows_highlights_plus_link_width.max(1.0)).exp())
+        * (1.0 - (-shadows / shadows_width.max(1.0)).exp())
+        * bump(e, centre, width.max(0.1))
+        * if fade_to > fade_from { 1.0 - ramp(e, fade_from, fade_to) } else { 1.0 };
+    own + (link - 1.0) * hs_curve(e + t.shadows_highlights_plus_local * offset, shadows, m, &t.photo_stats, false) + mid
+}
+
+/// Stops taken off + Highlights' `lift` for a tone it takes to `lifted` (stops over grey): more
+/// towards white (`Tuning::highlights_plus_ease`), so light cloth keeps its folds.
+fn highlights_plus_ease(lift: f32, lifted: f32, highlights: f32, t: &Tuning) -> f32 {
+    let [amount, from, to, most] = t.highlights_plus_ease;
+    if highlights <= 0.0 || amount <= 0.0 {
+        return 0.0;
+    }
+    amount * lift.min(most) * ramp(lifted, from, to.max(from + 0.1))
+}
+
+/// Highlights' band weight at a position: the bell, with `highlights_tail` below it
+/// (on + Highlights only when `highlights_tail_plus` is on).
+fn highlights_weight(p: f32, plus: bool, t: &Tuning) -> f32 {
     let b = bump(p, t.highlights_centre, t.highlights_width);
-    if t.highlights_tail > 0.0 && p < t.highlights_centre {
+    if t.highlights_tail > 0.0 && (!plus || t.highlights_tail_plus > 0.5) && p < t.highlights_centre {
         b.max(t.highlights_tail * ((p - t.highlights_centre) / t.highlights_tail_width.max(0.1)).exp())
     } else {
         b
     }
+}
+
+/// `Tuning::highlights_recover` on a brightness `e` (stops over grey): keeps tones in order.
+fn highlights_recover(e: f32, highlights: f32, t: &Tuning) -> f32 {
+    let [headroom, knee, white, _, _] = t.highlights_recover;
+    let h = headroom * (-highlights / 100.0).min(1.0);
+    let d_full = white - knee;
+    if highlights >= 0.0 || h <= 0.0 || d_full <= 0.0 || e <= knee {
+        return e;
+    }
+    let x = (e - knee) / (d_full + h);
+    if x >= 1.0 {
+        return e - h;
+    }
+    knee + d_full * (1.0 - (1.0 - x).powf((d_full + h) / d_full))
+}
+
+/// `highlights_recover` on a colour whose area is `offset` stops brighter than it: the brightest
+/// channel (read towards its area) decides, all three scale alike.
+fn recover_colour(c: [f32; 3], highlights: f32, t: &Tuning, offset: f32) -> [f32; 3] {
+    if highlights >= 0.0 || t.highlights_recover[0] <= 0.0 {
+        return c;
+    }
+    let hi = c[0].max(c[1]).max(c[2]);
+    if hi <= 1e-7 {
+        return c;
+    }
+    let e = (hi / 0.18).log2() + t.highlights_recover[3] * offset;
+    let shift = highlights_recover(e, highlights, t) - e;
+    if shift >= 0.0 {
+        return c;
+    }
+    let g = 2f32.powf(shift);
+    let keep = g * 2f32.powf(t.highlights_recover[4] * shift);
+    let grey = (c[0] + c[1] + c[2]) / 3.0;
+    c.map(|v| (grey * g + (v - grey) * keep).max(0.0))
 }
 
 /// Monotone cubic (Fritsch-Carlson) through points sorted by x, on 0..1.
@@ -738,6 +861,23 @@ pub struct Tuning {
     pub contrast_bright: f32,
     pub contrast_fade_from: f32,
     pub contrast_fade_to: f32,
+    /// Positive Contrast only: its bright side eases back to no change between
+    /// these (stops over grey, as `contrast_fade_from`), so near-whites keep their
+    /// detail instead of being pushed to white. Out of reach (8..10) = off.
+    pub contrast_plus_fade_from: f32,
+    pub contrast_plus_fade_to: f32,
+    /// 1: that ease read once per colour, at its brightest (ProPhoto) channel, and used for all
+    /// three channels, so bright colours (a sunset's yellow) keep their colour. 0: per channel.
+    pub contrast_plus_fade_shared: f32,
+    /// The colours that shared ease is for (`warm_share`): how saturated (1 - lowest / highest
+    /// ProPhoto channel) and which hue (0 red, 1 yellow, 2 green), each fading in over from..to and
+    /// the hue out again over end_from..end_to. The rest keep one ease a channel.
+    pub contrast_plus_fade_sat_from: f32,
+    pub contrast_plus_fade_sat_to: f32,
+    pub contrast_plus_fade_hue_from: f32,
+    pub contrast_plus_fade_hue_to: f32,
+    pub contrast_plus_fade_hue_end_from: f32,
+    pub contrast_plus_fade_hue_end_to: f32,
     /// Contrast's toe below the pivot (stops): the slope eases back to 1 from
     /// `contrast_toe_from` to `contrast_toe_to` (to <= from: no toe).
     pub contrast_toe_from: f32,
@@ -941,6 +1081,12 @@ pub struct Tuning {
     /// u = (L - (w1 mean + w2 p50 + w3 p90 + w4 p99.5)) (Shadows: negated),
     /// gain = sign k a^p 2^(m1 (p99.5 - p50) + m2 mean) e^(bu) / (1 + e^(b2(u - c))).
     pub hs_adaptive: f32,
+    /// Shadows alone on its photo-adaptive curve (`shadows_plus_model` / `shadows_minus_model`),
+    /// Highlights staying on its band. Lightroom's Shadows is close to one curve of brightness per
+    /// photo, placed and scaled by the photo's own brightness (Shadows kit, 21 Dec 2026: the spread
+    /// within a level is 0.03-0.14 stops, while a bright-skied photo is lifted 2.2 stops where a
+    /// dim one is lifted 0.9).
+    pub shadows_adaptive: f32,
     pub highlights_minus_model: [f32; 11],
     pub highlights_plus_model: [f32; 11],
     pub shadows_plus_model: [f32; 11],
@@ -955,6 +1101,48 @@ pub struct Tuning {
     pub shadows_highlights_link: f32,
     pub highlights_tail: f32,
     pub highlights_tail_width: f32,
+    /// 1 = `highlights_tail` acts on + Highlights too; 0 = on - Highlights only.
+    pub highlights_tail_plus: f32,
+    /// + Highlights strengthens a + Shadows lift: Shadows' lift x (1 + this x
+    /// (1 - e^(-Highlights / `shadows_highlights_plus_link_width`))), so it levels
+    /// off above about 2-3x the width. 0 = off.
+    pub shadows_highlights_plus_link: f32,
+    pub shadows_highlights_plus_link_width: f32,
+    /// How far the plus link's extra Shadows lift reads the area's brightness instead of the
+    /// pixel's (1 = the area's own; above 1 exaggerates the difference). 0 = the pixel's.
+    pub shadows_highlights_plus_local: f32,
+    /// Mid-tone lift with + Highlights and + Shadows together: stops at full strength, its centre
+    /// (stops over grey) and width, and the Shadows amount it levels off over (Highlights' is
+    /// `shadows_highlights_plus_link_width`). 0 stops = off.
+    pub shadows_highlights_plus_mid: [f32; 4],
+    /// The mid-tone lift fades out between these brightnesses (stops over grey), so light tones
+    /// keep their contrast. The same value twice = no fade.
+    pub shadows_highlights_plus_mid_fade: [f32; 2],
+    /// + Highlights eases near white: the share of its lift taken off, growing between two
+    /// brightnesses (stops over grey, measured where the full lift would put the tone; white is
+    /// 2.47). The last is the most stops of lift the share is taken of: without it, a tone in a much
+    /// brighter area could end up darker than one below it at +100. 0 = off.
+    pub highlights_plus_ease: [f32; 4],
+    /// Highlight recovery: with Highlights below 0, the brightest channel's
+    /// tones above `knee` (stops over grey, after the sliders) are squeezed so
+    /// that `headroom` x (-Highlights / 100) more stops fit under `white` (where
+    /// the profile curve reaches its flat white) instead of running into it:
+    /// d = e - knee, D = white - knee, x = d / (D + h): e' = knee + D (1 - (1 - x)^((D + h) / D)),
+    /// slope 1 at the knee, white reached at x = 1. All three channels get the
+    /// same gain, so colour ratios hold. The squeeze reads the pixel's area
+    /// (`ToneMap` offset, `local` of the way: 1 = the area alone) and moves the
+    /// pixel by the area's shift, so a big bright area (a window) comes down
+    /// with its detail kept, while a small specular in a darker area (a balloon's
+    /// glint, P1336689) is left alone instead of becoming a hard disc on a
+    /// darkened glow. Bringing a near-white down shows colour the curve had
+    /// pressed out of it (the window glass turned cyan), so the colour (the
+    /// difference from the channels' mean) is scaled by 2^(`desat` x shift)
+    /// on top (shift in stops, negative): brightness only, as Chris asked.
+    /// [headroom, knee, white, local, desat]; headroom 0 = off.
+    /// Without it everything over the curve's white came out one flat white, and
+    /// Highlights -75 only moved that wall up ~1.2 stops (P1358105's window,
+    /// 20 Dec 2026, against Lightroom's exports of the same edit).
+    pub highlights_recover: [f32; 5],
     pub highlights_global: f32,
     pub highlights_global_from: f32,
     pub highlights_global_width: f32,
@@ -1027,14 +1215,15 @@ pub struct Tuning {
     /// A master curve on the shown sRGB values (each channel), as an Affinity /
     /// Photoshop RGB curve: through (0,0), (x1,y1), (x2,y2), (1,1), smooth and
     /// monotone. All zero = off. Chris's subtle S, 2026-10-14: (0.248, 0.22),
-    /// (0.739, 0.765); halved 2026-11-01: (0.248, 0.234), (0.739, 0.752).
+    /// (0.739, 0.765); halved 2026-11-01: (0.248, 0.234), (0.739, 0.752); off (zero) from 2026-12-20.
     pub display_curve: [f32; 4],
     /// After it, a curve on the shown blue channel only, through (0,0), (x,y),
     /// (1,1) (zero = off). Chris's, 2026-10-14: (0.241, 0.263), cooling the warm
-    /// indoor shadows and mid-tones; halved 2026-11-29 to (0.241, 0.252).
+    /// indoor shadows and mid-tones; halved 2026-11-29 to (0.241, 0.252); off
+    /// (zero) from 2026-12-20.
     pub display_blue_curve: [f32; 2],
     /// Added to the Mixer's Yellow Saturation on every render (as if the slider
-    /// were moved this much on top of the edit). Chris, 2026-10-14: +10; halved to +5, 2026-11-01.
+    /// were moved this much on top of the edit). Chris, 2026-10-14: +10; halved to +5, 2026-11-01; off (0) from 2026-12-20.
     pub yellow_sat_extra: f32,
     /// Which half of `blue_s`: 0 = both (the S), 1 = the dark half only (blue
     /// lowered below the middle), 2 = the bright half only, 3 = only where blue
@@ -1075,6 +1264,15 @@ impl Default for Tuning {
             // fade sits beyond any real highlight.
             contrast_fade_from: 8.0,
             contrast_fade_to: 10.0,
+            contrast_plus_fade_from: 8.0,
+            contrast_plus_fade_to: 10.0,
+            contrast_plus_fade_shared: 0.0,
+            contrast_plus_fade_sat_from: 0.0,
+            contrast_plus_fade_sat_to: 1.0,
+            contrast_plus_fade_hue_from: 0.0,
+            contrast_plus_fade_hue_to: 1.0,
+            contrast_plus_fade_hue_end_from: 1.0,
+            contrast_plus_fade_hue_end_to: 2.0,
             contrast_toe_from: 0.0,
             contrast_toe_to: 0.0,
             contrast_sat_plus: 0.5,
@@ -1144,6 +1342,7 @@ impl Default for Tuning {
             wb_curve: 0.0,
             hs_own: 0.0,
             hs_adaptive: 0.0,
+            shadows_adaptive: 0.0,
             highlights_minus_model: [0.0; 11],
             highlights_plus_model: [0.0; 11],
             shadows_plus_model: [0.0; 11],
@@ -1152,6 +1351,14 @@ impl Default for Tuning {
             shadows_highlights_link: 0.0,
             highlights_tail: 0.0,
             highlights_tail_width: 3.0,
+            highlights_tail_plus: 1.0,
+            shadows_highlights_plus_link: 0.0,
+            shadows_highlights_plus_link_width: 20.0,
+            shadows_highlights_plus_local: 0.0,
+            shadows_highlights_plus_mid: [0.0, 0.0, 1.0, 20.0],
+            shadows_highlights_plus_mid_fade: [0.0, 0.0],
+            highlights_plus_ease: [0.0, 1.0, 2.5, 1.0],
+            highlights_recover: [0.0, 1.0, 2.3, 1.0, 0.0],
             highlights_global: 0.0,
             highlights_global_from: -1.0,
             highlights_global_width: 2.0,
@@ -1268,13 +1475,32 @@ impl Tuning {
             contrast_bright: 0.7684,
             contrast_fade_from: 8.0,
             contrast_fade_to: 10.0,
+            // + Contrast eases off from 0.2 to 2.2 stops over grey (22 Dec 2026, Chris: whites
+            // keep detail). After the tone sliders that is display ~180 up: Lightroom's +85
+            // lifts 176-192 by ~21 and only ~13 at 224, ~4 at 240; ours lifted 224 by ~21,
+            // so the dress at +85 went 45-60% near-white (Lightroom 3.6-5.4%); now 6.1%, its
+            // folds' 75/95% at 238/242 (Lightroom 237/242). Unchanged below ~176.
+            contrast_plus_fade_from: 0.2,
+            contrast_plus_fade_to: 2.2,
+            contrast_plus_fade_shared: 1.0,
+            // Yellow to orange only (22 Dec 2026): a sunset's yellow sits at hue 0.40-0.50, its
+            // faces' bright skin at 0.30-0.40; whites with a blue cast stay as they were.
+            contrast_plus_fade_sat_from: 0.05,
+            contrast_plus_fade_sat_to: 0.6,
+            contrast_plus_fade_hue_from: 0.32,
+            contrast_plus_fade_hue_to: 0.45,
+            contrast_plus_fade_hue_end_from: 1.3,
+            contrast_plus_fade_hue_end_to: 1.8,
             contrast_toe_from: 0.0,
             contrast_toe_to: 0.0,
             contrast_sat_plus: 0.168,
             contrast_sat_minus: -0.1348,
             contrast_rgb: 3.0,
             contrast_sat_soft: 0.06,
-            highlights_plus: 1.6894,
+            // 2.2 (2026-12-22; was 1.6894): ceremony photo P1358104 at Shadows 0, Highlights +50
+            // lifted level 128 by 5.8 against Lightroom's 7.1 (now 7.5); the rest of Lightroom's
+            // + Highlights lift comes through Shadows (`shadows_highlights_plus_link`).
+            highlights_plus: 2.2,
             // Highlights - strengthened 2026-10-10 on the slider-mix and band-area
             // kits (our pull on the brightest tones was ~1.7 L* short): food
             // flash 2.71 -> 2.64, outdoor 2.19 -> 2.16, real edits 4.75 -> 4.73.
@@ -1371,23 +1597,70 @@ impl Tuning {
             shadows_global: 0.0938,
             shadows_global_from: -2.3438,
             shadows_global_width: 1.375,
-            highlights_tail: 0.0,
+            // Tail 0.5 on - Highlights only (2026-12-22, Chris chose "Full"; was 0): on P1358104
+            // at its own -71 / Shadows +44 our pull on the mid-tones was ~35-45% of Lightroom's
+            // (level 64: -4.0 vs -12.2); now 97%. Off on + Highlights: there it overshot
+            // Lightroom ~1.8x at Shadows 0.
+            highlights_tail: 0.5,
             highlights_tail_width: 3.0,
+            highlights_tail_plus: 0.0,
+            // Highlight recovery (2026-12-20, chosen by eye on P1358105's window against
+            // Lightroom's export, and checked on the 12 Nov clipping photos P1347354,
+            // P1336689, P1336737, P1368455: no halo, ring, disc or patch). Local 3, not 1
+            // (Chris, 20 Dec): darker detail in a bright area is pulled down with it, so the
+            // window's leaded lines keep about twice the depth (line depth 26 -> 56 levels;
+            // Lightroom 81). Desat 0.5 (Chris, 21 Dec): at 1 the window's stained-glass crest
+            // lost its colour; at 0 the dresses seen through P1358089's window were too saturated
+            // (red dress C* 66, Lightroom 53). At 0.5: C* 52 (orange 41 vs 40), crest 44 (Lightroom 52).
+            highlights_recover: [3.0, 1.5, 2.4, 3.0, 0.5],
             // Photo-adaptive Highlights / Shadows (see `hs_adaptive`), fitted to the
             // measured per-photo curves; + Highlights and - Shadows from 8 photos only,
             // so their simpler form (anchor and strength from mean and p99.5).
             hs_adaptive: 0.0,
+            // Shadows on its photo-adaptive curve (2026-12-21, Shadows kit: 6 photos x 15 variants in true
+            // Adobe Color, Lightroom 16.1). The band put the lift in the same place on every photo: too much
+            // in the deepest blacks and into the highlights on dim photos, far too little on a bright-skied one
+            // (Colosseum wall: Lightroom +2.2 stops, ours +0.6-1.8). Kit match 61% -> 76% (knoll, held out:
+            // 69% -> 76%) with the October curves as they were; refitting them on this kit gained on the
+            // kit (80%) but not on the held-out photo, so they stay.
+            shadows_adaptive: 1.0,
             highlights_minus_model: [0.251, 0.984, 0.903, 1.421, 2.263, 0.495, -0.364, 0.319, -0.387, -0.465, -0.958],
             highlights_plus_model: [0.360, 0.971, 0.897, 1.819, 1.156, 0.830, 0.0, 0.0, 0.942, 0.297, 0.0],
-            shadows_plus_model: [0.112, 0.856, 0.939, 0.0, 2.702, 0.437, -0.006, 0.982, -0.259, 0.170, -0.053],
+            // + Shadows' strength and dark end refitted 2026-12-21 on the Shadows kit (tonefit COST=lows: dark
+            // pixels count up to 4x, for the black point; knoll held out 75.1% -> 75.5%). Was
+            // [0.112, 0.856, 0.939, 0.0, 2.702, 0.437, -0.006, 0.982, -0.259, 0.170, -0.053].
+            shadows_plus_model: [0.1159, 1.0373, 0.9687, 0.1391, 2.8411, 0.437, -0.006, 0.982, -0.259, 0.1837, 0.1423],
             shadows_minus_model: [0.071, 1.038, 1.014, 0.0, 3.501, 0.882, 0.0, 0.0, 0.860, 0.002, 0.0],
-            shadows_highlights_link: 0.6,
-            // Chris's S at half strength (2026-11-01): each point halfway back to the straight line.
-            display_curve: [0.248, 0.234, 0.739, 0.752],
-            // Halved 2026-11-29 (was 0.263): it added blue to skin and hair, so they read less golden.
-            display_blue_curve: [0.241, 0.252],
-            // Halved 2026-11-01 (was +10).
-            yellow_sat_extra: 5.0,
+            // 0.1 (2026-12-21; was 0.6 from 14 Oct, set by eye on the band Shadows). With true Adobe Color,
+            // Highlights -85 takes only 5-15% off Lightroom's Shadows lift (groyne 0.93 -> 0.87 stops in
+            // the darks, Colosseum 2.30 -> 2.07); 0.6 took half. Kit: Shadows +100 with Highlights -85 40% -> 73%.
+            // 0.33 (2026-12-22, P1358104 Highlights 0 / -71 x Shadows 0 / +44 in both apps): Lightroom's
+            // -71 held back about a quarter of Shadows +44's lift, ours 7% at 0.1.
+            shadows_highlights_link: 0.33,
+            // + Highlights with + Shadows (2026-12-22, P1358104 at +50 / +100): at Shadows 0 Lightroom's
+            // +50 is modest (level 64 +5.3), at Shadows +44 it lifts level 64 by 15.5, nearly the same
+            // at +100 (16.1). Ours had no link: +0.9. Now +50: 85% of Lightroom at level 64; +100: 96%.
+            shadows_highlights_plus_link: 0.36,
+            shadows_highlights_plus_link_width: 20.0,
+            // The plus link by area, with a mid-tone lift (2026-12-22, Chris: the wood panels in
+            // P1358104 were flatter than Lightroom's). Wood crop at +100 / Shadows +44, L* spread
+            // (5-95%): Lightroom 32.0, pixel link alone 20.7, now 28.7; its darkest 2%: 29.0, 36.8,
+            // 31.3. No single curve did it without taking the lift off the suits. How it grows with
+            // Shadows is fitted at +44 only.
+            shadows_highlights_plus_local: 4.0,
+            shadows_highlights_plus_mid: [0.17, 0.1, 0.9, 20.0],
+            // Easing near white (2026-12-22): the skirt in P1313073 at Highlights +50 / Shadows +29
+            // had 9.9% of its pixels white in every channel, 5.7% before the stronger + Highlights
+            // and 1.1% in Lightroom's. A steeper ease flattens light tones at +100.
+            shadows_highlights_plus_mid_fade: [0.0, 1.2],
+            highlights_plus_ease: [0.5, 1.2, 2.8, 1.4],
+            // Off from 2026-12-20 (Chris; was his S at half strength from 2026-11-01,
+            // (0.248, 0.234), (0.739, 0.752)).
+            display_curve: [0.0; 4],
+            // Off from 2026-12-20 (Chris; was (0.241, 0.252), halved 2026-11-29 from 0.263).
+            display_blue_curve: [0.0; 2],
+            // Off from 2026-12-20 (Chris; was +5, halved 2026-11-01 from +10).
+            yellow_sat_extra: 0.0,
             ..Tuning::default()
         }
     }
@@ -1457,15 +1730,20 @@ pub fn tone_bands_span(c: [f32; 3], s: &RenderSettings, t: &Tuning, offset: f32,
     let chain = |mut e: f32| -> (f32, f32) {
         if t.hs_adaptive > 0.5 {
             e += hs_curve(e, s.highlights, if s.highlights < 0.0 { &t.highlights_minus_model } else { &t.highlights_plus_model }, &t.photo_stats, true);
-            let link = if s.shadows > 0.0 { (1.0 - t.shadows_highlights_link * (-s.highlights).max(0.0) / 100.0).max(0.0) } else { 1.0 };
+            let link = shadows_link(s.shadows, s.highlights, t);
             e += link * hs_curve(e, s.shadows, if s.shadows > 0.0 { &t.shadows_plus_model } else { &t.shadows_minus_model }, &t.photo_stats, false);
         } else {
-        e += strength(s.highlights, t.highlights_plus, t.highlights_minus) * (highlights_weight(pos(e + at_hi), t) + t.highlights_global * ramp(key, t.highlights_global_from, t.highlights_global_from + t.highlights_global_width.max(0.1)));
+        let lift = strength(s.highlights, t.highlights_plus, t.highlights_minus) * (highlights_weight(pos(e + at_hi), s.highlights > 0.0, t) + t.highlights_global * ramp(key, t.highlights_global_from, t.highlights_global_from + t.highlights_global_width.max(0.1)));
+        e += lift - highlights_plus_ease(lift, e + lift, s.highlights, t);
+        if t.shadows_adaptive > 0.5 {
+            e += shadows_linked(e, s.shadows, s.highlights, offset, t);
+        } else {
         let sh = if s.shadows > 0.0 && t.shadows_pow != 1.0 { 100.0 * (s.shadows / 100.0).powf(t.shadows_pow) } else { s.shadows };
         let sp = pos(e + at_lo);
         let sw = if sh > 0.0 && t.shadows_plus_width_lo > 0.0 && sp < t.shadows_centre { t.shadows_plus_width_lo } else { t.shadows_width };
-        let link = if sh > 0.0 { (1.0 - t.shadows_highlights_link * (-s.highlights).max(0.0) / 100.0).max(0.0) } else { 1.0 };
+        let link = shadows_link(sh, s.highlights, t);
         e += link * strength(sh, t.shadows_plus, t.shadows_minus) * (bump(sp, t.shadows_centre, sw) + t.shadows_global * (1.0 - ramp(key, t.shadows_global_from, t.shadows_global_from + t.shadows_global_width.max(0.1))));
+        }
         }
         if t.wb_curve > 0.5 {
             let e = whites_curve(e, s.whites, t);
@@ -1498,18 +1776,18 @@ pub fn tone_bands_span(c: [f32; 3], s: &RenderSettings, t: &Tuning, offset: f32,
         let through = |v: f32| if v <= 1e-7 { v } else { let e = (v / 0.18).log2(); v * 2f32.powf(chain(e).0 - e) };
         let (nh, nl) = (through(hi), through(lo));
         let out = p.map(|v| if hi - lo < 1e-9 { nh } else { nl + (nh - nl) * (v - lo) / (hi - lo) });
-        return apply3(&from, out);
+        return apply3(&from, recover_colour(out, s.highlights, t, offset));
     }
     let (end, before_blacks) = chain(ev);
     ev = end;
     let scale = 2f32.powf(ev - start);
     if t.tone_chroma == 0.0 {
-        return c.map(|v| v * scale);
+        return recover_colour(c.map(|v| v * scale), s.highlights, t, offset);
     }
     // Brightness scaled; the colour (difference from grey) follows the other
     // bands fully but only (1 - tone_chroma) of Blacks.
     let keep = 2f32.powf(before_blacks - start) * 2f32.powf(ev - before_blacks).powf(1.0 - t.tone_chroma);
-    c.map(|v| (l * scale + (v - l) * keep).max(0.0))
+    recover_colour(c.map(|v| (l * scale + (v - l) * keep).max(0.0)), s.highlights, t, offset)
 }
 
 /// Each pixel's area brightness relative to its own (stops), and the photo's
@@ -1609,7 +1887,7 @@ impl ToneMap {
     /// Whether these settings need one.
     pub fn wanted(s: &RenderSettings, t: &Tuning) -> bool {
         ((s.highlights != 0.0 || s.shadows != 0.0 || s.whites != 0.0 || s.blacks != 0.0)
-            && (t.tone_local != 0.0 || t.tone_local_wb != 0.0 || t.tone_key != 0.0 || t.tone_span != 0.0 || t.hs_adaptive > 0.5))
+            && (t.tone_local != 0.0 || t.tone_local_wb != 0.0 || t.tone_key != 0.0 || t.tone_span != 0.0 || t.hs_adaptive > 0.5 || t.shadows_adaptive > 0.5))
             || (s.contrast != 0.0 && t.contrast_key != 0.0)
     }
 
@@ -1908,6 +2186,26 @@ pub(crate) struct MixSolveConstants {
 }
 
 pub(crate) const MIX_SOLVE_CONSTANTS: MixSolveConstants = MixSolveConstants { rounds: MIX_SOLVE_ROUNDS, tol: MIX_SOLVE_TOL, step: MIX_SOLVE_STEP, bound: MIX_SOLVE_BOX, gain: MIX_SOLVE_GAIN, stall: MIX_SOLVE_STALL, far: MIX_SOLVE_FAR, clear: MIX_SOLVE_CLEAR };
+
+/// The Mixer's solve with Adobe's profile works on a colour no brighter than this (its brightest
+/// linear ProPhoto channel): a brighter one is scaled down to it for the solve and back up after.
+/// The profile's curve stops at 1.0, so a brighter colour is shown with its channels cut off one
+/// by one, or as plain white, and the solve had nothing true to work from: Hue and Saturation moved
+/// less and less towards white and not at all past it, and just under white the solve dragged the
+/// cut-off channel far down. With - Highlights or - Whites bringing such an area back into view it
+/// showed as a patch of the unmixed colour with a darker, cooler rim (22 Dec 2026: the bright
+/// oval on the door of P1313073, Exposure +1.09, Highlights -63, Whites -53, Yellow Hue +22 and
+/// Saturation -33). Now the Mixer moves it as it moves the same colour at this level. A little
+/// under 1.0, so the look tables before the curve can't push a channel over either. Colours no
+/// brighter than this are solved exactly as before.
+pub(crate) const MIX_SOLVE_TOP: f32 = 0.9;
+
+/// The factor that brings a colour (linear ProPhoto channels `pp`) down to `MIX_SOLVE_TOP` for
+/// the Mixer's solve: 1 for one that is no brighter.
+fn mix_solve_scale(pp: [f32; 3]) -> f32 {
+    let top = pp[0].max(pp[1]).max(pp[2]);
+    if top > MIX_SOLVE_TOP { MIX_SOLVE_TOP / top } else { 1.0 }
+}
 
 /// `mixer_solve` with its limits: rounds, tolerance and how far (log) a channel may move.
 #[allow(clippy::too_many_arguments)]
@@ -2217,6 +2515,22 @@ pub fn contrast(c: [f32; 3], amount: f32, t: &Tuning) -> [f32; 3] {
     contrast_at(c, amount, t, t.tone_key_ref)
 }
 
+/// How much of positive Contrast's near-white ease a colour (linear ProPhoto) shares between its
+/// channels: all of it for clearly coloured yellow to orange, none for blues, greens, near-neutrals
+/// and pale skin, with smooth steps between (`contrast_plus_fade_sat_from` and on). It depends on
+/// the channels' ratios only, so a colour keeps its share as it gets brighter.
+pub fn warm_share(c: [f32; 3], t: &Tuning) -> f32 {
+    let [r, g, b] = c.map(|v| v.max(0.0));
+    let hi = r.max(g);
+    if b >= r.min(g) || hi <= 1e-6 {
+        return 0.0;
+    }
+    let hue = if r >= g { (g - b) / (r - b) } else { 2.0 - (r - b) / (g - b) };
+    ramp(1.0 - b / hi, t.contrast_plus_fade_sat_from, t.contrast_plus_fade_sat_to)
+        * ramp(hue, t.contrast_plus_fade_hue_from, t.contrast_plus_fade_hue_to)
+        * (1.0 - ramp(hue, t.contrast_plus_fade_hue_end_from, t.contrast_plus_fade_hue_end_to))
+}
+
 /// `contrast` for a photo whose mean log brightness is `key` (see `contrast_key`).
 pub fn contrast_at(c: [f32; 3], amount: f32, t: &Tuning, key: f32) -> [f32; 3] {
     if amount == 0.0 {
@@ -2229,14 +2543,21 @@ pub fn contrast_at(c: [f32; 3], amount: f32, t: &Tuning, key: f32) -> [f32; 3] {
     };
     let pivot = t.contrast_pivot + t.contrast_key * (key - t.tone_key_ref);
     // The mapping for one value (scene light).
-    let map = |v: f32| -> f32 {
+    // `shared`: positive Contrast's near-white ease read at this brightness (stops over grey) for
+    // this share of it, the rest at the value itself; None = all at the value itself.
+    let map_at = |v: f32, shared: Option<(f32, f32)>| -> f32 {
         if v <= 1e-6 {
             return v;
         }
         let ev = (v / 0.18).log2();
         let d = ev - pivot;
         if d > 0.0 {
-            let fade = 1.0 - ramp(ev, t.contrast_fade_from, t.contrast_fade_to);
+            let mut fade = 1.0 - ramp(ev, t.contrast_fade_from, t.contrast_fade_to);
+            if amount > 0.0 {
+                let ease = |ev: f32| ramp(ev, t.contrast_plus_fade_from, t.contrast_plus_fade_to);
+                let own = ease(ev);
+                fade *= 1.0 - shared.map_or(own, |(at, share)| own + (ease(at) - own) * share);
+            }
             let kk = 1.0 + (k - 1.0) * t.contrast_bright * fade;
             return v * 2f32.powf(pivot + d * kk - ev);
         }
@@ -2255,6 +2576,7 @@ pub fn contrast_at(c: [f32; 3], amount: f32, t: &Tuning, key: f32) -> [f32; 3] {
         };
         v * 2f32.powf(pivot - off - ev)
     };
+    let map = |v: f32| map_at(v, None);
     if t.contrast_rgb > 0.5 {
         // Largest and smallest channel through the curve, the middle one at the
         // same proportion between them (hue kept, colour strength follows).
@@ -2275,7 +2597,10 @@ pub fn contrast_at(c: [f32; 3], amount: f32, t: &Tuning, key: f32) -> [f32; 3] {
         }
         let (nh, nl) = (map(hi), map(lo.max(0.0)));
         // `contrast_rgb` 3: each ProPhoto channel through the curve on its own.
-        let out = if t.contrast_rgb > 2.5 { c.map(|v| map(v.max(0.0))) } else { c.map(|v| if hi - lo < 1e-9 { nh } else { nl + (nh - nl) * (v - lo) / (hi - lo) }) };
+        // `contrast_plus_fade_shared`: the near-white ease read once, at the brightest channel, and
+        // used for all three, so bright warm colours keep their colour as they ease (`warm_share`).
+        let shared = (amount > 0.0 && t.contrast_plus_fade_shared > 0.5 && hi > 1e-6).then(|| ((hi / 0.18).log2(), warm_share(c, t)));
+        let out = if t.contrast_rgb > 2.5 { c.map(|v| map_at(v.max(0.0), shared)) } else { c.map(|v| if hi - lo < 1e-9 { nh } else { nl + (nh - nl) * (v - lo) / (hi - lo) }) };
         return mats.map_or(out, |(_, from)| apply3(&from, out));
     }
     let l = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
@@ -2317,7 +2642,7 @@ pub fn simple_rebalance(kelvin: Option<f32>, tint: Option<f32>) -> [[f32; 3]; 3]
 }
 
 pub fn render(scene: &SceneImage, settings: &RenderSettings, baseline: f32, wb: Option<&WhiteBalance>) -> RgbImage {
-    render_with(scene, settings, baseline, wb, &settings.profile.tuning())
+    render_with(scene, settings, baseline, wb, &settings.tuning())
 }
 
 pub fn render_with(
@@ -2380,7 +2705,7 @@ pub fn render16(
     wb: Option<&WhiteBalance>,
     adobe: Option<&crate::dngcolour::ProfileRender>,
 ) -> image::ImageBuffer<image::Rgb<u16>, Vec<u16>> {
-    let tuning = if adobe.is_some() { Tuning::adobe() } else { settings.profile.tuning() };
+    let tuning = if adobe.is_some() { Tuning::adobe() } else { settings.tuning() };
     let px = render_core_q(scene, settings, baseline, wb, &tuning, adobe, |v| (v * 65535.0 + 0.5) as u16);
     image::ImageBuffer::from_raw(scene.width as u32, scene.height as u32, px).expect("buffer size")
 }
@@ -2416,7 +2741,7 @@ fn render_core_q<T: Copy + Send + 'static>(
         ),
         // A photo with no camera white balance (TIFF, JPEG): a plain warm / cool
         // and green / magenta gain.
-        None if settings.profile == Profile::AsIs && (settings.temperature.is_some() || settings.tint.is_some()) => {
+        None if (settings.profile == Profile::AsIs || settings.on_finished()) && (settings.temperature.is_some() || settings.tint.is_some()) => {
             simple_rebalance(settings.temperature, settings.tint)
         }
         _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -2428,13 +2753,32 @@ fn render_core_q<T: Copy + Send + 'static>(
     }
     // The as-shot red x blue white-balance multipliers, for the shadow tint.
     let wb_gain = wb.map(|w| 1.0 / (w.neutral_shot[0] * w.neutral_shot[2]).max(1e-3)).unwrap_or(3.0);
+    // The chosen white balance's blue multiplier (As Shot: the camera's), for the magenta
+    // tint's blue and darkening (`cal_tint_blue_wb`).
+    let wb_blue = wb
+        .map(|w| {
+            let n = if settings.temperature.is_some() || settings.tint.is_some() {
+                let tint = settings.tint.unwrap_or(w.shot_tint);
+                w.camera.neutral_for(settings.temperature.unwrap_or(w.shot_kelvin), tint / crate::whitebalance::TINT_PER_DUV)
+            } else {
+                w.neutral_shot
+            };
+            1.0 / n[2].max(1e-3)
+        })
+        .unwrap_or(2.0);
     // The camera's own channels, for Fine tuning.
     let camera = wb.map(|wb| {
         let from_cam = wb.camera_to_rec2020(wb.shot_kelvin, wb.shot_tint);
         (crate::whitebalance::invert3(&from_cam), from_cam)
     });
     // Fine tuning's primaries matrix is linear too, so it folds in as well.
-    if let Some(cal) = crate::tools::calibration_matrix(&settings.tools, &tuning.tools, camera.as_ref()) {
+    // With Adobe's profile the custom white balance comes later (its `to_prophoto`), so the
+    // matrix is built in that space, where the chosen white is white.
+    let cal = match adobe {
+        Some(pr) if tuning.tools.cal_camera <= 0.5 => crate::tools::calibration_matrix_for(&settings.tools, &tuning.tools, &pr.to_prophoto),
+        _ => crate::tools::calibration_matrix(&settings.tools, &tuning.tools, camera.as_ref()),
+    };
+    if let Some(cal) = cal {
         light = mul3(&cal, &light);
     }
     let curve = ToneCurve::with(&tuning.curve);
@@ -2514,7 +2858,7 @@ fn render_core_q<T: Copy + Send + 'static>(
     // The photo's brightness statistics, for photo-adaptive Highlights / Shadows.
     let with_stats;
     let tuning = match &tone_map {
-        Some(m) if tuning.hs_adaptive > 0.5 => { with_stats = Tuning { photo_stats: m.stats, ..*tuning }; &with_stats }
+        Some(m) if tuning.hs_adaptive > 0.5 || tuning.shadows_adaptive > 0.5 => { with_stats = Tuning { photo_stats: m.stats, ..*tuning }; &with_stats }
         _ => tuning,
     };
     // The measured tone table: the four tone sliders come off the scene-light
@@ -2538,17 +2882,22 @@ fn render_core_q<T: Copy + Send + 'static>(
     // the closures below pass on differ only in the four tone sliders, which this doesn't read).
     let adjust = ColourAdjust::new(settings, tuning);
     let adjust_plain = ColourAdjust::new(settings, &plain);
-    let mixed_scene = |lit: [f32; 3], shown_of: &dyn Fn([f32; 3]) -> [f32; 3]| -> [f32; 3] {
+    // `scale`: `mix_solve_scale` with Adobe's profile (the colour solved at a level the profile
+    // shows whole, see `MIX_SOLVE_TOP`), else 1.
+    let mixed_scene = |lit: [f32; 3], scale: f32, shown_of: &dyn Fn([f32; 3]) -> [f32; 3]| -> [f32; 3] {
         if !mixer_moves && lit.iter().all(|&v| v >= 1e-4) {
             return lit;
         }
+        let whole = lit;
+        let lit = whole.map(|v| v * scale);
         let shown_lit = shown_of(lit);
         let target = display_tools.apply_mixer_part(shown_lit, &oklab, [true, true, false]);
-        match MIX_SOLVE_COMPARE.load(std::sync::atomic::Ordering::Relaxed) {
+        let mixed = match MIX_SOLVE_COMPARE.load(std::sync::atomic::Ordering::Relaxed) {
             1 => mixer_solve(lit, shown_lit, target, shown_of, &oklab),
             0 => mixer_solve_before(lit, shown_lit, target, shown_of),
             _ => mixer_solve_with(lit, shown_lit, target, shown_of, &oklab, 60, 1e-6, f32::INFINITY),
-        }
+        };
+        if scale == 1.0 { mixed } else { mixed.map(|v| v / scale) }
     };
     let tone_with = |settings: &RenderSettings, i: usize, p: [f32; 3]| -> [f32; 3] {
         let (offset, key, span) = at(i);
@@ -2558,14 +2907,14 @@ fn render_core_q<T: Copy + Send + 'static>(
             // order, so exposure is divided out and put back after them.
             let pre = apply3(&light, p).map(|v| v.max(0.0) / gain);
             let lit = apply3(&from_pp, pr.working(pre).map(|v| v * gain));
-            let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain);
-            let lit = if mix_scene { mixed_scene(lit, &|x| adjust_plain.apply(adobe_fix(apply3(&from_pp, pr.finish(apply3(&to_pp, x))), tuning), &oklab)) } else { lit };
+            let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain, wb_blue);
+            let lit = if mix_scene { mixed_scene(lit, mix_solve_scale(apply3(&to_pp, lit)), &|x| adjust_plain.apply(adobe_fix(apply3(&from_pp, pr.finish(apply3(&to_pp, x))), tuning), &oklab)) } else { lit };
             let shaped = contrast_and_tone(lit, settings, tuning, offset, key, span);
             return adobe_fix(apply3(&from_pp, pr.finish(apply3(&to_pp, shaped))), tuning);
         }
         let lit = apply3(&light, p).map(|v| v.max(0.0));
-        let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain);
-        let lit = if mix_scene { mixed_scene(lit, &|x| adjust.apply(base_curve(x), &oklab)) } else { lit };
+        let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain, wb_blue);
+        let lit = if mix_scene { mixed_scene(lit, 1.0, &|x| adjust.apply(base_curve(x), &oklab)) } else { lit };
         let shaped = contrast_and_tone(lit, settings, tuning, offset, key, span);
         base_curve(shaped)
     };
@@ -2686,6 +3035,7 @@ fn render_core_q<T: Copy + Send + 'static>(
                 light,
                 gain,
                 wb_gain,
+                wb_blue,
                 camera: camera.as_ref(),
                 curve: &curve,
                 display_tools: &display_tools,
@@ -2818,6 +3168,26 @@ pub fn render_dynamic(scene: &SceneImage, settings: &RenderSettings, baseline: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_recovery_keeps_order_and_leaves_the_rest() {
+        let t = Tuning::adobe();
+        // Off at Highlights 0 and above, and below the knee.
+        assert_eq!(recover_colour([3.0, 2.0, 1.0], 0.0, &t, 0.0), [3.0, 2.0, 1.0]);
+        assert_eq!(recover_colour([3.0, 2.0, 1.0], 40.0, &t, 0.0), [3.0, 2.0, 1.0]);
+        assert_eq!(recover_colour([0.3, 0.2, 0.1], -100.0, &t, 0.0), [0.3, 0.2, 0.1]);
+        // Brighter in, brighter out (no tone folds back), and never brighter than before.
+        for h in [-25.0, -75.0, -100.0] {
+            let mut last = f32::MIN;
+            for i in 0..400 {
+                let e = -1.0 + i as f32 * 0.02;
+                let r = highlights_recover(e, h, &t);
+                assert!(r >= last - 1e-5, "{h} {e}");
+                assert!(r <= e + 1e-5);
+                last = r;
+            }
+        }
+    }
 
     /// The vignette is post-crop: a flat photo cut, straightened, turned and keystoned shows the
     /// same vignette as a flat photo the cut's size with no geometry (the oval on the cut's edges,
@@ -2956,6 +3326,219 @@ mod tests {
         // Colour ratios survive.
         let c = contrast([0.4, 0.2, 0.1], 60.0, &Tuning::default());
         assert!((c[0] / c[1] - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_mixer_solve_works_below_white() {
+        // No brighter than the top: solved as it is. Brighter: brought to the top exactly, so the
+        // Mixer moves it as it moves the same colour there, however bright it is.
+        assert_eq!(mix_solve_scale([0.2, 0.5, MIX_SOLVE_TOP]), 1.0);
+        assert_eq!(mix_solve_scale([0.0, 0.0, 0.0]), 1.0);
+        let mut last = 1.0f32;
+        for i in 1..=400 {
+            let top = MIX_SOLVE_TOP * (1.0 + i as f32 * 0.02);
+            let c = [top, 0.8 * top, 0.5 * top];
+            let k = mix_solve_scale(c);
+            assert!(k < 1.0 && k <= last, "{top}: {k} after {last}");
+            assert!((c[0] * k - MIX_SOLVE_TOP).abs() < 1e-5, "{top} goes to {}", c[0] * k);
+            last = k;
+        }
+        // No step at the top itself.
+        assert!((mix_solve_scale([MIX_SOLVE_TOP * 1.0001, 0.3, 0.1]) - 1.0).abs() < 2e-4);
+    }
+
+    #[test]
+    fn plus_contrast_shared_ease_keeps_colour_and_order() {
+        // The near-white ease read once per colour: greys exactly as before, tones in order as a
+        // colour gets brighter, and a bright yellow no less coloured than with one ease a channel.
+        let t = Tuning::adobe();
+        let each = Tuning { contrast_plus_fade_shared: 0.0, ..t };
+        for amount in [-100.0f32, 10.0, 50.0, 85.0, 100.0] {
+            for i in 0..600 {
+                let v = 0.18 * 2f32.powf(-6.0 + i as f32 * 0.02);
+                let (a, b) = (contrast([v; 3], amount, &t), contrast([v; 3], amount, &each));
+                assert!((a[1] - b[1]).abs() <= 5e-4 * b[1].max(1e-3), "grey changed at {amount}: {v} {a:?} {b:?}");
+            }
+            for c in [[1.0f32, 0.8, 0.35], [1.0, 0.6, 0.3], [0.5, 0.7, 1.0], [0.9, 1.0, 0.95]] {
+                let mut prev = [0.0f32; 3];
+                for i in 0..600 {
+                    let v = 0.18 * 2f32.powf(-6.0 + i as f32 * 0.02);
+                    let a = contrast(c.map(|x| x * v), amount, &t);
+                    for j in 0..3 {
+                        assert!(a[j] >= prev[j] - 1e-5 * prev[j].max(1e-3), "channel {j} falls at {amount}: {c:?} x {v}");
+                    }
+                    prev = a;
+                    if amount > 0.0 {
+                        let b = contrast(c.map(|x| x * v), amount, &each);
+                        // (in ProPhoto, the channels the curve works on)
+                        let ratio = |p: [f32; 3]| { let p = apply3(&crate::tools::rec2020_to_prophoto(), p); p.iter().cloned().fold(f32::MAX, f32::min) / p.iter().cloned().fold(0.0, f32::max) };
+                        assert!(ratio(a) <= ratio(b) + 1e-4, "less coloured at {amount}: {c:?} x {v}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plus_contrast_shares_its_ease_for_warm_colours_only() {
+        let t = Tuning::adobe();
+        // Linear ProPhoto: a sunset's yellow and orange-yellow; then blue, a cool white, green, magenta,
+        // grey, a warm white and bright skin.
+        assert!(warm_share([1.0, 0.85, 0.35], &t) > 0.99);
+        assert!(warm_share([1.0, 0.7, 0.4], &t) > 0.8);
+        for c in [[0.6, 0.8, 1.0], [0.96, 0.98, 1.0], [0.3, 1.0, 0.3], [1.0, 0.4, 0.8], [1.0; 3], [0.0; 3]] {
+            assert_eq!(warm_share(c, &t), 0.0, "{c:?}");
+        }
+        assert!(warm_share([1.0, 0.98, 0.94], &t) < 0.01);
+        assert!(warm_share([1.0, 0.68, 0.52], &t) < 0.1);
+        // No jump anywhere round the hues, at any saturation.
+        for sat in [0.1f32, 0.3, 0.6, 0.9] {
+            let at = |h: f32| {
+                let x = |o: f32| 1.0 - sat * (((h + o).rem_euclid(6.0) - 3.0).abs() - 1.0).clamp(0.0, 1.0).mul_add(-1.0, 1.0);
+                [x(0.0), x(4.0), x(2.0)]
+            };
+            let mut prev = warm_share(at(0.0), &t);
+            for i in 1..=6000 {
+                let w = warm_share(at(i as f32 * 0.001), &t);
+                assert!((0.0..=1.0).contains(&w) && (w - prev).abs() < 0.02, "jump at hue {} sat {sat}: {prev} {w}", i as f32 * 0.001);
+                prev = w;
+            }
+        }
+        // Blue-cast whites come out exactly as with one ease a channel.
+        let each = Tuning { contrast_plus_fade_shared: 0.0, ..t };
+        for v in [0.2f32, 0.5, 0.8, 1.5] {
+            let c = [0.9 * v, 0.96 * v, v];
+            assert_eq!(contrast(c, 85.0, &t), contrast(c, 85.0, &each));
+        }
+    }
+
+    #[test]
+    fn plus_contrast_eases_near_white_only() {
+        // Adobe tuning: + Contrast unchanged below the ease-off, never inverts
+        // tones at any amount, and - Contrast is exactly as without the ease.
+        let t = Tuning::adobe();
+        let off = Tuning { contrast_plus_fade_from: 8.0, contrast_plus_fade_to: 10.0, ..t };
+        for amount in [-100.0f32, -50.0, 10.0, 25.0, 50.0, 85.0, 100.0] {
+            let mut prev = 0.0f32;
+            for i in 0..2000 {
+                let v = 0.18 * 2f32.powf(-8.0 + i as f32 * 0.006);
+                let a = contrast([v; 3], amount, &t)[1];
+                let b = contrast([v; 3], amount, &off)[1];
+                assert!(a >= prev, "inverts at {amount}: {v}");
+                prev = a;
+                if amount < 0.0 || (v / 0.18).log2() <= t.contrast_plus_fade_from {
+                    assert!((a - b).abs() <= 1e-6 * b.max(1e-3), "changed at {amount}: {v} {a} {b}");
+                } else {
+                    assert!(a <= b + 1e-6, "brighter at {amount}: {v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn highlights_reach_and_shadows_link() {
+        // Adobe tuning against the same with the 2026-12-22 Highlights change undone.
+        let t = Tuning::adobe();
+        let old = Tuning { highlights_plus: 1.6894, highlights_tail: 0.0, shadows_highlights_link: 0.1, shadows_highlights_plus_link: 0.0, shadows_highlights_plus_mid: [0.0; 4], highlights_plus_ease: [0.0; 4], ..t };
+        let no_plus_link = Tuning { shadows_highlights_plus_link: 0.0, shadows_highlights_plus_mid: [0.0; 4], ..t };
+        let at = |v: f32, h: f32, sh: f32, t: &Tuning| tone_bands([v; 3], &RenderSettings { highlights: h, shadows: sh, ..Default::default() }, t)[1];
+        for i in 0..1200 {
+            let v = 0.18 * 2f32.powf(-9.0 + i as f32 * 0.01);
+            for sh in [0.0f32, 44.0, 100.0] {
+                // Nothing changes at Highlights 0.
+                let (a, b) = (at(v, 0.0, sh, &t), at(v, 0.0, sh, &old));
+                assert!((a - b).abs() <= 1e-6 * b.max(1e-3), "changed at Highlights 0, Shadows {sh}: {v} {a} {b}");
+            }
+            for h in [10.0f32, 50.0, 100.0] {
+                // The plus link acts only with Shadows above 0.
+                for sh in [-50.0f32, 0.0] {
+                    let (a, b) = (at(v, h, sh, &t), at(v, h, sh, &no_plus_link));
+                    assert!((a - b).abs() <= 1e-6 * b.max(1e-3), "plus link acted at Shadows {sh}: {v} {a} {b}");
+                }
+                assert!(at(v, h, 44.0, &t) >= at(v, h, 44.0, &no_plus_link) - 1e-6, "plus link darkened at {h}: {v}");
+            }
+        }
+        // Tones stay in order over the whole Highlights range, with Shadows 0 and 44.
+        for sh in [0.0f32, 44.0] {
+            for k in 0..=20 {
+                let h = -100.0 + k as f32 * 10.0;
+                let mut prev = 0.0f32;
+                for i in 0..1200 {
+                    let v = 0.18 * 2f32.powf(-9.0 + i as f32 * 0.01);
+                    let out = at(v, h, sh, &t);
+                    assert!(out >= prev, "inversion at Highlights {h}, Shadows {sh}: {v}");
+                    prev = out;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plus_highlights_link_reads_the_area() {
+        let t = Tuning::adobe();
+        let pixel = Tuning { shadows_highlights_plus_local: 0.0, shadows_highlights_plus_mid: [0.0; 4], ..t };
+        let at = |v: f32, h: f32, sh: f32, off: f32, t: &Tuning| tone_bands_at([v; 3], &RenderSettings { highlights: h, shadows: sh, ..Default::default() }, t, off, t.tone_key_ref)[1];
+        let level = |i: usize| 0.18 * 2f32.powf(-9.0 + i as f32 * 0.01);
+        for off in [-3.0f32, -1.0, 0.0, 1.0, 3.0] {
+            for i in 0..1200 {
+                // Only with both sliders above 0.
+                for (h, sh) in [(-71.0f32, 44.0f32), (0.0, 44.0), (50.0, 0.0), (50.0, -50.0), (100.0, 0.0)] {
+                    assert_eq!(at(level(i), h, sh, off, &t), at(level(i), h, sh, off, &pixel), "changed at Highlights {h}, Shadows {sh}");
+                }
+                // No jump as Shadows (or Highlights) leaves 0.
+                for (a, b) in [((50.0f32, 0.0f32), (50.0f32, 0.1f32)), ((100.0, 0.0), (100.0, 0.1)), ((0.0, 44.0), (0.1, 44.0))] {
+                    let (x, y) = (at(level(i), a.0, a.1, off, &t), at(level(i), b.0, b.1, off, &t));
+                    assert!((y / x).log2().abs() < 0.02, "jump from {a:?} to {b:?} at {}: {x} {y}", level(i));
+                }
+            }
+            // Tones stay in order within any one area brightness.
+            for h in [10.0f32, 50.0, 75.0, 100.0] {
+                for sh in [0.0f32, 10.0, 44.0, 100.0] {
+                    let mut prev = 0.0f32;
+                    for i in 0..1200 {
+                        let out = at(level(i), h, sh, off, &t);
+                        assert!(out >= prev, "inversion at Highlights {h}, Shadows {sh}, area {off}: {}", level(i));
+                        prev = out;
+                    }
+                }
+            }
+        }
+        // A dark line in a bright area is lifted less than the same tone in a dark one.
+        let v = 0.18 * 2f32.powf(-2.0);
+        assert!(at(v, 100.0, 44.0, 1.0, &Tuning { highlights_plus: 0.0, ..t }) < at(v, 100.0, 44.0, 0.0, &Tuning { highlights_plus: 0.0, ..t }));
+    }
+
+    #[test]
+    fn plus_highlights_ease_near_white() {
+        let t = Tuning::adobe();
+        let full = Tuning { highlights_plus_ease: [0.0; 4], shadows_highlights_plus_mid_fade: [0.0; 2], ..t };
+        let at = |v: f32, h: f32, sh: f32, t: &Tuning| tone_bands([v; 3], &RenderSettings { highlights: h, shadows: sh, ..Default::default() }, t)[1];
+        for i in 0..1200 {
+            let e = -9.0 + i as f32 * 0.01;
+            let v = 0.18 * 2f32.powf(e);
+            // Nothing changes at or below Highlights 0, nor for dark and mid tones above it.
+            for (h, sh) in [(-71.0f32, 44.0f32), (0.0, 44.0), (-100.0, 0.0), (0.0, -50.0)] {
+                assert_eq!(at(v, h, sh, &t), at(v, h, sh, &full), "changed at Highlights {h}, Shadows {sh}");
+            }
+            for (h, sh) in [(50.0f32, 0.0f32), (50.0, 44.0), (100.0, 0.0), (100.0, 44.0)] {
+                let (a, b) = (at(v, h, sh, &t), at(v, h, sh, &full));
+                assert!(a <= b * 1.0001, "lifted more at {e}: {a} {b}");
+                if e < -1.0 {
+                    assert!((a / b).log2().abs() < 0.001, "changed a dark tone at {e}");
+                }
+            }
+        }
+        // A tone near white is held back.
+        let v = 0.18 * 2f32.powf(1.8);
+        assert!(at(v, 50.0, 0.0, &t) < at(v, 50.0, 0.0, &full) * 0.9);
+        // Tones keep some of their contrast right up to white, also at +100.
+        for i in 0..350 {
+            let v = 0.18 * 2f32.powf(-1.0 + i as f32 * 0.01);
+            for sh in [0.0f32, 44.0] {
+                let step = (at(v * 1.01, 100.0, sh, &t) / at(v, 100.0, sh, &t)).log2() / 1.01f32.log2();
+                assert!(step > 0.2, "flat at {} with Shadows {sh}: {step}", v);
+            }
+        }
     }
 
     #[test]

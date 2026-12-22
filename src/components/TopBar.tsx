@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Crop, Download, Eraser, Play, FileInput, Lasso, Merge, FolderOpen, House, Image as ImageIcon, Layers, LayoutGrid } from "lucide-react";
+import { Crop, Download, Eraser, Play, FileInput, Lasso, Merge, FolderOpen, House, Image as ImageIcon, Layers, LayoutGrid, RotateCcw, RotateCw } from "lucide-react";
 import { MasksIcon } from "./GradientIcons";
 import { PROFILES, userProfileId, userProfileName, type ProfileId, type UserProfile } from "../api";
 import ModeSwitch, { MODES, type Mode } from "./ModeSwitch";
@@ -12,6 +12,11 @@ interface Props {
   /** The current photo's profile. */
   profile: ProfileId;
   profileEnabled: boolean;
+  /** On a finished picture the menu can put a profile on top (astro Edit, ASTRO_ADDS): the one on it, or "asIs". */
+  profileOnFinished?: ProfileId | "asIs";
+  /** The current photo is a finished picture (TIFF, JPEG, FITS): it renders as it is, so the menu
+   *  shows only "As is" (Chris, 20 Dec 2026). */
+  finishedPicture?: boolean;
   /** Adobe's profiles are installed, so Adobe Color is offered. */
   adobeAvailable: boolean;
   /** Profiles the user added (Documents/RapidOne/Profiles), and Add your own profile…. */
@@ -20,7 +25,7 @@ interface Props {
   /** The current photo's camera, so the menu can say which profiles cover it. */
   camera?: string;
   onOpenFolder: () => void;
-  onProfileChange: (profile: ProfileId) => void;
+  onProfileChange: (profile: ProfileId | "asIs") => void;
   /** The Presets menu (PresetMenu), placed in the bar. */
   presetMenu: ReactNode;
   /** Lens corrections (LensMenu), placed in the bar. */
@@ -68,6 +73,8 @@ interface Props {
   onOpenFile?: () => void;
   /** Stretch's Import and merge (separate stacks, one per filter). */
   onMerge?: () => void;
+  /** Stretch's rotate buttons (Chris, 22 Dec): a quarter turn left (-1) or right (1). */
+  turn?: { onTurn: (by: 1 | -1) => void; disabled: boolean };
   /** Photos picked for export (0: just the open photo), and the Export button, which opens the Export
    *  dialog (there: selected or all shown, format, size, names). */
   selectedCount: number;
@@ -108,6 +115,7 @@ export default function TopBar({
   onLibrary,
   onOpenFile,
   onMerge,
+  turn,
   selectedCount,
   exportEnabled,
   onExport,
@@ -117,6 +125,8 @@ export default function TopBar({
   folder,
   profile,
   profileEnabled,
+  profileOnFinished,
+  finishedPicture = false,
   userProfiles,
   onAddProfiles,
   camera,
@@ -126,6 +136,9 @@ export default function TopBar({
   lensMenu,
   autoStyleMenu,
 }: Props) {
+  // A profile can go on top of this finished picture: camera profiles are for RAWs only, so just the looks.
+  const onTop = finishedPicture ? profileOnFinished : undefined;
+  const offered = onTop ? userProfiles.filter((u) => u.kind === "look") : userProfiles;
   // Working folder: in Edit and in Cull, in the same place. The folder's path shows on hover only, to
   // keep the bar clear (the loading bar is in the title bar).
   const folderButton = (
@@ -170,17 +183,29 @@ export default function TopBar({
       {mode === "edit" && (
       <>
       {/* Profile first: every slider works on top of it (brief, section 5b). */}
-      <label className="topbar__profile" title={profileHint(profile, userProfiles, camera)}>
+      {finishedPicture && !profileOnFinished ? (
+      <label className="topbar__profile" title={AS_IS_HINT}>
+        <select aria-label="Profile" value="asIs" disabled>
+          <option value="asIs">As is</option>
+        </select>
+      </label>
+      ) : (
+      <label className="topbar__profile" title={onTop === "asIs" ? AS_IS_PICK_HINT : onTop ? ON_TOP_HINT : profileHint(profile, userProfiles, camera)}>
         <select
           aria-label="Profile"
-          value={shownProfile(profile, userProfiles)}
+          value={onTop === "asIs" ? "asIs" : shownProfile(profile, userProfiles)}
           disabled={!profileEnabled}
           onChange={(e) => {
             const v = e.currentTarget.value;
             if (v === ADD_PROFILE) onAddProfiles();
-            else onProfileChange(v as ProfileId);
+            else onProfileChange(v as ProfileId | "asIs");
           }}
         >
+          {onTop && (
+            <option value="asIs" title={AS_IS_PICK_HINT}>
+              As is
+            </option>
+          )}
           <optgroup label="Built in">
             {PROFILES.filter((p) => !p.needsAdobe).map((p) => (
               <option key={p.id} value={p.id} title={p.hint}>
@@ -188,12 +213,12 @@ export default function TopBar({
               </option>
             ))}
           </optgroup>
-          {userProfiles.length > 0 && (
+          {offered.length > 0 && (
             <optgroup label="Your profiles">
-              {userProfiles.map((u) => {
-                const covers = !camera || u.cameras.some((c) => sameCamera(c, camera));
+              {offered.map((u) => {
+                const covers = onTop || !camera || u.cameras.some((c) => sameCamera(c, camera));
                 return (
-                  <option key={u.name} value={userProfileId(u.name)} title={coverage(u)}>
+                  <option key={u.name} value={userProfileId(u.name)} title={onTop ? undefined : coverage(u)}>
                     {u.name}
                     {covers ? "" : " (not for this camera)"}
                   </option>
@@ -204,6 +229,7 @@ export default function TopBar({
           <option value={ADD_PROFILE}>Add your own profile…</option>
         </select>
       </label>
+      )}
       {/* Lens corrections, beside the camera profile (both are what the photo starts from). */}
       {lensMenu}
       </>
@@ -247,6 +273,17 @@ export default function TopBar({
       )}
       <div className="topbar__side topbar__side--right">
       {mode === "retouch" && !atHome && <div className="topbar__slot" ref={retouchSlots.right} />}
+      {mode === "stretch" && !atHome && turn && (
+        // As the crop tool's 90° button, in Astro's gold (teal on hover).
+        <>
+          <button type="button" className="topbar__turn" onClick={() => turn.onTurn(-1)} disabled={turn.disabled} title="Turn 90° anticlockwise (to the left): Edit opens the picture this way up. The stack's own file isn't changed" aria-label="Rotate left">
+            <RotateCcw size={14} /> 90°
+          </button>
+          <button type="button" className="topbar__turn" onClick={() => turn.onTurn(1)} disabled={turn.disabled} title="Turn 90° clockwise (to the right): Edit opens the picture this way up. The stack's own file isn't changed" aria-label="Rotate right">
+            <RotateCw size={14} /> 90°
+          </button>
+        </>
+      )}
       {mode === "edit" && !atHome && (
       <>
       {/* Editing tools (moved up from the old strip left of the viewer). */}
@@ -365,6 +402,13 @@ export default function TopBar({
   );
 }
 
+
+/** The profile menu's hover text on a TIFF, JPEG or FITS. */
+const AS_IS_HINT = "As is: this picture is already finished, so no camera profile is applied. Every slider still works on it.";
+
+/** The same menu in astro Edit, where a profile can go on top of a finished picture. */
+const AS_IS_PICK_HINT = "As is: the picture as it was saved, with no profile. Pick one to put its contrast and colour on top";
+const ON_TOP_HINT = "This profile's contrast and colour, on top of the finished picture. As is takes it off";
 
 /** The menu entry that opens the file dialog rather than choosing a profile. */
 const ADD_PROFILE = "__add-profile__";

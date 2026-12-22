@@ -266,7 +266,22 @@ impl LightroomCrop {
     }
 }
 
+/// Noise for an XMP edit or preset with any Luminance noise reduction (`parse`).
+pub const XMP_NOISE: f32 = 40.0;
+/// A photo shot at this ISO or below gets no Noise from its XMP edit (Chris, 20 Dec).
+pub const XMP_NOISE_MAX_CLEAN_ISO: u32 = 250;
+
 impl LightroomSettings {
+    /// A photo's own XMP edit at the photo's ISO: Noise from the XMP is off at ISO 250 or
+    /// below. An unknown ISO keeps it.
+    pub fn noise_for_iso(&mut self, iso: Option<u32>) {
+        if iso.is_some_and(|i| i <= XMP_NOISE_MAX_CLEAN_ISO) {
+            if let Some(n) = self.sliders.get_mut("noise") {
+                *n = 0.0;
+            }
+        }
+    }
+
     /// True if the XMP carried any develop settings at all.
     pub fn is_empty(&self) -> bool {
         self.sliders.is_empty()
@@ -475,9 +490,10 @@ pub fn parse(xmp: &str) -> LightroomSettings {
     // Noise: RapidOne's is AI noise reduction (a blend towards the cleaned
     // photo, 0-100), not Lightroom's Luminance smoothing strength, so the
     // numbers don't match; any Luminance noise reduction in the edit means
-    // "clean it", which is Noise 50 here (Chris, 16 Oct).
+    // "clean it", which is Noise 40 here (Chris, 16 Oct: 50; 20 Dec: 40). A
+    // photo's own sidecar then drops it at low ISO (`noise_for_iso`).
     if out.sliders.get("noise").is_some_and(|&v| v > 0.0) {
-        out.sliders.insert("noise".into(), 50.0);
+        out.sliders.insert("noise".into(), XMP_NOISE);
     }
     // Lightroom's Scale is a percentage (100 = unchanged), as ours is.
     if let Some(v) = num("PerspectiveScale") {
@@ -851,11 +867,25 @@ mod tests {
     }
 
     #[test]
-    fn any_luminance_noise_reduction_means_noise_50() {
+    fn any_luminance_noise_reduction_means_noise_40() {
         let s = parse(r#"<rdf:Description crs:LuminanceSmoothing="30" crs:Exposure2012="0"/>"#);
-        assert_eq!(s.sliders["noise"], 50.0);
+        assert_eq!(s.sliders["noise"], 40.0);
         let s = parse(r#"<rdf:Description crs:LuminanceSmoothing="0" crs:Exposure2012="0"/>"#);
         assert_eq!(s.sliders["noise"], 0.0);
+    }
+
+    #[test]
+    fn no_xmp_noise_at_iso_250_or_below() {
+        let xmp = r#"<rdf:Description crs:LuminanceSmoothing="30" crs:Exposure2012="0"/>"#;
+        for (iso, noise) in [(Some(100), 0.0), (Some(250), 0.0), (Some(320), 40.0), (Some(6400), 40.0), (None, 40.0)] {
+            let mut s = parse(xmp);
+            s.noise_for_iso(iso);
+            assert_eq!(s.sliders["noise"], noise, "ISO {iso:?}");
+        }
+        // No noise reduction in the XMP: nothing added.
+        let mut s = parse(r#"<rdf:Description crs:Exposure2012="0"/>"#);
+        s.noise_for_iso(Some(100));
+        assert!(!s.sliders.contains_key("noise"));
     }
 
     #[test]

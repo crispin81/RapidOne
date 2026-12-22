@@ -136,6 +136,8 @@ pub struct Job<'a> {
     pub light: [[f32; 3]; 3],
     pub gain: f32,
     pub wb_gain: f32,
+    /// The chosen white balance's blue multiplier (render_core_q's `wb_blue`).
+    pub wb_blue: f32,
     pub camera: Option<&'a ([[f32; 3]; 3], [[f32; 3]; 3])>,
     pub curve: &'a ToneCurve,
     pub display_tools: &'a crate::tools::Prepared,

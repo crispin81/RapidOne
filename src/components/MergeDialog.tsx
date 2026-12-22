@@ -15,7 +15,9 @@ import { isTiffPath, outsideTiffPaused, STRETCH_FILE_EXTENSIONS, STRETCH_FILE_FI
  * together into one colour stack first, which then stands where a broadband stack would. Dual-band colour stacks
  * (Chris, 15 Dec: "build it anyway in case people want the stacked file to merge with something else"): an HO
  * (Ha + OIII filter) stack, with an SO (SII + OIII filter) one or not, go on their own: HO + SO are saved as one
- * SHO file and opened as SHO, an HO alone opens as HO.
+ * SHO file and opened as SHO, an HO alone opens as HO. Broadband + HO (Chris, 17 Dec: e.g. an RGB stack and a Seestar's
+ * LP stack of the same target): the broadband stack stays the base, the HO is split into its Ha and OIII, which go
+ * in as a mono Ha + OIII set's do (Natural, with their starlight out).
  */
 
 export type MergeKind = "rgb" | "ha" | "oiii" | "sii" | "l" | "r" | "g" | "b" | "ho" | "so";
@@ -52,7 +54,8 @@ export interface MergeResult {
   green: string | null;
   blue: string | null;
   lum: string | null;
-  /** Dual-band colour stacks: HO (Ha + OIII) alone, or with SO (SII + OIII) for SHO; never with the others. */
+  /** Dual-band colour stacks: HO (Ha + OIII) alone, with SO (SII + OIII) for SHO, or with a broadband stack (or
+   * mono R, G and B) as its lines; never with mono line stacks. */
   ho: string | null;
   so: string | null;
   align: boolean;
@@ -85,27 +88,31 @@ export function mergeProblem(rows: MergeRow[]): string | null {
   // Mono R, G and B (with L or not) stand in for a broadband stack: all three, never beside a broadband one.
   const monoRgb = MONO_RGB.some(has);
   const colour = has("rgb") || monoRgb;
-  const dual = has("ho") || has("so");
+  const lines = has("ha") || has("oiii") || has("sii");
   return twice
     ? `Two files are marked ${twice.label}: one of each.`
     : rows.some((r) => r.path && !r.kind)
       ? "Say what each file is."
-      : dual && KINDS.some((k) => k.id !== "ho" && k.id !== "so" && has(k.id))
-        ? "HO and SO stacks go on their own: an HO stack, with an SO one for SHO."
-        : has("so") && !has("ho")
-          ? "SO needs an HO stack beside it."
-          : dual
-            ? null
-            : monoRgb && !MONO_RGB.every(has)
+      : has("so") && !has("ho")
+        ? "SO needs an HO stack beside it."
+        : has("so") && KINDS.some((k) => k.id !== "ho" && k.id !== "so" && has(k.id))
+          ? "HO and SO stacks go on their own: an HO stack, with an SO one for SHO."
+          : has("ho") && lines
+            ? "An HO stack goes on its own, with an SO stack, or with a broadband stack: not with Ha, OIII or SII stacks."
+            : has("ho") && !colour && !has("l")
+              ? null
+              : monoRgb && !MONO_RGB.every(has)
               ? "R, G and B go together: add all three."
               : has("l") && !monoRgb
                 ? "L needs R, G and B stacks beside it."
                 : monoRgb && has("rgb")
                   ? "One colour source: a broadband stack, or R, G and B stacks, not both."
-                  : monoRgb && !has("ha") && !has("oiii") && !has("sii")
+                  : has("ho")
+                    ? null
+                    : monoRgb && !has("ha") && !has("oiii") && !has("sii")
                     ? null
                     : !has("ha")
-                      ? `Needs an Ha stack (with OIII, or with ${monoRgb ? "R, G and B" : "a broadband stack"}).`
+                      ? `Needs an Ha stack (with OIII, or with ${monoRgb ? "R, G and B" : "a broadband stack"}), or an HO stack.`
                       : !has("oiii") && !colour
                         ? "Needs an OIII stack or a broadband stack beside the Ha."
                         : has("sii") && !has("oiii")

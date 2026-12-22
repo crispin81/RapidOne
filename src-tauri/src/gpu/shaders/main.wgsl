@@ -103,9 +103,18 @@ fn mixer_solve(lit: vec3f, shown_lit: vec3f, want: vec3f) -> vec3f {
 // render_core_q's `mixed_scene`
 fn mixed_scene(lit: vec3f) -> vec3f {
     if !on(R_MIXER_MOVES) && all(lit >= vec3f(1e-4)) { return lit; }
-    let shown_lit = shown_of(lit);
+    // pipeline::mix_solve_scale: with Adobe's profile, solved no brighter than MIX_SOLVE_TOP.
+    var k = 1.0;
+    if on(R_ADOBE) {
+        let top = max3(ap3(M(K_PP_TO), lit));
+        if top > P(K_MIX_SOLVE_TOP) { k = P(K_MIX_SOLVE_TOP) / top; }
+    }
+    let x = lit * k;
+    let shown_lit = shown_of(x);
     let want = apply_mixer_part(shown_lit, vec3f(1.0, 1.0, 0.0));
-    return mixer_solve(lit, shown_lit, want);
+    let mixed = mixer_solve(x, shown_lit, want);
+    if k == 1.0 { return mixed; }
+    return mixed / k;
 }
 
 fn settings_tone() -> Tone {

@@ -3,13 +3,20 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Download, FolderPlus, Plus, Sparkles, Upload, X } from "lucide-react";
 import type { AutoStyle } from "../api";
 
-/** One photo, every photo, or every photo levelled too (one render each). */
-export type AutoStyleScope = "photo" | "all" | "all-straighten";
+/**
+ * One photo, every photo, every photo levelled too (one render each), or The Works: every photo
+ * levelled and then given a People mask on its subject (Chris, 20 Dec).
+ */
+export type AutoStyleScope = "photo" | "all" | "all-straighten" | "works";
 
 interface Props {
   styles: AutoStyle[];
   /** No folder open: styles can't be applied (training still works). */
   applyDisabled: boolean;
+  /** The Works shows only where the People mask does (both are hidden together in Astro mode). */
+  works: boolean;
+  /** The People mask all-photos run is already going: The Works waits for it to finish. */
+  worksBusy?: boolean;
   /** "Applying style 12/120" or "Training: reading 40%" while running, else null. */
   progress: string | null;
   /** How far it is (0-1), filling the button; null while a stage has no count. */
@@ -40,12 +47,15 @@ async function pickFolders(title: string): Promise<string[]> {
  * tint and exposure as the photographer would, learned from their own edits.
  * Train Style makes a style from folders of edited RAWs (named first);
  * Increase training (+ beside a style) adds more folders to one.
- * All photos + straighten also levels each photo as it goes (this photo's own Auto level and
- * keystone are in the Keystone panel).
+ * All + straighten also levels each photo as it goes (this photo's own Auto level and
+ * keystone are in the Keystone panel); The Works does that, then finds the person in each photo
+ * with a People mask, as the People mask all-photos button does.
  */
 export default function AutoStyleMenu({
   styles,
   applyDisabled,
+  works,
+  worksBusy = false,
   progress,
   fraction = null,
   onApply,
@@ -156,7 +166,7 @@ export default function AutoStyleMenu({
         className={busy ? "is-on autostyle__button--busy" : undefined}
         disabled={Boolean(busy)}
         onClick={() => setOpen((o) => !o)}
-        title="Style: your look, plus white balance and exposure as you'd set them, learned from your own edits (and every photo levelled, if you like)"
+        title="Style: your look, plus white balance and exposure as you'd set them, learned from your own edits (and every photo levelled, and its people found with a People mask, if you like)"
         aria-label="Style"
       >
         {/* Its name shows (the other tools are icons only), as Export's does. */}
@@ -212,17 +222,27 @@ export default function AutoStyleMenu({
                   </button>
                 </span>
               </div>
-              <button type="button" disabled={applyDisabled} onClick={() => apply(s, "all")} title="Apply this style to every photo in the folder">
-                All photos
+              <button type="button" disabled={applyDisabled} onClick={() => apply(s, "all")} title="All: apply this style to every photo in the folder">
+                All
               </button>
               <button
                 type="button"
                 disabled={applyDisabled}
                 onClick={() => apply(s, "all-straighten")}
-                title="Apply this style to every photo in the folder and level each one (cropping out the white the turn uncovers)"
+                title="All + straighten: apply this style to every photo in the folder and level each one (cropping out the white the turn uncovers)"
               >
-                All photos + straighten
+                All + straighten
               </button>
+              {works && (
+                <button
+                  type="button"
+                  disabled={applyDisabled || worksBusy}
+                  onClick={() => apply(s, "works")}
+                  title="The Works: apply this style to every photo in the folder, level each one, then find the person in each photo with a People mask (its Exposure and Contrast are in the main panel, Shift+P)"
+                >
+                  The Works
+                </button>
+              )}
             </div>
           ))}
           {!training ? (

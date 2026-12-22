@@ -50,6 +50,12 @@ function shownSliders(group: string, ai: boolean, ctx: ColourCtx): string[] {
   return (SLIDER_GROUP[group] ?? []).filter((id) => (AI_ONLY[id] ? ai : SIMPLE_ONLY[id] ? !ai : true));
 }
 
+/** The files being put together, as picked: a set's stacks (an HO stack once, not its two split lines), or the Ha. */
+function nbFileList(nb: NarrowbandSet | null, ha: string | null): string[] {
+  const all = nb ? [nb.rgb, ...(nb.fromHo ? [nb.fromHo] : [nb.ha, nb.oiii, nb.sii])] : [ha];
+  return all.filter((p): p is string => Boolean(p));
+}
+
 /** An on/off or either/or button inside a group, with its letter. */
 interface Choice {
   label: string;
@@ -85,17 +91,12 @@ const ORDER = ["Grad remove", "Noise", "Stars", "Deblur", "Colour", "Stretch", "
 
 /** Colour's type switch (Chris, 10 Dec). */
 const TYPE_LABEL: Record<ColourType, string> = { sho: "SHO", ho: "HO", broadband: "Broad" };
-/** The colour's name beside the type (Chris, 12 Dec): Natural colour for broadband, Hubble HOO for HO; SHO's are
- *  its two looks, Hubble gold and Hubble standard (real SHO data only). */
-const LOOK_NAME: Record<"broadband" | "ho", string> = { broadband: "Natural\ncolour", ho: "Hubble\nHOO" };
-const LOOK_TITLE: Record<"broadband" | "ho", string> = {
-  broadband: "Natural colour: the colours as shot, the sky neutral and the stars white balanced (broadband, RGB / one-shot colour)",
-  ho: "Hubble HOO: Ha red, OIII teal, closest to the colours the gas glows (bicolour HOO palette). Hubble gold is for real SHO data (with SII)",
-};
+/** The look switch beside the type: each type's two looks, for a screen reader. */
+const LOOK_LABEL: Record<ColourType, string> = { sho: "Hubble gold or Hubble standard", ho: "Hubble HOO or Gold look", broadband: "Natural colour or Vivid" };
 const TYPE_KEY: Record<ColourType, string> = { sho: "S", ho: "H", broadband: "B" };
 const TYPE_TITLE: Record<ColourType, string> = {
   sho: "SHO: SII, Ha and OIII as the Hubble palette (gold and teal). From separate SII, Ha and OIII stacks, or one file already mapped: SII red, Ha green, OIII blue (SHO Hubble palette)",
-  ho: "HO: Ha and OIII (a dual-band filter's stack, a Dwarf's HO, or mono Ha + OIII), as Hubble HOO (dual-narrowband Hα + [O III])",
+  ho: "HO: Ha and OIII (a dual-band filter's stack, a Dwarf's HO, or mono Ha + OIII), as Hubble HOO or Gold look (dual-narrowband Hα + [O III])",
   broadband: "Broadband: Natural colour, as shot (a UV/IR-cut or no filter, or a camera); with lines added, they go into the colours they are (RGB, one-shot colour)",
 };
 
@@ -368,6 +369,7 @@ export default function StretchPanel({
   dualBand = false,
   shoFile = false,
   soOnly = false,
+  broadband = false,
   onHeld,
   onGroupMenu,
   presetThumbs,
@@ -408,6 +410,9 @@ export default function StretchPanel({
   shoFile?: boolean;
   /** An SO (SII + OIII) stack alone: no colour type is what it is, so only Colour Off (Chris, 15 Dec). */
   soOnly?: boolean;
+  /** The stack is broadband for certain (UV/IR-cut or Dwarf Astro FILTER, RGB / LRGB from Combine, or picked as
+   * broadband in Stack: `broadband_filter`): Broadband is the only type (Chris, 17 Dec). */
+  broadband?: boolean;
   /** A mono narrowband set (Ha, OIII, optional SII): Combine puts its channels together. */
   nbSet?: NarrowbandSet | null;
   /** A slider's key is held: the wheel is the slider's, so the viewer mustn't zoom (as in Edit). */
@@ -526,9 +531,10 @@ export default function StretchPanel({
     for (const id of ids) next[id] = STRETCH_NEUTRALS[id];
     onChange(next);
     const c = STRETCH_CHOICES;
-    // Colour's reset: its sliders (and the lines' strengths), Auto balance, and the type back to the stack's own.
+    // Colour's reset: its sliders (and the lines' strengths), Broadband's look back to Natural, HO's to Hubble HOO,
+    // and the type back to the stack's own.
     if (name === "Colour") {
-      onChoices({ ...choices, balance: c.balance, colourType: undefined, palette: "hubble" });
+      onChoices({ ...choices, balance: c.balance, vivid: false, colourType: undefined, palette: "hubble", hoLook: undefined });
       onChange({ ...next, ...Object.fromEntries([...NB_SLIDERS, ...LINE_SLIDERS, ...(STRETCH_GROUPS.find((g) => g.name === "Combine")?.sliders ?? [])].map((d) => [d.id, d.neutral])) });
     }
     if (name === "Stars") onChoices({ ...choices, blend: c.blend, removeStars: c.removeStars, starsHidden: false });
@@ -556,10 +562,10 @@ export default function StretchPanel({
   const gradientOn = (values.gradient ?? STRETCH_NEUTRALS.gradient) > 0;
   const setGradient = (on: boolean) => onChange({ ...values, gradient: on ? 100 : 0 });
   // What the stack is (Broadband | HO | SHO), from the stack unless picked by hand.
-  const type = colourTypeOf(choices, nbSet, dualBand, shoFile);
+  const type = colourTypeOf(choices, nbSet, dualBand, shoFile, broadband);
   const colourOff = Boolean(choices.colourOff) || soOnly;
   // The switch's rows, top to bottom: the types the data can be, then Off.
-  const types = colourTypesFor(nbSet, dualBand, shoFile, soOnly);
+  const types = colourTypesFor(nbSet, dualBand, shoFile, soOnly, broadband);
   const rows = types.length + 1;
   const colourCtx: ColourCtx = { type, off: colourOff, gold: choices.nbHubble !== false, nb: nbSet, ha: !nbSet && Boolean(choices.haPath ?? haFound), lines: nbSet ? null : linesFound };
   const shownPresets = STRETCH_PRESETS;
@@ -572,10 +578,10 @@ export default function StretchPanel({
     ],
     // One Colour group (Chris, 10 Dec: "stick to HO, SHO, Broadband and then just hubble or hoo or sho"). What the
     // stack is, as a vertical switch read bottom to top (Broadband, HO, SHO; keys B, H, S), only the types these
-    // files can be (hidden, never greyed). Then HO's look: Dual band to Hubble | HOO (keys U, O). SHO is always
-    // the Hubble palette ("for simplicity sake for now"). Broadband: Auto balance (key L).
+    // files can be (hidden, never greyed). Then HO's look: Hubble HOO | Gold look (keys O, G). SHO is always
+    // the Hubble palette ("for simplicity sake for now"). Broadband: Natural colour | Vivid (keys N, V).
     Colour: [
-      ...colourTypesFor(nbSet, dualBand, shoFile, soOnly).map((t) => ({
+      ...colourTypesFor(nbSet, dualBand, shoFile, soOnly, broadband).map((t) => ({
         label: TYPE_LABEL[t],
         key: TYPE_KEY[t],
         keyOnly: true,
@@ -592,8 +598,30 @@ export default function StretchPanel({
         on: colourOff,
         run: () => onChoices({ ...choices, colourOff: true }),
       },
-      // HO's look (Chris, 12 Dec): Hubble HOO only. Hubble gold is for real SHO data (with SII) only, so the
-      // Dual band to Hubble look is no longer offered; the look is shown as a label (nothing to pick).
+      // HO's look: Hubble HOO first and on to start; Gold look the option (Chris, 22 Dec: back as an exception for
+      // HO; it was Dual band to Hubble until 12 Dec). Hubble gold is for real SHO data (with SII).
+      ...(!colourOff && type === "ho"
+        ? [
+            {
+              label: "Hubble\nHOO",
+              key: "O",
+              keyOnly: true,
+              palette: true,
+              title: "Hubble HOO: Ha red, OIII teal, closest to the colours the gas glows (bicolour HOO palette)",
+              on: choices.hoLook !== "gold",
+              run: () => onChoices({ ...choices, hoLook: "hoo" }),
+            },
+            {
+              label: "Gold\nlook",
+              key: "G",
+              keyOnly: true,
+              palette: true,
+              title: "Replicates the SHO look from dual-band data (Ha and OIII)",
+              on: choices.hoLook === "gold",
+              run: () => onChoices({ ...choices, hoLook: "gold" }),
+            },
+          ]
+        : []),
       // SHO's look (Chris, 10 Dec): Hubble gold first and on to start, Hubble standard the option; keys G and N
       // (staNdard; T is Tint's).
       ...(!colourOff && type === "sho"
@@ -618,15 +646,27 @@ export default function StretchPanel({
             },
           ]
         : []),
+      // Broadband's look (Chris, 17 Dec): Natural | Vivid, as SHO's Hubble gold | standard; both auto balanced (the
+      // Auto balance button is gone). Keys N and V.
       ...(!colourOff && type === "broadband"
         ? [
             {
-              label: "Auto\nbalance",
-              key: "L",
-              tall: true,
-              title: "Auto balance: a neutral sky, then white balanced on the stars, Warmth and Tint after (background neutralisation, star-based white balance)",
-              on: choices.balance,
-              run: () => onChoices({ ...choices, balance: !choices.balance }),
+              label: "Natural\ncolour",
+              key: "N",
+              keyOnly: true,
+              palette: true,
+              title: "Natural colour: the colours as shot, the sky neutral and the stars white balanced, Warmth and Tint after (background neutralisation, star-based white balance)",
+              on: !choices.vivid,
+              run: () => onChoices({ ...choices, vivid: false }),
+            },
+            {
+              label: "Vivid",
+              key: "V",
+              keyOnly: true,
+              palette: true,
+              title: "Vivid: Natural colour's balance (neutral sky, white-balanced stars), then the colours made stronger; the sky stays grey (chroma boost)",
+              on: Boolean(choices.vivid),
+              run: () => onChoices({ ...choices, vivid: true }),
             },
           ]
         : []),
@@ -993,17 +1033,11 @@ export default function StretchPanel({
             </div>
             )}
             <div className="stretch-side">
-              {/* The colour's name (Chris, 12 Dec: "Natural colour" for broadband as SHO has Hubble): broadband
-                  Natural colour, HO Hubble HOO, each the only look its data gets, so a label, not a switch. */}
-              {!colourOff && (type === "broadband" || type === "ho") && (
-                <div className="modeswitch stretch-blend stretch-look stretch-look--one" role="note" aria-label={LOOK_NAME[type].replace("\n", " ")} title={LOOK_TITLE[type]}>
-                  <span className="modeswitch__slider" aria-hidden="true" />
-                  <span className="modeswitch__option modeswitch__option--on">{LOOK_NAME[type]}</span>
-                </div>
-              )}
-              {!colourOff && type === "sho" && (
-                <div className="modeswitch stretch-blend stretch-look" role="tablist" aria-label="Hubble gold or Hubble standard">
-                  <span className="modeswitch__slider" style={{ transform: `translateX(${choices.nbHubble === false ? 100 : 0}%)` }} aria-hidden="true" />
+              {/* The colour's look, two for every type: SHO's Hubble gold | standard, Broadband's Natural colour | Vivid
+                  (Chris, 17 Dec), HO's Hubble HOO | Gold look (Chris, 22 Dec). */}
+              {!colourOff && (
+                <div className="modeswitch stretch-blend stretch-look" role="tablist" aria-label={LOOK_LABEL[type]}>
+                  <span className="modeswitch__slider" style={{ transform: `translateX(${(type === "sho" ? choices.nbHubble === false : type === "ho" ? choices.hoLook === "gold" : Boolean(choices.vivid)) ? 100 : 0}%)` }} aria-hidden="true" />
                   {(groupChoices.Colour ?? [])
                     .filter((c) => c.palette)
                     .map((c) => (
@@ -1027,8 +1061,8 @@ export default function StretchPanel({
               {buttons("Colour")}
               {/* The files being put together (a set, or a stack with its Ha), names on hover. */}
               {(nbSet || choices.haPath || haFound) && (
-                <div className="stretch-nb-files" title={(nbSet ? [nbSet.rgb, nbSet.ha, nbSet.oiii, nbSet.sii] : [choices.haPath ?? haFound]).filter(Boolean).join("\n")}>
-                  {(nbSet ? [nbSet.rgb, nbSet.ha, nbSet.oiii, nbSet.sii] : [choices.haPath ?? haFound]).filter((p): p is string => Boolean(p)).map((p) => (
+                <div className="stretch-nb-files" title={nbFileList(nbSet, choices.haPath ?? haFound).join("\n")}>
+                  {nbFileList(nbSet, choices.haPath ?? haFound).map((p) => (
                     <span key={p}>{p.split(/[\\/]/).pop()}</span>
                   ))}
                 </div>
@@ -1055,7 +1089,8 @@ export default function StretchPanel({
                     title={`${p.title} (${p.key} in this panel; Shift+${panelKey("Stretch")} selects it)`}
                     onClick={() => pickPreset(p.id)}
                   >
-                    {t ? <img src={t.url} alt="" draggable={false} /> : <span className="stretch-preset__wait" />}
+                    {/* The engine makes them unturned; the rotate buttons' turn goes on here. */}
+                    {t ? <img src={t.url} alt="" draggable={false} style={choices.quarter ? { transform: `rotate(${choices.quarter * 90}deg)` } : undefined} /> : <span className="stretch-preset__wait" />}
                     <span className="stretch-preset__name">{keyed(p.label, p.key)}</span>
                   </button>
                 );

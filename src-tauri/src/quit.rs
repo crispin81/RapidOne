@@ -29,3 +29,28 @@ pub fn close_app(window: tauri::WebviewWindow) {
     }
     let _ = window.destroy();
 }
+
+/// The last thing at a quit (`RunEvent::Exit`), once everything is saved and the log is closed.
+///
+/// Linux: the process then ends with `exit()`, which runs every library's own clean-up on the main
+/// thread while RapidOne's other threads carry on. A GPU render still running at that moment called
+/// into NVIDIA's Vulkan driver (`vkCreateBuffer`) while the driver was taking itself down, and
+/// jumped into memory it had let go of: SIGSEGV after "Closed normally." (core dumps on
+/// a Linux PC, 1.3.3 on 21 Dec and 1.4.0 on 22 Dec, the same place in both). The window then
+/// stayed on screen for minutes while Linux wrote the crash report. So the process ends for good
+/// before those clean-ups: the handler below, the last one added, is the first `exit()` runs, and
+/// `_exit` stops every thread at once. The system frees the memory and the GPU, as it does anyway.
+/// Tauri's own clean-up comes before `exit()` and still runs.
+pub fn end_without_library_cleanup() {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            // glibc's `atexit` that is given the exit code (the libc crate has only `atexit`).
+            fn on_exit(f: extern "C" fn(libc::c_int, *mut libc::c_void), arg: *mut libc::c_void) -> libc::c_int;
+        }
+        extern "C" fn end(code: libc::c_int, _: *mut libc::c_void) {
+            unsafe { libc::_exit(code) }
+        }
+        unsafe { on_exit(end, std::ptr::null_mut()) };
+    }
+}

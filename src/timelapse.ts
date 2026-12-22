@@ -194,7 +194,7 @@ export function naturalCompare(a: string, b: string): number {
  * sliders, the automatic straighten / lens marks, and the vignette's whole-frame marker. Everything
  * else in the edit's sliders is ramped.
  */
-const CARRIED_SLIDERS = new Set(["rotate", "vertical", "horizontal", "scale", "autoTransform", "lensCorrect", "vignetteWholeFrame", "adaptiveWholeFrame"]);
+const CARRIED_SLIDERS = new Set(["rotate", "vertical", "horizontal", "scale", "autoTransform", "lensCorrect", "vignetteWholeFrame", "adaptiveWholeFrame", "profileOnFinished"]);
 
 /** Mask fields that ramp (position, size, angle, feather and its local sliders); the rest of a mask
  *  (its kind, brush strokes, a found subject, colours) comes from the nearer keyframe. */

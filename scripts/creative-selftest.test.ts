@@ -280,6 +280,20 @@ test("an old .rpd without creative loads, and a new one round-trips", () => {
   assert.equal(editHasContent(editFromSnapshot({ edits: {}, creative: DEFAULT_CREATIVE })), false);
 });
 
+test("an edit saved before Adobe Color became the start profile keeps Shinobi Colour", () => {
+  // defaults 4 (before 20 Dec 2026), an edit with no profile chosen: it was made on Shinobi Colour.
+  const old = '{"format":"rapidone-sidecar","version":1,"defaults":4,"origin":"rapidone","edit":{"sliders":{"exposure":0.4}}}';
+  assert.equal(parseSidecar(old)?.edit.profile, "shinobiColour");
+  // A profile it chose stays as it is.
+  const chosen = '{"format":"rapidone-sidecar","version":1,"defaults":4,"origin":"rapidone","edit":{"sliders":{"exposure":0.4},"profile":"shinobiStandard"}}';
+  assert.equal(parseSidecar(chosen)?.edit.profile, "shinobiStandard");
+  // An empty edit (only opened) takes today's start profile, as do new files.
+  const empty = '{"format":"rapidone-sidecar","version":1,"defaults":4,"origin":"rapidone","edit":{"sliders":{}}}';
+  assert.equal(parseSidecar(empty)?.edit.profile, undefined);
+  const now = sidecarText({ origin: "rapidone", edit: editFromSnapshot({ edits: { exposure: 0.4 } }) });
+  assert.equal(parseSidecar(now)?.edit.profile, undefined);
+});
+
 test("each light type starts at its typical flash power, and Power round-trips through watt-seconds", () => {
   for (const t of LIGHT_TYPES.filter((x) => x.kind !== "sun" && x.kind !== "moon")) {
     const l = withLightType({ ...DEFAULT_LIGHT, id: 1 }, t.id);

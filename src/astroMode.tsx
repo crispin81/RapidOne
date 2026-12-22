@@ -51,7 +51,7 @@ export const ASTRO_HIDES: Partial<Record<EditPart, string>> = {
   creative: "The RAW | Creative switch: RAW panels only",
   lens: "The Lens menu (with Defringe) and automatic lens correction: frames are prepared before stacking",
   copyPaste: "Copy / paste settings (the menu, Ctrl+Shift+C and Ctrl+Shift+V)",
-  presets: "The Presets menu",
+  // presets shown (Chris, 20 Dec): the Presets menu is back in astro Edit.
   batchDenoise: "Batch denoise",
   plugins: "The Plugins button",
   remove: "Remove (the AI eraser): its button, E and Ctrl+E (Chris, 11 Dec). Patch stays",
@@ -69,7 +69,7 @@ export const TIMELAPSE_HIDES: Partial<Record<EditPart, string>> = {
   creative: "As astro",
   lens: "As astro (open question to Chris: keep automatic lens correction on for RAW frames?)",
   // copyPaste shown (Chris, 16 Dec): masks are copied between keyframes, and keep their id so the ramp moves them.
-  presets: "As astro",
+  // presets shown (Chris, 20 Dec): the Presets menu is back in timelapse Edit.
   batchDenoise: "As astro",
   plugins: "As astro",
   remove: "As astro: Patch stays",
@@ -88,12 +88,13 @@ export function hiddenIn(mode: HomeMode, part: EditPart): boolean {
  * The other half of the rules: tools that show only in Astro mode's Edit (none yet). Add one here,
  * then show it in App with `astroOnly("…")`; photography never sees them.
  */
-export type AstroTool = "tifLayers" | "aboutPhoto" | "flyThrough";
+export type AstroTool = "tifLayers" | "aboutPhoto" | "flyThrough" | "finishedProfile";
 
 export const ASTRO_ADDS: Record<AstroTool, string> = {
   tifLayers: "TIF layers: Stretch's layered TIFF (Nebula, Stars screened on top), each layer edited on its own (Chris, 6 Dec)",
   aboutPhoto: "About shows Chris's Pleiades (M45) instead of the portrait (Chris, 10 Dec)",
   flyThrough: "3D Fly-through: the layered TIFF as Edit shows it, made into a parallax video (landscape and portrait MP4) beside Export (Chris, 13 Dec)",
+  finishedProfile: "The Profile menu works on a TIFF, FITS or JPEG: it starts on As is, and a profile picked goes on top of the picture (Chris, 22 Dec)",
 };
 
 /** Whether this Astro-only tool shows in this home mode. */

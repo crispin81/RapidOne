@@ -114,7 +114,7 @@ export function astroTypeGuess(path: string): Promise<TypeGuess | null> {
   return invoke("astro_type_guess", { path });
 }
 
-export function astroStackPair(path: string): Promise<{ colour: string; ha: string | null; oiii: string | null; sii: string | null; dualBand: boolean; sho?: boolean; seestar?: boolean; soOnly?: boolean }> {
+export function astroStackPair(path: string): Promise<{ colour: string; ha: string | null; oiii: string | null; sii: string | null; dualBand: boolean; sho?: boolean; seestar?: boolean; soOnly?: boolean; broadband?: boolean }> {
   return invoke("astro_stack_pair", { path });
 }
 
@@ -140,6 +140,15 @@ export function astroCombineRgb(red: string, green: string, blue: string, lum: s
 /** Import and merge (Chris, 15 Dec): an HO and an SO stack, lined up, as one SHO file beside `namedAfter`. */
 export function astroCombineSho(ho: string, so: string, namedAfter: string): Promise<string> {
   return invoke("astro_combine_sho", { ho, so, namedAfter });
+}
+
+/**
+ * Broadband + HO (Chris, 17 Dec): an HO (dual-band colour) stack, already on the broadband stack's grid, as its two
+ * lines (mono FITS in the cache): Ha the red, OIII 0.65 green + 0.35 blue, as the dual-band method splits it; their
+ * stars taken off by StarNet when it's there (`starless`), with each line's bright-end spread WITH stars (Ha, OIII).
+ */
+export function astroSplitHo(path: string): Promise<{ ha: string; oiii: string; starless: boolean; spread: [number, number]; grain: number }> {
+  return invoke("astro_split_ho", { path });
 }
 
 /** What a stack is (rgb, ha, oiii, sii; mono l, r, g, b; dual-band ho, so), from its name or header; null: unknown. */
@@ -187,16 +196,6 @@ export function starnetDecline(): Promise<void> {
 }
 
 /** GraXpert (Stretch's Background and Noise AI): installed and accepted, not yet, or no package here. */
-/** Astro's testing access, saved in the app's data folder (every run on this computer shares it). */
-export function astroAccess(): Promise<boolean> {
-  return invoke("astro_access");
-}
-
-/** Checks a typed code (only its fingerprint is in the app); when right, it's remembered on this computer. */
-export function astroAccessTry(code: string): Promise<boolean> {
-  return invoke("astro_access_try", { code });
-}
-
 export function graxpertStatus(): Promise<{ state: string; revision: string | null }> {
   return invoke("graxpert_status");
 }
@@ -420,7 +419,16 @@ export function adobeColorAvailable(): Promise<boolean> {
   return invoke<boolean>("adobe_color_available");
 }
 
+/** The profile an edit without one was made with before 20 Dec 2026 (sidecars from then on carry
+ *  `defaults` 5; see `sidecar.ts`), and the starting profile when the user hasn't added Adobe Color. */
 export const DEFAULT_PROFILE: ProfileId = "shinobiColour";
+
+/** The starting profile for a photo with none chosen (Chris, 20 Dec 2026): Adobe Color when the user has
+ *  added it, else Shinobi Colour. A camera their Adobe Color doesn't cover renders as Shinobi (as an
+ *  imported edit asking for Adobe Color does). TIFFs and JPEGs still render as they are. */
+export function defaultProfile(adobeAvailable: boolean): ProfileId {
+  return adobeAvailable ? "adobeColor" : DEFAULT_PROFILE;
+}
 
 /** A tone range for the engine, in Lightroom's numbers: hue 0..360, sat 0..100, lum -100..100. */
 interface EngineGradeRange {
@@ -527,6 +535,8 @@ export function engineSettingsFrom(
   // An edit saved before the vignette followed the crop keeps it on the whole photo (sidecar.ts).
   if ((values.vignetteWholeFrame ?? 0) > 0) (settings as Record<string, unknown>).vignetteWholeFrame = 1;
   if ((values.adaptiveWholeFrame ?? 0) > 0) (settings as Record<string, unknown>).adaptiveWholeFrame = 1;
+  // A profile picked for a finished picture in astro Edit goes on top of it (sidecar.ts PROFILE_ON_FINISHED).
+  if ((values.profileOnFinished ?? 0) > 0) (settings as Record<string, unknown>).profileOnFinished = 1;
   if (withWhiteBalance) {
     settings.temperature = values.temperature;
     settings.tint = values.tint;
@@ -679,6 +689,22 @@ export function cancelGpuRemoverDownload(): Promise<void> {
 /** Unloads GPU (Smarter) Remove (on switching to Retouch); the next removal loads it again. */
 export function freeRemoveGpu(): Promise<void> {
   return invoke("free_remove_gpu");
+}
+
+/** The start of a removal's error when the graphics card hasn't room for GPU (Smarter) (gpumax.rs LOW_MEMORY), then "<needed MB> <free MB> <card's MB>". */
+export const GPU_MEMORY_LOW = "GPU_MEMORY_LOW ";
+
+/** The graphics card's room as a GPU (Smarter) removal reported it, or null if `e` is another error. */
+export function gpuMemoryLow(e: unknown): { needMb: number; freeMb: number; totalMb: number } | null {
+  const s = String(e);
+  if (!s.startsWith(GPU_MEMORY_LOW)) return null;
+  const [needMb, freeMb, totalMb] = s.slice(GPU_MEMORY_LOW.length).trim().split(/\s+/).map(Number);
+  return [needMb, freeMb, totalMb].every(Number.isFinite) ? { needMb, freeMb, totalMb } : null;
+}
+
+/** Try anyway: the next GPU (Smarter) removal goes ahead without the graphics memory check. */
+export function gpuRemoveTryAnyway(): Promise<void> {
+  return invoke("gpu_remove_try_anyway");
 }
 
 export function setRemovalMode(mode: RemovalMode): Promise<void> {
@@ -1285,6 +1311,11 @@ export interface LightroomSettings {
   crop?: Crop | null;
   /** Its Linear and Radial gradients (a photo's Lightroom edit only). */
   gradients?: Gradient[];
+  /** RapidOne's own presets saved from 22 Dec 2026 (preset.ts `presetFromPhoto`): the sliders its photo had at
+   *  their starting value, put back to the starting value of the photo it goes on. Absent: they're left alone. */
+  atDefault?: string[];
+  /** The same presets: the photo's own lens correction switch (0 / 100), when it was set. */
+  lensCorrect?: number;
 }
 
 /** RapidOne's own presets (JSON each), from the app's presets folder. */

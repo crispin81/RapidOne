@@ -327,6 +327,12 @@ export function isRendered(path: string | null | undefined): boolean {
   return /\.(jpe?g|tiff?|png|webp)$/i.test(path ?? "");
 }
 
+/** A finished picture that renders as it is, with no camera profile: a TIFF, JPEG, PNG or WebP
+ *  (`isRendered`), or an astro FITS stack (imagefile.rs; commands.rs uses the "As is" profile). */
+export function isFinishedPicture(path: string | null | undefined): boolean {
+  return isRendered(path) || /\.(fit|fits|fts)$/i.test(path ?? "");
+}
+
 export function defaultsFor(path: string | null | undefined): Record<string, number> {
   return isRendered(path) ? { ...DEFAULTS, colourNoise: 0 } : { ...DEFAULTS, sharpen: RAW_SHARPEN };
 }
