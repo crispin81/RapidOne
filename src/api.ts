@@ -195,6 +195,38 @@ export function starnetDecline(): Promise<void> {
   return invoke("starnet_decline");
 }
 
+/** RC Astro's tools (`stretch/rcastro.rs`): BlurXTerminator, NoiseXTerminator, StarXTerminator. */
+export type RcTool = "bxt" | "nxt" | "sxt";
+
+export interface RcStatus {
+  /** "missing": RC Astro's program isn't here; "old": too old; "unlicensed": needs connecting; "owned": bought, not
+   * turned on on this computer. */
+  state: "ready" | "missing" | "old" | "unlicensed" | "owned" | "error";
+  message: string | null;
+  /** Where the user gets an activation code. */
+  codeUrl: string | null;
+}
+
+/** Whether the tool can be used on this computer now. */
+export function rcastroStatus(tool: RcTool): Promise<RcStatus> {
+  return invoke("rcastro_status", { tool });
+}
+
+/** The same, asking RC Astro's server first (is it owned already?). */
+export function rcastroCheck(tool: RcTool): Promise<RcStatus> {
+  return invoke("rcastro_check", { tool });
+}
+
+/** Connects the tool with an activation code (null: owned already, no code needed). */
+export function rcastroConnect(tool: RcTool, code: string | null): Promise<RcStatus> {
+  return invoke("rcastro_connect", { tool, code });
+}
+
+/** RC Astro's program, picked by hand. */
+export function rcastroPick(path: string): Promise<void> {
+  return invoke("rcastro_pick", { path });
+}
+
 /** GraXpert (Stretch's Background and Noise AI): installed and accepted, not yet, or no package here. */
 export function graxpertStatus(): Promise<{ state: string; revision: string | null }> {
   return invoke("graxpert_status");
@@ -500,6 +532,8 @@ export function engineSettingsFrom(
     ...Object.fromEntries(ENGINE_SLIDERS.map((k) => [k, values[k] ?? 0])),
     // Astro's Cast (8 Dec): sent only when set, so every other photo's settings stay exactly as they were.
     ...(values.cast ? { cast: values.cast } : {}),
+    // Black and white (the BW button): as Cast, sent only when on.
+    ...(values.bw ? { bw: 1 } : {}),
     // A user's own profile: by name, falling back to Shinobi Colour where it
     // doesn't cover the camera. Adobe's two ids go as they are (the engine
     // asks for the user's profiles of those names).
@@ -606,15 +640,22 @@ export interface RenderStatus {
   adapter: string | null;
   onGpu: boolean;
   note: string | null;
+  /** A graphics API left alone because it crashed, and what's used instead (gpu/check.rs). */
+  skipped: string | null;
+  /** That was found out just now (this session, or how the last one ended): said on screen, once. */
+  skippedNew: boolean;
+  /** The graphics card is being tested just now (gpu/check.rs). */
+  testing: boolean;
 }
 
 export function renderStatus(): Promise<RenderStatus> {
   return invoke("render_status");
 }
 
-/** Sets the Render setting; the next render uses it (no restart). */
-export function setRenderMode(mode: RenderMode): Promise<RenderStatus> {
-  return invoke("set_render_mode", { mode });
+/** Sets the Render setting; the next render uses it (no restart). `starting`: the saved setting, sent as
+ *  the page loads. Otherwise it's the user's choice, and GPU also tries a skipped graphics API again. */
+export function setRenderMode(mode: RenderMode, starting = false): Promise<RenderStatus> {
+  return invoke("set_render_mode", { mode, starting });
 }
 
 export type RemovalMode = "large" | "medium" | "lite";
@@ -767,6 +808,11 @@ export function canFindObjects(): Promise<boolean> {
 /** The Remove tool opened or closed: its AI models load with it and leave the GPU shortly after it closes. */
 export function removalHold(open: boolean): Promise<void> {
   return invoke("removal_hold", { open });
+}
+
+/** The Creative panels opened or closed: the depth models leave the graphics card 20 s after they close. */
+export function creativeGpuHold(open: boolean): Promise<void> {
+  return invoke("creative_hold", { open });
 }
 
 /** Remove opened on this photo: SAM 3 analyses it in the background, so boxes outline quickly. */

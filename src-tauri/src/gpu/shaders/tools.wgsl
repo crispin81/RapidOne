@@ -312,6 +312,23 @@ fn mixer_oklab(c: vec3f, keep: vec3f) -> vec3f {
 
 // tools::Prepared::apply_mixer_part (`keep`: 1 for each of hue, saturation, luminance used)
 fn apply_mixer_part(c: vec3f, keep: vec3f) -> vec3f {
+    if on(R_BW) && keep.z > 0.5 { return black_and_white(c, mixer_part(c, keep)); }
+    return mixer_part(c, keep);
+}
+
+fn pp_grey(p: vec3f) -> f32 { return max(0.2880 * p.x + 0.7119 * p.y + 0.0001 * p.z, 0.0); }
+
+// tools::Prepared::black_and_white
+fn black_and_white(c: vec3f, mixed: vec3f) -> vec3f {
+    let p = ap3(M(K_PP_TO), c);
+    let before = pp_grey(p);
+    let after = pp_grey(ap3(M(K_PP_TO), mixed));
+    let e = powf3(clamp(p, vec3f(0.0), vec3f(1.0)), 1.0 / 1.8);
+    let x = min(rgb_to_hsv(e).y / P(R_BW + 1u), 1.0);
+    return vec3f(before + (after - before) * x * x * (3.0 - 2.0 * x));
+}
+
+fn mixer_part(c: vec3f, keep: vec3f) -> vec3f {
     if !on(R_HAS_MIX) { return c; }
     var moved = false;
     for (var b = 0u; b < 8u; b++) {

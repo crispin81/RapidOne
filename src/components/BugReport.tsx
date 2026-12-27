@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { APP_NAME } from "../appName";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { renderStatus } from "../api";
@@ -110,7 +111,7 @@ export default function BugReport({ mode, onClose }: { mode?: Mode; onClose: () 
   const where =
     (homeMode === "astro" ? "Astrophotography" : homeMode === "timelapse" ? "Timelapse" : "Photography") + (mode ? `, ${TAB_NAMES[mode] ?? mode} tab` : ", home screen");
   const details: Detail[] = [
-    { key: "version", label: "RapidOne version", value: version },
+    { key: "version", label: `${APP_NAME} version`, value: version },
     { key: "system", label: "System", value: systemName() },
     { key: "gpu", label: "Graphics card", value: gpu },
     { key: "where", label: "Where in the app", value: where },

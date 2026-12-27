@@ -24,7 +24,7 @@ export const COPY_GROUPS: CopyGroup[] = [
   { id: "exposure", label: "Exposure", sliders: ["exposure"], parts: [], byDefault: true },
   { id: "tone", label: "Tone (contrast, highlights, shadows, whites, blacks)", sliders: slidersOf("Tone").filter((id) => id !== "exposure"), parts: [], byDefault: true },
   { id: "curves", label: "Curves", sliders: slidersOf("Parametric"), parts: ["curves"], byDefault: true },
-  { id: "definition", label: "Definition (texture, clarity, dehaze, vibrance, saturation)", sliders: slidersOf("Definition"), parts: [], byDefault: true },
+  { id: "definition", label: "Definition (texture, clarity, dehaze, vibrance, saturation, black and white)", sliders: [...slidersOf("Definition"), ...slidersOf("Black and white")], parts: [], byDefault: true },
   { id: "colour", label: "Colour (profile, mixer, grade, fine tuning)", sliders: slidersOf("Fine tuning"), parts: ["profile", "mixer", "grade"], byDefault: true },
   { id: "detail", label: "Sharpen and noise", sliders: [...slidersOf("Sharpen"), ...slidersOf("Legacy noise")], parts: [], byDefault: true },
   { id: "lens", label: "Lens corrections and defringe", sliders: ["lensCorrect", ...slidersOf("Defringe")], parts: [], byDefault: true },

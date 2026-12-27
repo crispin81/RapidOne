@@ -19,7 +19,25 @@ pub const DEPTH_DEVICE: usize = if cfg!(all(target_os = "macos", target_arch = "
 /// DirectML device; Linux: WebGPU, which picks the card itself; Apple
 /// Silicon: CoreML on the graphics, at full precision: not the Neural Engine,
 /// whose 16-bit maths would change the result).
+///
+/// On the CPU, ONNX Runtime's memory arena is off: it keeps a model's working memory until the
+/// session is dropped (ours stay until RapidOne closes) and `memtrim` can't reach it. Measured
+/// 24 Dec on Linux, kept after use: the subject model 12.3 GB (0.3 with the arena off), MoGe-2
+/// ViT-S 1.5 (0.2), LaMa 0.8 (0.3), MobileSAM 1.0 (0.1); the same output. A session was at 20 GB.
+/// Testing: RAPIDONE_ORT_ARENA=1 turns it back on.
 pub fn build(env: &ort::environment::Environment, path: &std::path::Path, gpu: Option<i32>) -> Option<ort::session::Session> {
+    let keep = gpu.is_some() || std::env::var("RAPIDONE_ORT_ARENA").as_deref() == Ok("1");
+    build_with(env, path, gpu, keep)
+}
+
+/// As `build` on the CPU, with the arena on: for the models run tile after tile (noise reduction,
+/// upscaling). Noise reduction on the CPU was 29% slower
+/// with every arena off, 16% with its own on (24 Dec; the rest not traced). Upscaling not measured.
+pub fn build_tiled_cpu(env: &ort::environment::Environment, path: &std::path::Path) -> Option<ort::session::Session> {
+    build_with(env, path, None, true)
+}
+
+fn build_with(env: &ort::environment::Environment, path: &std::path::Path, gpu: Option<i32>, arena: bool) -> Option<ort::session::Session> {
     let builder = ort::session::Session::builder(env).ok()?;
     let mut builder = match gpu {
         #[cfg(windows)]
@@ -54,6 +72,10 @@ pub fn build(env: &ort::environment::Environment, path: &std::path::Path, gpu: O
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         None => builder,
     };
+    // Only sets the session's arena switch: which device runs it stays as chosen above.
+    if !arena {
+        builder = builder.with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build().error_on_failure()]).ok()?;
+    }
     builder.commit_from_file(path).ok()
 }
 

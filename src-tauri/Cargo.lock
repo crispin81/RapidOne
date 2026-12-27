@@ -3906,7 +3906,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "rapidone"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "ash",
  "base64 0.23.1",
@@ -5142,7 +5142,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-rapidretouch"
 version = "1.0.4"
-source = "git+https://github.com/crispin81/RapidRetouch-module?branch=module#0cc1cb90783092602194c43ec66baad6d088f4ee"
+source = "git+https://github.com/crispin81/RapidRetouch-module?branch=module#887a5915e3a42df936347dc0e8a8b9ed74f6f737"
 dependencies = [
  "serde_json",
  "tauri",

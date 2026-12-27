@@ -280,6 +280,9 @@ pub fn fill(picture: &RgbImage, hole: &[bool], seed: u32) -> Result<RgbImage, St
     let (lw, lh) = (wu / 16, hu / 16);
     let n = lw * lh;
     let mut times = Vec::new();
+    // Creative's depth models off the card first, and kept off until this is done (24 Dec). Before the
+    // lock below: loading one of them takes it (`unload`).
+    let _card = crate::depthhold::for_removal();
     let mut guard = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     crate::gpu::release(guard.is_none());
     check_room(n, guard.is_some())?;

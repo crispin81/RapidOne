@@ -19,6 +19,8 @@ export interface SliderDef {
   /**
    * The values it can take, when narrower than the track (`min`..`max`): the track then runs past
    * them, blocked, so it lines up with its neighbours (Noise beside Sharpen, which goes below 0).
+   * Or wider than the track (Keystone's Rotate): a drag covers the track, and the keys, the wheel
+   * and a typed number go on past its ends, where the thumb waits.
    */
   lowest?: number;
   highest?: number;
@@ -159,6 +161,13 @@ export const SLIDER_GROUPS: SliderGroup[] = [
       s("saturation", "Saturation", "S", "shift"),
     ],
   },
+  {
+    // Black and white (1: on), the BW button beside Definition's title; not a slider on screen (not in
+    // BottomPanel's PANEL_ORDER), but one of the edit's numbers like any, so it's saved, copied, undone and
+    // kept in presets as they are (Chris, 24 Dec).
+    name: "Black and white",
+    sliders: [s("bw", "Black and white", "", "none", { min: 0, max: 1 })],
+  },
   // No Levels group: the Curves panel (after Definition) covers it - its end
   // points move sideways for black/white input points and up/down for output
   // levels.
@@ -181,7 +190,9 @@ export const SLIDER_GROUPS: SliderGroup[] = [
     // doesn't clash with Tone (T).
     name: "Keystone",
     sliders: [
-      s("rotate", "Rotate", "R", "alt", { min: -45, max: 45, step: 0.1, coarseStep: 1, decimals: 1 }),
+      // The track covers ±33.75°, not the full ±45°, so a drag turns the photo 25% less (Chris, 24 Dec: "a little
+      // too aggressive"). Angles up to ±45 still stand, and the keys, the wheel and typing reach them.
+      s("rotate", "Rotate", "R", "alt", { min: -33.75, max: 33.75, lowest: -45, highest: 45, step: 0.1, coarseStep: 1, decimals: 1 }),
       s("vertical", "Vertical", "V", "alt"),
       s("horizontal", "Horizontal", "H", "shift"),
       s("scale", "Scale", "S", "none", { min: 50, max: 150, neutral: 100 }),
@@ -312,6 +323,10 @@ export const ALL_SLIDERS: SliderDef[] = SLIDER_GROUPS.flatMap((g) => g.sliders);
 
 /** Sliders that only show (and only take keys) in astro mode's Edit (Chris, 8 Dec). */
 export const ASTRO_SLIDERS = new Set(["cast"]);
+
+/** What black and white leaves with nothing to do: the photo's own Vibrance and Saturation, and the Mixer's Hue and
+ *  Saturation (by their held keys' ids, panelKeys.ts). Greyed out, their values kept for when the colour is back. */
+export const BW_OFF = new Set(["vibrance", "saturation", "mixerHue", "mixerSat"]);
 
 /** Neutral value for each slider. */
 export const DEFAULTS: Record<string, number> = Object.fromEntries(ALL_SLIDERS.map((d) => [d.id, d.neutral]));

@@ -27,7 +27,7 @@ const group = (name: string) => SLIDER_GROUPS.find((g) => g.name === name)!.slid
 const KEYSTONE = group("Keystone");
 const OWN_WAY = new Set(["temperature", "tint", ...group("People Mask"), ...KEYSTONE]);
 /** Every slider away from its starting value. */
-const MOVED: Edits = { ...Object.fromEntries(ALL_SLIDERS.map((d) => [d.id, d.neutral === d.max ? d.neutral - 3 : d.neutral + 3])), temperature: 4500 };
+const MOVED: Edits = { ...Object.fromEntries(ALL_SLIDERS.map((d) => [d.id, d.neutral === d.max ? d.neutral - 3 : Math.min(d.max, d.neutral + 3)])), temperature: 4500 };
 
 test("a slider never moved goes back to the other photo's own starting value", () => {
   const preset = saved({ exposure: 1 });

@@ -529,6 +529,35 @@ mod tests {
         write_float_tiff(Path::new(&dst), &v, w, h, planes).unwrap();
     }
 
+    /// A crash as seiza closes keeps a finished stack; anything short of finished doesn't.
+    #[test]
+    fn finished_stack_is_told_from_an_unfinished_one() {
+        let dir = std::env::temp_dir().join(format!("rapidone-stack-finished-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (fits, report) = (dir.join("stack.fits"), dir.join("stack.json"));
+        let mut b = Vec::new();
+        for c in ["SIMPLE  =                    T", "BITPIX  =                  -32", "NAXIS   =                    2", "NAXIS1  =                   40", "NAXIS2  =                   30", "END"] {
+            b.extend_from_slice(format!("{c:<80}").as_bytes());
+        }
+        b.resize(2880, b' ');
+        b.resize(2880 + 2 * 2880, 0);
+        let say = |path: &Path, bytes: usize| std::fs::write(&report, serde_json::json!({ "output": { "path": path, "bytes": bytes } }).to_string()).unwrap();
+        std::fs::write(&fits, &b).unwrap();
+        assert!(!stack_finished(&report, &fits), "no report yet");
+        say(&fits, b.len());
+        assert!(stack_finished(&report, &fits));
+        say(&dir.join("another-run/stack.fits"), b.len());
+        assert!(!stack_finished(&report, &fits), "an earlier run's report");
+        say(&fits, b.len());
+        std::fs::write(&fits, &b[..5000]).unwrap();
+        assert!(!stack_finished(&report, &fits), "shorter than reported");
+        say(&fits, 5000);
+        assert!(!stack_finished(&report, &fits), "shorter than its header says");
+        std::fs::write(&report, "{\"output\":").unwrap();
+        assert!(!stack_finished(&report, &fits), "half a report");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A whole stack with seiza: `ASTRO_TEST_STACK=<folder of FITS lights> cargo test --lib astro -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -920,6 +949,46 @@ pub struct StackResult {
     pub preview_base64: Option<String>,
     pub width: u32,
     pub height: u32,
+}
+
+/// seiza, ready for its arguments. On Linux it's told to use the graphics card through Vulkan only (it honours
+/// `WGPU_BACKEND`; the user's own setting wins). Left to itself it also loads the driver's EGL library, which it
+/// then doesn't use, and on 27 Dec NVIDIA's (620.85.02) aborted in its own clean-up as seiza exited, after a
+/// finished stack. The stack is the same byte for byte either way (190 Seestar frames).
+pub(crate) fn seiza_command() -> Command {
+    let mut cmd = Command::new(seiza_bin());
+    if cfg!(target_os = "linux") && std::env::var_os("WGPU_BACKEND").is_none() {
+        cmd.env("WGPU_BACKEND", "vulkan");
+    }
+    cmd
+}
+
+/// Whether seiza crashed (rather than stopping with an error of its own, or being cancelled).
+fn seiza_crashed(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        // SIGABRT and SIGSEGV: the same numbers on Linux and macOS (libc isn't a dependency on Intel Macs).
+        matches!(status.signal(), Some(6 | 11))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
+/// Whether this run's stack was finished: seiza writes its report last, in one go, naming the stack and its size
+/// in bytes. `fits` is in this run's own folder, so a report left by an earlier run never matches. The stack must
+/// be that size and hold every pixel its header promises.
+fn stack_finished(report: &Path, fits: &Path) -> bool {
+    let Some(r) = std::fs::read_to_string(report).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+        return false;
+    };
+    let Some(out) = r.get("output") else { return false };
+    let named = out.get("path").and_then(|p| p.as_str()).is_some_and(|p| Path::new(p) == fits);
+    let bytes = out.get("bytes").and_then(|b| b.as_u64());
+    named && bytes.is_some() && bytes == std::fs::metadata(fits).ok().map(|m| m.len()) && read_fits_f32(fits).is_ok()
 }
 
 /// Where the seiza program is: `SEIZA_BIN`, next to RapidOne (a bundled helper), the source tree's
@@ -1482,7 +1551,7 @@ fn build_master(kind: &str, picked: &str, out: &Path, bias: Option<&Path>, light
         check_master(kind, &master, lights)?;
         return Ok(master);
     }
-    let mut cmd = Command::new(seiza_bin());
+    let mut cmd = seiza_command();
     // seiza's own scratch (a flat master's: ~0.5 GB for 17 frames of 10 MP) in the masters' folder, which
     // `scratch_home` put where there's room, not in the system temp folder regardless.
     if let Some(dir) = out.parent() {
@@ -2486,7 +2555,7 @@ fn stack_core(
 
     // One stack at a time: a run left over (the window reloaded mid-stack) would fight this one for the disk.
     astro_stack_cancel();
-    let mut cmd = Command::new(seiza_bin());
+    let mut cmd = seiza_command();
     if scratch_base != std::env::temp_dir() {
         // Its own scratch too (masters, refining) where there's room.
         for k in ["TMPDIR", "TMP", "TEMP"] {
@@ -2715,7 +2784,13 @@ fn stack_core(
         }
     }
     let err_text = err_thread.join().unwrap_or_default();
-    if !status.success() {
+    // A crash while seiza closes, after everything is written, doesn't cost the stack (27 Dec: a finished one was
+    // thrown away). A crash any earlier leaves no report of this run, and is still a failed stack.
+    let kept = seiza_crashed(&status) && stack_finished(&report, &out_fits);
+    if kept {
+        eprintln!("Stack: seiza crashed while closing ({status}); its stack was finished, so it's kept. It said: {}", err_text.trim());
+    }
+    if !status.success() && !kept {
         let _ = std::fs::remove_dir_all(&tmp);
         let last = err_text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("stopped");
         return Err(format!("seiza: {last}"));

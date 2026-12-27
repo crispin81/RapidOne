@@ -21,6 +21,8 @@ src-tauri/binaries/
 src-tauri/retouch-engine/
 src-tauri/linux-lib/
 src-tauri/windows-lib/
+src-tauri/windows-legacy/
+src-tauri/target-legacy/
 src-tauri/mac-lib/
 release/
 

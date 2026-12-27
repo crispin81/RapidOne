@@ -85,7 +85,7 @@ fn session() -> Result<Arc<Mutex<ort::session::Session>>, String> {
         built = crate::ortgpu::fastest_with(env, &path, 5.0, |s| run_tile(s, &tile).is_ok()).map(|(s, d)| (s, crate::ortgpu::ep_name(d)));
     }
     if built.is_none() {
-        built = crate::ortgpu::build(env, &path, None).map(|s| (s, "CPU".to_string()));
+        built = crate::ortgpu::build_tiled_cpu(env, &path).map(|s| (s, "CPU".to_string()));
     }
     let _ = cpu_only;
     let (s, device) = built.ok_or("The upscaler's model wouldn't load.")?;

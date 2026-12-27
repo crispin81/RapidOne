@@ -26,7 +26,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The app's identifier (tauri.conf.json), which names its folders.
-const IDENTIFIER: &str = "com.chriscork.rapidone";
+pub(crate) const IDENTIFIER: &str = "com.chriscork.rapidone";
 const FILE: &str = "rapidone.log";
 const OLD_FILE: &str = "rapidone.old.log";
 /// Present while the app runs, removed on a normal quit: still there at the next start means the last
@@ -145,9 +145,10 @@ pub fn start() {
     crash::install(&dir.join(FILE));
     *log_lock() = Some(Log { dir, file, written });
     let build = if cfg!(debug_assertions) { "development copy" } else { "installed" };
+    let legacy = if cfg!(feature = "legacy") { " Legacy" } else { "" };
     line(
         "app",
-        &format!("{SESSION_MARK}{} ({build}) on {} {}, started", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH),
+        &format!("{SESSION_MARK}{}{legacy} ({build}) on {} {}, started", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH),
     );
     if unclean {
         line("app", "The last session didn't close normally (a crash, a forced quit or the power going off).");
@@ -158,6 +159,8 @@ pub fn start() {
 
 /// A normal quit (`RunEvent::Exit`): said in the log, and the next start won't call it a crash.
 pub fn clean_exit() {
+    // Closed while the graphics card was still starting: not a crash of it.
+    crate::gpu::check::unmark();
     line("app", "Closed normally.");
     let guard = log_lock();
     if let Some(log) = guard.as_ref() {

@@ -212,6 +212,7 @@ pub fn build(job: &Job) -> (Params, Vec<f32>) {
     // The display tools (tools::Prepared).
     let d = job.display_tools;
     w.put("R_DISPLAY_TOOLS", !d.is_identity());
+    w.put("R_BW", [d.bw as u8 as f32, crate::tools::BW_FULL]);
     w.put("R_HAS_MIX", d.mixer.is_some());
     w.put("R_MIX", d.mixer.unwrap_or([[0.0; 3]; 8]));
     let mut curves = [0.0f32; 11];

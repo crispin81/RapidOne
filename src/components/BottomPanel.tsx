@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import { Building2, Pipette, Ruler } from "lucide-react";
-import { ASTRO_SLIDERS, PANEL_ORDER, panelKey, SLIDER_GROUPS, type Adjustments, type SliderGroup } from "../adjustments";
+import { ASTRO_SLIDERS, BW_OFF, PANEL_ORDER, panelKey, SLIDER_GROUPS, type Adjustments, type SliderGroup } from "../adjustments";
 import type { Curves } from "../curves";
 import type { Grade } from "../grade";
 import type { Histogram } from "../histogram";
 import type { Mixer } from "../mixer";
 import CurvesPanel from "./CurvesPanel";
 import CalibrationPanel from "./CalibrationPanel";
-import type { PanelPicks } from "../panelKeys";
+import { pickHint, type PanelPicks } from "../panelKeys";
 import ColourMixer from "./ColourMixer";
 import GradeWheels from "./GradeWheels";
 import VSlider from "./VSlider";
@@ -86,6 +86,8 @@ interface Props {
   onCurvesChange: (curves: Curves) => void;
   onGradeChange: (grade: Grade) => void;
   onMixerChange: (mixer: Mixer) => void;
+  /** The BW button beside Definition: black and white on or off (`values.bw`). */
+  onToggleBw: () => void;
   /** Which auto transform is measuring right now, if any. */
   autoBusy: "level" | "keystone" | null;
   /** Which auto straighten this photo has (lit; clicking it again turns it off). */
@@ -155,6 +157,7 @@ export default function BottomPanel({
   onCurvesChange,
   onGradeChange,
   onMixerChange,
+  onToggleBw,
   autoBusy,
   autoActive,
   onAutoLevel,
@@ -175,7 +178,7 @@ export default function BottomPanel({
   wbPicking = false,
   onPickWhiteBalance,
 }: Props) {
-
+  const bw = Boolean(values.bw);
 
   const special: Record<string, ReactNode> = {
     Curves: (
@@ -196,6 +199,7 @@ export default function BottomPanel({
     Mixer: (
       <ColourMixer
         mixer={mixer}
+        bw={bw && !mask}
         showNames={showNames}
         onChange={onMixerChange}
         band={picks.mixerBand}
@@ -363,6 +367,26 @@ export default function BottomPanel({
                   <Pipette size={12} />
                 </button>
               </div>
+            ) : group.name === "Definition" ? (
+              // Black and white, the Mixer's Luminance still setting how light each colour's grey is (Chris, 24 Dec).
+              <div className="panel__title-row panel__title-row--bw">
+                <PanelTitle name={group.name} />
+                <button
+                  type="button"
+                  className={`mini-btn bw-btn${bw ? " bw-btn--on" : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleBw();
+                  }}
+                  disabled={Boolean(mask)}
+                  title={`${bw ? "Black and white is on: click to bring the colour back" : "Black and white: the Mixer's Luminance then makes each colour's grey lighter or darker"}\n${pickHint("Definition", "B")}`}
+                  aria-label="Black and white"
+                  aria-pressed={bw}
+                >
+                  <span className="bw-btn__key">B</span>
+                  <span>W</span>
+                </button>
+              </div>
             ) : group.name === "Effects" ? (
               // The legacy (Lightroom) vignette: its switch beside the title puts its sliders in the group
               // in place of the adaptive vignette's (lit while the photo has a legacy vignette).
@@ -426,6 +450,13 @@ export default function BottomPanel({
                   .map((def) => {
                   // A mask tool open: the mask's version of the slider, or greyed out.
                   const md = mask ? (mask.picked ? mask.defOf(def) : null) : def;
+                  if (bw && !mask && BW_OFF.has(def.id))
+                    // Black and white: no colour for it to act on. Its value stays, for when the colour is back.
+                    return (
+                      <div key={def.id} className="vslider-off" aria-disabled="true">
+                        <VSlider def={def} value={values[def.id]} neutral={neutrals[def.id]} active={false} showName={showNames} onChange={() => {}} />
+                      </div>
+                    );
                   return md ? (
                     <VSlider
                       key={def.id}

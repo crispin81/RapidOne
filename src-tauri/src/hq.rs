@@ -20,7 +20,7 @@ use crate::gradient::Grid;
 use crate::pipeline::SceneImage;
 use half::f16;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 /// The file the app downloads (fp16: the fastest on the graphics card, and the accurate weights).
 pub const FILE: &str = "da-v3-mono-large_fp16_opset21_optimized.onnx";
@@ -41,34 +41,37 @@ pub const SIZE: usize = 1036;
 /// What the model is called in the UI and the notes.
 pub const NAME: &str = "Depth Anything 3 Mono-Large";
 
-/// Where the model's session ran (set when it's built): "CPU" or the card's provider.
-static EP: OnceLock<String> = OnceLock::new();
+/// The model's session, let go of when it isn't needed (`depthhold`).
+static SESSION: crate::depthhold::Held<Mutex<ort::session::Session>> = crate::depthhold::Held::new();
 
-fn session() -> Option<&'static std::sync::Mutex<ort::session::Session>> {
-    static SESSION: OnceLock<Option<std::sync::Mutex<ort::session::Session>>> = OnceLock::new();
-    SESSION
-        .get_or_init(|| {
-            let env = crate::mask::ort_env()?;
-            let path = crate::mask::find_model(FILE)?;
-            // RAPIDONE_HQ_CPU=1: as a machine without a graphics card would (testing).
-            let cpu_only = std::env::var("RAPIDONE_HQ_CPU").is_ok() || std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
-            #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
-            if !cpu_only {
-                let probe = vec![f16::from_f32(0.5); 3 * 518 * 518];
-                if let Some((s, device)) = crate::ortgpu::fastest_with(env, &path, 3.0, |s| run(s, probe.clone(), 518).is_some()) {
-                    let _ = EP.set(crate::ortgpu::ep_name(device));
-                    return Some(std::sync::Mutex::new(s));
-                }
+fn session() -> Option<Arc<Mutex<ort::session::Session>>> {
+    crate::depthhold::used();
+    SESSION.get(|| {
+        let env = crate::mask::ort_env()?;
+        let path = crate::mask::find_model(FILE)?;
+        // RAPIDONE_HQ_CPU=1: as a machine without a graphics card would (testing).
+        let cpu_only = std::env::var("RAPIDONE_HQ_CPU").is_ok() || std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
+        #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+        if !cpu_only {
+            let probe = vec![f16::from_f32(0.5); 3 * 518 * 518];
+            // Off the card if it's idle there: both may not fit (24 Dec, 14:11: out of memory).
+            crate::gpumax::unload();
+            if let Some((s, device)) = crate::ortgpu::fastest_with(env, &path, 3.0, |s| run(s, probe.clone(), 518).is_some()) {
+                return Some((Mutex::new(s), crate::ortgpu::ep_name(device)));
             }
-            let _ = EP.set("CPU".to_string());
-            Some(std::sync::Mutex::new(crate::ortgpu::build(env, &path, None)?))
-        })
-        .as_ref()
+        }
+        Some((Mutex::new(crate::ortgpu::build(env, &path, None)?), "CPU".to_string()))
+    })
 }
 
-/// Whether the High quality model is installed (and runs: its session is built and kept).
+/// Lets go of the model if it's on the graphics card (`depthhold`).
+pub fn release() -> bool {
+    SESSION.release()
+}
+
+/// Whether the High quality model is installed (and runs: its session is built the first time).
 pub fn available() -> bool {
-    session().is_some()
+    SESSION.ep().is_some() || session().is_some()
 }
 
 /// Whether the file the app runs is installed, without building (or running) it. The 4-bit export
@@ -79,8 +82,10 @@ pub fn installed() -> Option<PathBuf> {
 
 /// What it runs on ("CPU", or the card's provider), once it has run or been set up.
 pub fn execution_provider() -> &'static str {
-    let _ = session();
-    EP.get().map_or("CPU", |s| s.as_str())
+    if SESSION.ep().is_none() {
+        let _ = session();
+    }
+    SESSION.ep().unwrap_or("CPU")
 }
 
 /// One pass: a `side` x `side` float16 picture in, the square disparity out.
@@ -134,7 +139,7 @@ pub fn inverse_depth_white(image: &SceneImage, rect: (usize, usize, usize, usize
     let session = session()?;
     let side = SIZE;
     let (input, (px, py, iw, ih)) = tensor(image, rect, side, white.max(1e-4));
-    let raw = run(session, input, side)?;
+    let raw = run(&session, input, side)?;
     // Cropped back to the picture: the square's padding is not part of it.
     let mut data = Vec::with_capacity(iw * ih);
     for y in 0..ih {

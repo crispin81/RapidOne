@@ -1,12 +1,19 @@
 // ---- pipeline::render_core_q, per pixel ----------------------------------------------------------
+//
+// Graphics drivers copy a function in at every place it is called, and building these shaders is what
+// the first launch waits for. So the large steps (the Mixer's solve, the tone sliders, the colour
+// adjustments) are called from one place where they can be, with what differs worked out before.
 
 // The colour as shown without the tone sliders, which the Mixer's solve inverts (render_core_q's
 // `shown_of`): Shinobi's look and Vibrance on the profile curve, or Adobe's profile finish.
 fn shown_of(x: vec3f) -> vec3f {
-    if on(R_ADOBE) {
-        return colour_adjust(adobe_fix(ap3(M(K_PP_FROM), pr_finish(ap3(M(K_PP_TO), x)))), false);
-    }
-    return colour_adjust(base_curve(x), on(R_ADJ_HAS_LOOK));
+    return colour_adjust(profile_finish(x), !on(R_ADOBE) && on(R_ADJ_HAS_LOOK));
+}
+
+// Adobe's profile finish, or the profile curve.
+fn profile_finish(x: vec3f) -> vec3f {
+    if on(R_ADOBE) { return adobe_fix(ap3(M(K_PP_FROM), pr_finish(ap3(M(K_PP_TO), x)))); }
+    return base_curve(x);
 }
 
 // pipeline::oklab_jacobian
@@ -139,20 +146,14 @@ fn tone_base(p: vec3f, offset: f32) -> vec3f {
     let key = P(R_KEY);
     let span = P(R_SPAN);
     let st = P(S_SHADOW_TINT);
+    var lit = max(ap3(M(R_LIGHT), p), vec3f(0.0));
     if on(R_ADOBE) {
         let gain = P(R_GAIN);
-        let pre = max(ap3(M(R_LIGHT), p), vec3f(0.0)) / gain;
-        var lit = ap3(M(K_PP_FROM), pr_working(pre) * gain);
-        lit = shadow_tint(lit, st);
-        if on(R_MIX_SCENE) { lit = mixed_scene(lit); }
-        let shaped = contrast_and_tone(lit, s, offset, key, span);
-        return adobe_fix(ap3(M(K_PP_FROM), pr_finish(ap3(M(K_PP_TO), shaped))));
+        lit = ap3(M(K_PP_FROM), pr_working(lit / gain) * gain);
     }
-    var lit = max(ap3(M(R_LIGHT), p), vec3f(0.0));
     lit = shadow_tint(lit, st);
     if on(R_MIX_SCENE) { lit = mixed_scene(lit); }
-    let shaped = contrast_and_tone(lit, s, offset, key, span);
-    return base_curve(shaped);
+    return profile_finish(contrast_and_tone(lit, s, offset, key, span));
 }
 
 // render_core_q's `tone`: everything up to the rendered colour (the measured tone table is the
@@ -180,12 +181,10 @@ fn finish(i: u32, p0: vec3f, has_p: bool, toned0: vec3f) -> vec3f {
         let fr = frac(i);
         let u = fr.x * 2.0 - 1.0;
         let v = fr.y * 2.0 - 1.0;
-        if on(R_MIX_SCENE) {
-            let lum = apply_mixer_part(toned, vec3f(0.0, 0.0, 1.0));
-            toned = apply_after_mixer(lum, u, v);
-        } else {
-            toned = apply_after_mixer(apply_mixer_part(toned, vec3f(1.0)), u, v);
-        }
+        // The Mixer's Hue and Saturation are already in, if they were solved on the scene light.
+        var keep = vec3f(1.0);
+        if on(R_MIX_SCENE) { keep = vec3f(0.0, 0.0, 1.0); }
+        toned = apply_after_mixer(apply_mixer_part(toned, keep), u, v);
     }
     var out = srgb_encode3(ap3(M(K_TO_SRGB), toned));
     if on(R_DISPLAY_CURVE) {

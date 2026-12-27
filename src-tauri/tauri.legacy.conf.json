@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "RapidOne Legacy",
+        "width": 1600,
+        "height": 1000,
+        "minWidth": 1100,
+        "minHeight": 700,
+        "decorations": false,
+        "theme": "Dark",
+        "backgroundColor": "#080808",
+        "dragDropEnabled": false,
+        "zoomHotkeysEnabled": true
+      }
+    ]
+  }
+}

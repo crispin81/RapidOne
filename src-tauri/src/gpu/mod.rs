@@ -12,6 +12,7 @@
 //! GPU memory is let go when the engine has been idle a while (`IDLE_BUFFERS`, `IDLE_DEVICE`), so it
 //! never sits on memory Remove's or Retouch's models want.
 
+pub mod check;
 mod definition;
 mod detail;
 mod params;
@@ -90,12 +91,19 @@ pub struct Status {
     pub on_gpu: bool,
     /// Why the GPU wasn't used for the last render (no usable GPU, an error, a setting it doesn't do).
     pub note: Option<String>,
+    /// A graphics API left alone because it crashed, and what's used instead (`check`).
+    pub skipped: Option<String>,
+    /// That was found out in this session or by the last one's end: said on screen, once.
+    pub skipped_new: bool,
+    /// The graphics card is being tested just now (`check`): the title bar's loading bar says so.
+    pub testing: bool,
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status { mode: RenderMode::Cpu, adapter: None, on_gpu: false, note: None });
+static STATUS: Mutex<Status> = Mutex::new(Status { mode: RenderMode::Cpu, adapter: None, on_gpu: false, note: None, skipped: None, skipped_new: false, testing: false });
 
 pub fn status() -> Status {
-    STATUS.lock().unwrap().clone()
+    let (skipped, skipped_new) = check::skipped();
+    Status { skipped, skipped_new, testing: check::running(), ..STATUS.lock().unwrap().clone() }
 }
 
 /// Told the new status when a render lands somewhere else than the last (GPU <-> CPU, or a new
@@ -116,11 +124,14 @@ fn note(on_gpu: bool, why: Option<String>) {
         st.note = why;
     }
     if was != (st.on_gpu, st.note.clone()) {
-        let now = st.clone();
         drop(st);
-        if let Some(f) = ON_CHANGE.get() {
-            f(now);
-        }
+        tell();
+    }
+}
+
+fn tell() {
+    if let Some(f) = ON_CHANGE.get() {
+        f(status());
     }
 }
 
@@ -251,6 +262,11 @@ pub fn render(job: &Job, pass: Pass, toned: Option<&[[f32; 3]]>) -> Option<Outpu
     }
 }
 
+/// The graphics card is being tested again (`check::retry`): said until a render lands.
+pub fn note_retry() {
+    note(false, Some("The graphics card is being tested again".into()));
+}
+
 /// A GPU render failed and goes to the CPU: said in the log (once while the card is full, not for
 /// every render of a drag) and in `status`.
 pub(crate) fn fell_back(why: &str) {
@@ -264,10 +280,17 @@ pub(crate) fn fell_back(why: &str) {
 /// doesn't wait for it.
 pub fn warm_up() {
     std::thread::spawn(|| {
-        let scene = SceneImage { width: 2, height: 2, px: vec![[0.18; 3]; 4], source_long: 2 };
-        let s = RenderSettings { tools: crate::tools::ToolSettings { mixer: [[1.0; 3]; 8], ..Default::default() }, ..Default::default() };
-        let _ = crate::pipeline::render(&scene, &s, 0.0, None);
+        // However long the check takes (a photo's render doesn't wait past `RENDERS_WAIT`).
+        check::wait();
+        warm_render();
     });
+}
+
+/// The tiny render of `warm_up`, and of the helper that tries the graphics card first (`check`).
+fn warm_render() {
+    let scene = SceneImage { width: 2, height: 2, px: vec![[0.18; 3]; 4], source_long: 2 };
+    let s = RenderSettings { tools: crate::tools::ToolSettings { mixer: [[1.0; 3]; 8], ..Default::default() }, ..Default::default() };
+    let _ = crate::pipeline::render(&scene, &s, 0.0, None);
 }
 
 /// What the GPU doesn't do yet, so the render stays on the CPU (said in `status`).
@@ -459,26 +482,16 @@ fn idle_watch() {
     });
 }
 
-/// The graphics APIs to try, in order. Windows: Vulkan first (Intel Arc, NVIDIA and AMD all have
-/// it), then DirectX 12, whose shader compiler without a shipped dxcompiler.dll is the old, slow FXC.
-/// `RAPIDONE_GPU_BACKEND` (metal, vulkan or dx12) picks one, for testing.
-fn backend_order() -> Vec<wgpu::Backends> {
-    match std::env::var("RAPIDONE_GPU_BACKEND").map(|v| v.to_ascii_lowercase()).as_deref() {
-        Ok("metal") => vec![wgpu::Backends::METAL],
-        Ok("vulkan") => vec![wgpu::Backends::VULKAN],
-        Ok("dx12") => vec![wgpu::Backends::DX12],
-        _ if cfg!(windows) => vec![wgpu::Backends::VULKAN, wgpu::Backends::DX12],
-        _ => vec![wgpu::Backends::PRIMARY],
-    }
-}
-
-/// A hardware GPU on one of `backend_order`'s APIs.
-fn adapter() -> Result<wgpu::Adapter, String> {
+/// A hardware GPU on the first of these APIs (`check::order`) that has one. Shared with Deblur's engine.
+pub(crate) fn adapter(apis: &[check::Api]) -> Result<wgpu::Adapter, String> {
+    // RAPIDONE_GPU_SOFTWARE=1: a software one will do (testing on a computer without a graphics card).
+    let software = std::env::var("RAPIDONE_GPU_SOFTWARE").as_deref() == Ok("1");
     let mut why = String::from("no usable GPU");
-    for backends in backend_order() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    for &api in apis {
+        check::starting(api);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: api.backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
         match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) {
-            Ok(a) if a.get_info().device_type == wgpu::DeviceType::Cpu => why = format!("no usable GPU (only {}, a software one)", a.get_info().name),
+            Ok(a) if a.get_info().device_type == wgpu::DeviceType::Cpu && !software => why = format!("no usable GPU (only {}, a software one)", a.get_info().name),
             Ok(a) => return Ok(a),
             Err(e) => why = format!("no usable GPU ({e})"),
         }
@@ -486,8 +499,8 @@ fn adapter() -> Result<wgpu::Adapter, String> {
     Err(why)
 }
 
-fn start() -> Result<Engine, String> {
-    let adapter = adapter()?;
+fn start(apis: &[check::Api]) -> Result<Engine, String> {
+    let adapter = adapter(apis)?;
     let info = adapter.get_info();
     // wgpu's default limits (what every Metal, Vulkan and DX12 GPU it supports gives), but buffers
     // as large as this one takes: whole pictures are bound (a 24 MP one is 288 MB); a picture
@@ -687,7 +700,29 @@ impl Engine {
                     cache: None,
                 })
             };
-            let main = [make(&module, &layout, "render_full"), make(&module, &layout, "render_tone"), make(&module, &layout, "render_finish"), make(&module, &layout, "render_amounts")];
+            // The first two take nearly all the time where the driver hasn't kept them from an earlier start:
+            // these four side by side. (A Mac's start is left as it was.)
+            const MAIN: [&str; 4] = ["render_full", "render_tone", "render_finish", "render_amounts"];
+            let main = if cfg!(target_os = "macos") {
+                MAIN.map(|entry| make(&module, &layout, entry))
+            } else {
+                // wgpu's error scopes are each thread's own.
+                let make_scoped = &|entry: &'static str| {
+                    let _p = crate::prof::span(entry);
+                    let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let pipeline = make(&module, &layout, entry);
+                    match pollster::block_on(scope.pop()) {
+                        Some(e) => Err(format!("the GPU shader didn't build: {e}")),
+                        None => Ok(pipeline),
+                    }
+                };
+                let built = std::thread::scope(|s| {
+                    let threads = MAIN.map(|entry| s.spawn(move || make_scoped(entry)));
+                    threads.map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                });
+                let [full, tone, finish, amounts] = built;
+                [full?, tone?, finish?, amounts?]
+            };
             let detail_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("detail"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("shaders/detail.wgsl").into()),
@@ -974,6 +1009,9 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
     if let Some(why) = memory_full() {
         return Err(why);
     }
+    // Which graphics APIs are safe to use, before the lock: the first time, it waits for the helper
+    // that tries them (`check`).
+    let apis = check::order()?;
     let mut guard = engine_lock();
     if guard.as_ref().is_some_and(|e| e.lost.load(Ordering::Relaxed)) {
         *guard = None;
@@ -983,9 +1021,10 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
             return Err(why);
         }
         let _p = crate::prof::span("  GPU start");
-        match start() {
+        match start(&apis) {
             Ok(e) => *guard = Some(e),
             Err(why) => {
+                check::unmark();
                 // Just after the card was found full, a GPU that won't start is most likely still
                 // full: tried again later, not given up on for the session.
                 if memory_was_full() {
@@ -999,7 +1038,7 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
     let engine = guard.as_mut().unwrap();
     engine.last_used = Instant::now();
     *engine.broken.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    engine.pipelines(header)?;
+    engine.pipelines(header).inspect_err(|_| check::unmark())?;
     let oom = engine.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = engine.device.push_error_scope(wgpu::ErrorFilter::Validation);
     // On `locked_pool`'s threads; the sharpening and grain done on the GPU, noted on the one `f` ran
@@ -1020,6 +1059,7 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
             let broken = engine.broken.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let late = engine.errors.lock().unwrap_or_else(|p| p.into_inner()).first().cloned();
             *guard = None;
+            check::unmark();
             let why = format!("GPU error: {}", broken.or(late).unwrap_or(what));
             return Err(if is_memory(&why) { note_memory_full(&why) } else { why });
         }
@@ -1028,6 +1068,11 @@ fn with_engine_here<R: Send>(header: &str, f: impl FnOnce(&mut Engine) -> Result
         DETAIL_DONE.with(|d| d.set(true));
     }
     engine.pool.lock().unwrap().end_render();
+    if result.is_ok() {
+        check::rendered();
+    } else {
+        check::unmark();
+    }
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let late: Vec<String> = std::mem::take(&mut *engine.errors.lock().unwrap());
@@ -1332,6 +1377,13 @@ mod tests {
         tools.tools.grade.highs.sat = 20.0;
         tools.tools.grade.highs.hue = 50.0;
         tools.tools.vignette = -30.0;
+        cases.push(tools.clone());
+        // Black and white, with every band's Luminance moved, and toned by the Curves and Grade above.
+        tools.tools.bw = 1.0;
+        for (b, band) in tools.tools.mixer.iter_mut().enumerate() {
+            band[2] = if b % 2 == 0 { 60.0 } else { -60.0 };
+        }
+        tools.saturation = -100.0;
         cases.push(tools);
         let mut definition = RenderSettings::default();
         definition.tools.texture = 30.0;
@@ -1470,6 +1522,7 @@ mod tests {
     /// comes out the same on the GPU as on the CPU, for the whole photo and a part.
     #[test]
     fn gpu_post_crop_adaptive_vignette_as_the_cpu_does() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let (w, h) = (96usize, 64usize);
         let px = (0..w * h).map(|i| { let t = 0.05 + 0.6 * ((i % w) as f32 / w as f32); [t, t * 0.9, t * 0.8] }).collect();
         let scene = SceneImage { width: w, height: h, px, source_long: 6000 };

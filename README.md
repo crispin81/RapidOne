@@ -27,6 +27,7 @@ Part of a family of apps by Chris Cork Photography: RapidOne brings
 
 **[⬇ Download the latest version](https://github.com/crispin81/RapidOne/releases/latest)**
 
+- **2026-12-27 (v1.4.1, all desktop platforms):** **Retouch:** settings for each person when a photo has more than one face, Hands (soften veins and knuckles), Liquify brushes, and Face shape sliders including left and right eye and double chin. **Editing:** a BW button in Definition that keeps the Colour Mixer's Luminance sliders working, and a gentler Rotate. **Astrophotography:** if you own RC Astro's NoiseXTerminator, StarXTerminator or BlurXTerminator, a small RC button in Stretch uses it in place of RapidOne's own tool. **Older Windows PCs:** the setup installs **RapidOne Legacy** on processors without AVX2, where RapidOne couldn't open before. **Stability:** on Windows and Linux the graphics card is tested safely the first time you open this version, AI tools on the processor give their memory back after each use, and Creative frees the graphics card when you leave it. The Android app is unchanged.
 - **2026-12-24 (v1.4.0, all desktop platforms):** **Astrophotography mode** is out, with no access code: stack deep-space photos (Seestar and DwarfLab sessions included), stretch them, then edit the nebula and stars on separate layers or make a 3D Fly-through video. New since the 1.3.3 test version: combine broadband with dual-band stacks, Natural or Vivid colour, a Gold look for dual-band, rotate buttons, and profiles and presets on finished pictures. **Editing:** Highlights brings back more in very bright areas, Shadows adapts to each photo, and Contrast keeps detail in whites and colour in sunsets, so **photos you have already edited can look slightly different**. **The Works** applies your style, straightens and adds a People mask to every photo. Presets now save panels you've reset, and no longer save Keystone. GPU (Smarter) Remove no longer leaves a faint ghost beside people, or graphics memory stuck after a failed removal, and on Linux it warns when the graphics card is short of memory. Canon mRAW files open correctly (#11). Closing no longer shows a Retouch saving message when there's nothing to save, and an occasional crash on closing is fixed on Linux. Timelapse (1.5, New Year's Eve) is still behind its access code, and the Android app is unchanged.
 - **2026-12-17 (v1.3.3, all desktop platforms):** New masks: **Luminosity**, **Colour**, **Object**, **People parts** (skin, hair, clothes and more) and **Sky**, and People and Parts masks can pick one person at a time. Drag outside a radial mask to rotate it. **Colour labels** (right-click or keys 6 to 9, with a filter). **Upscale** 1.5x / 2x from the right-click menu (RAW to linear DNG). The vignette follows the crop. Stepping quickly through big folders no longer fills the memory (fixes crashes on 16 GB machines), editing carries on with the processor when the graphics card runs out of memory, and there is an app log and a **Report a bug** button. Cull's magnifier loads full size as you move. Retouch no longer gets stuck on folder names with letters like Ç (#10). Mac: the Edit menu acts on photos (#8). **Coming soon:** Astrophotography (1.4, Christmas Eve) and Timelapse (1.5, New Year's Eve) are already inside, behind an access code for further testing and development.
 - **2026-12-05 (v1.3.2, all desktop platforms):** **Streaming** now has **Cull** as well as Edit: switch with Cull | Edit at the top, and the big photo takes the phone page's gestures (swipe between photos, pinch to zoom). **Paste** never locks editing: pasted photos update in the background, nearest first, and pasting with nothing to paste to says so. Masks, Remove, Patch and the Bokeh brush now show the photo as edited (crop, rotation, keystone). Only one photo tool is open at a time. Shift locks a linear gradient to 45° steps. Clone's Feather updates live. Bokeh: no dark block behind a near, see-through blur. Remove: no cyan flash while the brush works, and no words box on GPU (Smarter). Windows: GPU (Smarter) runs at 1024 px so it stays in the graphics card's memory (much faster).
@@ -118,7 +119,8 @@ unverified. That's expected, not a sign anything's wrong.
 ## Installing on Windows
 
 Works on Windows 10 and 11 (64-bit). Run the **setup .exe** (or the **.msi**, if you prefer
-it or install software for several people).
+it or install software for several people). On an older PC, use the setup: it
+checks the processor and installs **RapidOne Legacy** if it has no AVX2 (most from before about 2013).
 
 The installer isn't code-signed yet, so Windows may show **"Windows protected your PC"**.
 Click **More info**, then **Run anyway**.
@@ -190,6 +192,7 @@ app downloads folders to cull offline and syncs your stars and picks both ways.
   sessions are supported.
 - **Stretch**: background, deblur, noise, stars, colour and stretch, for broadband, dual-band and
   SHO data. StarNet 2 and GraXpert are optional downloads.
+  If you own RC Astro's XTerminator tools, they can be used here too.
 - **Edit**: a 32-bit layered TIFF with the nebula and stars on separate layers, and a 3D
   Fly-through video.
 
@@ -200,8 +203,6 @@ Photos never leave your home network.
 **Coming next**
 
 - Timelapse rendering with keyframes (1.5, New Year's Eve 2026)
-- Multi-face detection in Retouch
-- Liquify
 - Plugins: add your own tools
 
 **Future goals**

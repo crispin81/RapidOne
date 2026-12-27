@@ -74,6 +74,11 @@ pub struct ToolSettings {
     pub cal_blue_sat: f32,
     /// Per band (red .. magenta): hue, saturation, luminance, each -100..100.
     pub mixer: [[f32; 3]; 8],
+    /// 1: black and white (the BW button beside Definition). The colour goes after the Mixer's
+    /// Luminance, which so still makes each of the photo's own colours lighter or darker, and before
+    /// Curves and Grade, which can tone the grey picture. Vibrance, Saturation and the Mixer's Hue
+    /// and Saturation do nothing meanwhile (`RenderSettings::black_and_white`).
+    pub bw: f32,
     /// Point curves on 0..255 (Lightroom's units): RapidOne's Luminosity
     /// curve (brightness only, colour kept), the RGB curve, then red, green
     /// and blue. Empty = straight.
@@ -146,6 +151,7 @@ impl Default for ToolSettings {
             cal_blue_hue: 0.0,
             cal_blue_sat: 0.0,
             mixer: [[0.0; 3]; 8],
+            bw: 0.0,
             curve_luma: Vec::new(),
             curve_rgb: Vec::new(),
             curve_red: Vec::new(),
@@ -988,9 +994,15 @@ fn band_weights(hue: f32, width: f32, shift: &[f32; 8]) -> [f32; 8] {
     w
 }
 
+/// Black and white: the colour strength (HSV saturation on gamma-encoded ProPhoto) from which the Mixer's
+/// Luminance has its whole effect, easing in from none at a pure grey. Skin and skies are above or near it.
+pub(crate) const BW_FULL: f32 = 0.2;
+
 /// Everything prepared once per render for the display-side tools.
 pub struct Prepared {
     pub(crate) mixer: Option<[[f32; 3]; 8]>,
+    /// Black and white, between the Mixer and Curves (`ToolSettings::bw`).
+    pub(crate) bw: bool,
     /// Luminosity, RGB, red, green, blue.
     pub(crate) curves: Option<[Option<Curve>; 5]>,
     /// The parametric (region) curve, on gamma-2.2 ProPhoto.
@@ -1065,6 +1077,7 @@ impl Prepared {
                 }
                 m.iter().flatten().any(|&v| v != 0.0).then_some(m)
             },
+            bw: s.bw > 0.5,
             curves: curves.iter().any(Option::is_some).then_some(curves),
             parametric: parametric_curve(s),
             grade: (!s.grade.is_neutral()).then_some(s.grade),
@@ -1087,7 +1100,7 @@ impl Prepared {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.mixer.is_none() && self.curves.is_none() && self.parametric.is_none() && self.grade.is_none() && self.vignette == 0.0 && self.adaptive == 0.0
+        self.mixer.is_none() && !self.bw && self.curves.is_none() && self.parametric.is_none() && self.grade.is_none() && self.vignette == 0.0 && self.adaptive == 0.0
     }
 
     /// Applies Mixer, Curves, Grade and Vignette to a display-linear
@@ -1098,8 +1111,25 @@ impl Prepared {
 
     /// The Mixer alone (on a display-linear Rec.2020 colour).
     pub fn apply_mixer(&self, c: [f32; 3], ok: &Oklab) -> [f32; 3] {
-        let Some(mix) = &self.mixer else { return c };
-        self.mixer_with(c, ok, mix)
+        let mixed = self.mixer.as_ref().map_or(c, |mix| self.mixer_with(c, ok, mix));
+        if self.bw { self.black_and_white(c, mixed) } else { mixed }
+    }
+
+    /// Black and white: the grey of `mixed`, the colour `c` after the Mixer's Luminance. The grey is the
+    /// one Saturation -100 gives (`ColourAdjust::apply`, `sat_pp`): the luminance in ProPhoto.
+    ///
+    /// A near-neutral `c` takes only part of the Mixer's change (`BW_FULL`). Its hue is mostly noise, and the
+    /// Mixer moves pale whites a lot, which drew dark lines and speckle in white areas (a cup's rim with
+    /// Blue at -80, 24 Dec).
+    fn black_and_white(&self, c: [f32; 3], mixed: [f32; 3]) -> [f32; 3] {
+        let grey = |c: [f32; 3]| {
+            let p = apply3(&self.to_prophoto, c);
+            (0.2880 * p[0] + 0.7119 * p[1] + 0.0001 * p[2]).max(0.0)
+        };
+        let (before, after) = (grey(c), grey(mixed));
+        let e = apply3(&self.to_prophoto, c).map(|x| x.clamp(0.0, 1.0).powf(1.0 / 1.8));
+        let x = (rgb_to_hsv(e)[1] / BW_FULL).min(1.0);
+        [before + (after - before) * x * x * (3.0 - 2.0 * x); 3]
     }
 
     /// The Mixer with only some of its controls (`keep`: hue, saturation, luminance).
@@ -1108,7 +1138,15 @@ impl Prepared {
         self.mixer.as_ref().is_none_or(|mix| mix.iter().all(|band| (0..3).all(|k| !keep[k] || band[k] == 0.0)))
     }
 
+    /// Black and white goes with the Luminance, the last of them.
     pub fn apply_mixer_part(&self, c: [f32; 3], ok: &Oklab, keep: [bool; 3]) -> [f32; 3] {
+        if self.bw && keep[2] {
+            return self.black_and_white(c, self.mixer_part(c, ok, keep));
+        }
+        self.mixer_part(c, ok, keep)
+    }
+
+    fn mixer_part(&self, c: [f32; 3], ok: &Oklab, keep: [bool; 3]) -> [f32; 3] {
         let Some(mix) = &self.mixer else { return c };
         let part: [[f32; 3]; 8] = std::array::from_fn(|b| std::array::from_fn(|k| if keep[k] { mix[b][k] } else { 0.0 }));
         if part.iter().flatten().all(|&v| v == 0.0) {

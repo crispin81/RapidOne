@@ -3,9 +3,10 @@ import { createPortal } from "react-dom";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import VSlider from "./VSlider";
 import { PanelTitle } from "./BottomPanel";
-import { LINE_SLIDERS, NB_SLIDERS, PRESET_MIDS, STRETCH_CHOICES, STRETCH_GROUPS, STRETCH_NEUTRALS, STRETCH_PRESETS, STRETCH_SLIDERS, colourTypeOf, colourTypesFor, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "../stretch";
+import { RC_TOOLS, RcButton, RcConnectDialog } from "./RcAstro";
+import { LINE_SLIDERS, NB_SLIDERS, PRESET_MIDS, STRETCH_CHOICES, STRETCH_GROUPS, STRETCH_NEUTRALS, STRETCH_PRESETS, STRETCH_SLIDERS, colourTypeOf, colourTypesFor, keepRcTool, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "../stretch";
 import { nudge, panelKey, type SliderDef } from "../adjustments";
-import { astroDeblurReport, astroStretchStage, type DeblurReport, graxpertAccept, graxpertDecline, graxpertPrepare, graxpertStatus, onGraxpertDownload, onStarnetDownload, starnetAccept, starnetDecline, starnetPrepare, starnetStatus } from "../api";
+import { astroDeblurReport, astroStretchStage, type DeblurReport, graxpertAccept, graxpertDecline, graxpertPrepare, graxpertStatus, onGraxpertDownload, onStarnetDownload, rcastroStatus, type RcStatus, starnetAccept, starnetDecline, starnetPrepare, starnetStatus } from "../api";
 
 /**
  * Astro mode's Stretch panel (Chris, 1 Dec): Stretch shows Edit's own library view, filmstrip and viewer
@@ -34,10 +35,20 @@ interface ColourCtx {
   ha: boolean;
   lines: { oiii: string | null; sii: string | null } | null;
 }
+/** The groups RC Astro's tools can take over: which choice turns each on. */
+const RC_CHOICE = { Noise: "rcNoise", Stars: "rcStars", Deblur: "rcDeblur" } as const;
+type RcGroup = keyof typeof RC_CHOICE;
+/** RC Astro's sliders, and the ones of ours each takes the place of (hidden, never greyed; values kept). */
+const RC_SLIDERS: Record<string, string[]> = { Noise: ["rcNoiseStrength"], Deblur: ["rcBlurStars", "rcBlurHalos", "rcBlurNebula"] };
 // One Colour group (Chris, 10 Dec): Warmth and Tint always; then by type. HO: Ha, OIII and Vivid (the dual-band
 // method's). SHO, and Broadband with a set (Natural): each line's strength (SII's only with SII), Vivid for SHO's
 // gold and teal. Broadband with its Ha stack: Ha's amount; with OIII / SII stacks beside it: theirs.
-function shownSliders(group: string, ai: boolean, ctx: ColourCtx): string[] {
+function shownSliders(group: string, ai: boolean, ctx: ColourCtx, choices: StretchChoices): string[] {
+  const rc = RC_SLIDERS[group];
+  if (rc) {
+    if (choices[RC_CHOICE[group as RcGroup]]) return rc;
+    return (SLIDER_GROUP[group] ?? []).filter((id) => !rc.includes(id) && (AI_ONLY[id] ? ai : SIMPLE_ONLY[id] ? !ai : true));
+  }
   if (group === "Colour") {
     const { type, nb, ha, lines } = ctx;
     if (ctx.off) return [];
@@ -499,7 +510,7 @@ export default function StretchPanel({
   }, [starnetMissing, graxpert]);
   // Deblur's readout (Chris, 8 Dec): what it found on this stack, asked for each time a preview with Deblur
   // on has been made.
-  const deblurOn = (values.deblurStars ?? 0) > 0;
+  const deblurOn = !choices.rcDeblur && (values.deblurStars ?? 0) > 0;
   const [deblur, setDeblur] = useState<DeblurReport | null>(null);
   useEffect(() => {
     if (busy) return;
@@ -523,6 +534,36 @@ export default function StretchPanel({
     }
     onChange(next);
   };
+
+  // RC Astro's tools (Chris, 25 Dec), a group at a time: RC looks for the tool's licence on this computer and turns it
+  // on, or asks to connect it. RC again goes back to ours at once; neither tool's sliders are touched by the other's.
+  const [rcBusy, setRcBusy] = useState<RcGroup | null>(null);
+  const [rcAsk, setRcAsk] = useState<{ group: RcGroup; status: RcStatus } | null>(null);
+  const rcOn = (group: RcGroup) => {
+    const { values, choices, onChange, onChoices } = live.current;
+    // The first time, our strength carries over (the same 0..100), so the picture doesn't jump back to untreated.
+    const from = group === "Noise" ? (["noiseStrength", "rcNoiseStrength"] as const) : group === "Deblur" ? (["deblurStars", "rcBlurStars"] as const) : null;
+    if (from && RC_SLIDERS[group].every((id) => !values[id]) && (values[from[0]] ?? 0) > 0) onChange({ ...values, [from[1]]: values[from[0]] });
+    keepRcTool(RC_CHOICE[group], true);
+    onChoices({ ...choices, [RC_CHOICE[group]]: true });
+  };
+  const rcClick = (group: RcGroup) => {
+    if (rcBusy) return;
+    if (choices[RC_CHOICE[group]]) {
+      keepRcTool(RC_CHOICE[group], false);
+      onChoices({ ...choices, [RC_CHOICE[group]]: false });
+      return;
+    }
+    setRcBusy(group);
+    void rcastroStatus(RC_TOOLS[group].tool)
+      .catch((e): RcStatus => ({ state: "error", message: String(e), codeUrl: null }))
+      .then((status) => {
+        setRcBusy(null);
+        if (status.state === "ready") rcOn(group);
+        else setRcAsk({ group, status });
+      });
+  };
+  const rcButton = (group: RcGroup) => <RcButton group={group} on={Boolean(choices[RC_CHOICE[group]])} busy={rcBusy === group} onClick={() => rcClick(group)} />;
 
   // Right-click reset (as Edit's panels, Chris 7 Dec): the group's sliders back to neutral, and its choices.
   const resetGroup = (name: string) => {
@@ -569,6 +610,7 @@ export default function StretchPanel({
   const rows = types.length + 1;
   const colourCtx: ColourCtx = { type, off: colourOff, gold: choices.nbHubble !== false, nb: nbSet, ha: !nbSet && Boolean(choices.haPath ?? haFound), lines: nbSet ? null : linesFound };
   const shownPresets = STRETCH_PRESETS;
+  const starTool = choices.rcStars ? "StarXTerminator" : "StarNet 2";
   const groupChoices: Record<string, Choice[]> = {
     // Background (Chris, 9 Dec): GraXpert's gradient removal as a vertical On | Off switch (no strength:
     // GraXpert has none), Smoothing hidden. Keys N (on) and F (off).
@@ -679,9 +721,9 @@ export default function StretchPanel({
         label: "Separate\nstars",
         key: "R",
         tall: true,
-        title: "Separate stars: StarNet 2 separates the stars from the nebula, so the Stars sliders and Preview work on them apart. Off: no StarNet while you work. The move to Edit always separates them (star removal, StarNet 2)",
+        title: `Separate stars: ${starTool} separates the stars from the nebula, so the Stars sliders and Preview work on them apart. Off: no ${starTool} while you work. The move to Edit always separates them (star removal, ${starTool})`,
         on: Boolean(choices.removeStars),
-        run: () => (starnetReady || choices.removeStars ? onChoices({ ...choices, removeStars: !choices.removeStars }) : setAsk({ then: "removeStars" })),
+        run: () => (starnetReady || choices.rcStars || choices.removeStars ? onChoices({ ...choices, removeStars: !choices.removeStars }) : setAsk({ then: "removeStars" })),
       },
       { label: "Exact", key: "E", keyOnly: true, title: "Stars back by screen: as they were, cores never clip (screen blend)", on: choices.blend === "exact", run: () => onChoices({ ...choices, blend: "exact" }) },
       { label: "Soft", key: "O", keyOnly: true, title: "Stars back more gently over bright nebula", on: choices.blend === "soft", run: () => onChoices({ ...choices, blend: "soft" }) },
@@ -706,8 +748,8 @@ export default function StretchPanel({
     })),
   };
 
-  const live = useRef({ values, onChange: change, selected, held, groupChoices, choices, onChoices, single: false, ai: false, nb: null as NarrowbandSet | null, colour: { type: "broadband", nb: null, ha: false, lines: null } as ColourCtx });
-  live.current = { values, onChange: change, selected, held, groupChoices, choices, onChoices, single: true, ai: graxpert === "ready", nb: nbSet, colour: colourCtx };
+  const live = useRef({ values, onChange: change, selected, held, groupChoices, choices, onChoices, rcClick, single: false, ai: false, nb: null as NarrowbandSet | null, colour: { type: "broadband", nb: null, ha: false, lines: null } as ColourCtx });
+  live.current = { values, onChange: change, selected, held, groupChoices, choices, onChoices, rcClick, single: true, ai: graxpert === "ready", nb: nbSet, colour: colourCtx };
 
   // Edit's keys (the same scheme, so the app behaves one way everywhere).
   useEffect(() => {
@@ -739,8 +781,13 @@ export default function StretchPanel({
         setHeld({ id: HA_RANGE[e.code], code: e.code });
         return;
       }
+      if (e.code === "KeyX" && L.selected && L.selected in RC_CHOICE) {
+        e.preventDefault();
+        L.rcClick(L.selected as RcGroup);
+        return;
+      }
       if (e.code.startsWith("Key") && L.selected) {
-        const id = shownSliders(L.selected, L.ai, L.colour).find((s) => DEFS[s].code === e.code);
+        const id = shownSliders(L.selected, L.ai, L.colour, L.choices).find((s) => DEFS[s].code === e.code);
         if (id) {
           e.preventDefault();
           setHeld({ id, code: e.code });
@@ -805,7 +852,7 @@ export default function StretchPanel({
     };
   }, [active]);
 
-  const lit = selected ?? (held ? (shownSliders("Colour", false, colourCtx).includes(held.id) ? "Colour" : (STRETCH_GROUPS.find((g) => g.sliders.some((d) => d.id === held.id))?.name ?? null)) : null);
+  const lit = selected ?? (held ? (shownSliders("Colour", false, colourCtx, choices).includes(held.id) ? "Colour" : (STRETCH_GROUPS.find((g) => g.sliders.some((d) => d.id === held.id))?.name ?? null)) : null);
   // A click anywhere in a group selects it (as Shift + its letter); a click on the lit group's title leaves it.
   const pick = (name: string) => (e: React.PointerEvent) => {
     const onTitle = (e.target as HTMLElement).closest(".panel__title");
@@ -831,7 +878,7 @@ export default function StretchPanel({
   );
   const sliders = (name: string) => (
     <div className="panel__sliders">
-      {shownSliders(name, graxpert === "ready", colourCtx).map((id) => {
+      {shownSliders(name, graxpert === "ready", colourCtx, choices).map((id) => {
         const def = DEFS[id];
         const slider = (
           <VSlider
@@ -898,12 +945,14 @@ export default function StretchPanel({
         </section>
         <section className={groupClass("Noise")} data-group="Noise" onPointerDown={pick("Noise")} onContextMenu={menuOn("Noise")}>
           <PanelTitle name="Noise" />
+          {rcButton("Noise")}
           <div className="stretch-body">
             {sliders("Noise")}
           </div>
         </section>
         <section className={groupClass("Stars")} data-group="Stars" onPointerDown={pick("Stars")} onContextMenu={menuOn("Stars")}>
           <PanelTitle name="Stars" />
+          {rcButton("Stars")}
           <div className="stretch-body">
             <div className="stretch-side">
               {buttons("Stars")}
@@ -949,9 +998,11 @@ export default function StretchPanel({
                     {keyed(c.label, c.key)}
                   </button>
                 ))}
-              <span className="stack-go__note">StarNet 2, starnetastro.com</span>
+              <span className="stack-go__note">{choices.rcStars ? "StarXTerminator, rc-astro.com" : "StarNet 2, starnetastro.com"}</span>
             </div>
-            {/* Speed | Accuracy (Chris, 8 Dec): Edit's RAW | Creative switch, reading bottom to top, Speed first. */}
+            {/* Speed | Accuracy (Chris, 8 Dec): Edit's RAW | Creative switch, reading bottom to top, Speed first. StarNet's own
+                modes, so not there with StarXTerminator. */}
+            {!choices.rcStars && (
             <div className="panel-switch-col stack-frames-switch">
               <div className="modeswitch panel-switch" role="tablist" aria-label="Star removal: speed or accuracy">
                 <span className="modeswitch__slider" style={{ transform: `translateY(${choices.starnetAccuracy ? 0 : 100}%)` }} aria-hidden="true" />
@@ -976,11 +1027,13 @@ export default function StretchPanel({
                 })}
               </div>
             </div>
+            )}
             {sliders("Stars")}
           </div>
         </section>
         <section className={groupClass("Deblur")} data-group="Deblur" onPointerDown={pick("Deblur")} onContextMenu={menuOn("Deblur")}>
           <PanelTitle name="Deblur" />
+          {rcButton("Deblur")}
           <div className="stretch-body">
             {/* What it measured, left of the sliders (never above them: the panel keeps Edit's height). */}
             {deblurOn && deblur && !deblur.error && (
@@ -1107,7 +1160,7 @@ export default function StretchPanel({
             className="stack-go__button stack-go__button--edit"
             onClick={() => {
               // StarNet 2 is compulsory (Chris, 6 Dec): without it, its question again (or why it can't).
-              if (starnetReady) onToEdit();
+              if (starnetReady || choices.rcStars) onToEdit();
               else if (starnetUnsupported) setNote("StarNet 2 has no version for this kind of computer, so Stretch can't finish here.");
               else setStarnetAsk(true);
             }}
@@ -1120,6 +1173,17 @@ export default function StretchPanel({
           <span className="stack-go__note">{rendering ? "rendering…" : "finish the look"}</span>
         </section>
       </div>
+      {rcAsk && (
+        <RcConnectDialog
+          group={rcAsk.group}
+          first={rcAsk.status}
+          onReady={() => {
+            rcOn(rcAsk.group);
+            setRcAsk(null);
+          }}
+          onClose={() => setRcAsk(null)}
+        />
+      )}
       {ask && graxpert !== "unknown" && (starnetMissing || graxpert === "not-installed") && (
         <HelpersDialog
           helpers={[...(starnetMissing ? [STARNET] : []), ...(graxpert === "not-installed" ? [GRAXPERT] : [])]}

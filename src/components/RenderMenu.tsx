@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, X } from "lucide-react";
 import { renderStatus, setRenderMode, type RenderMode, type RenderStatus } from "../api";
+import { isStreaming } from "../streamHost";
 
 /** The saved Render setting (Auto unless the user chose otherwise). */
 const RENDER_MODE_KEY = "rapidone.renderMode";
@@ -12,7 +13,8 @@ const MODES: { mode: RenderMode; label: string; help: string }[] = [
   { mode: "cpu", label: "CPU", help: "The processor only" },
 ];
 
-/** The saved setting, applied as the app starts (the engine starts on Auto). */
+/** The saved setting, applied as the app starts. Always sent, Auto too: the engine keeps it for the next
+ *  launch, and the first time waits to hear it before it touches the graphics card. */
 export function applySavedRenderMode() {
   let saved: string | null = null;
   try {
@@ -20,7 +22,9 @@ export function applySavedRenderMode() {
   } catch {
     saved = null;
   }
-  if (saved === "gpu" || saved === "cpu") void setRenderMode(saved).catch(() => undefined);
+  // (A streamed tablet's Auto isn't the computer's setting.)
+  if (isStreaming && saved !== "gpu" && saved !== "cpu") return;
+  void setRenderMode(saved === "gpu" || saved === "cpu" ? saved : "auto", true).catch(() => undefined);
 }
 
 /**
@@ -137,6 +141,9 @@ export default function RenderMenu({ retouch = false }: { retouch?: boolean }) {
           <div className="render-menu__status">
             {status?.adapter ? <>Graphics card: {status.adapter}</> : mode === "cpu" ? <>Rendering on the processor</> : <>No graphics card found yet</>}
             {mode !== "cpu" && status?.note && <div className="render-menu__note">{status.note}</div>}
+            {mode !== "cpu" && status?.skipped && (
+              <div className="render-menu__note">{status.skipped} Choose GPU above to try it again.</div>
+            )}
           </div>
         </div>
       )}

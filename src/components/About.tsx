@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { APP_NAME } from "../appName";
 import { Coffee, Globe, X } from "lucide-react";
 import { openExternal } from "../openExternal";
 import aboutPhoto from "../assets/about.jpg";
@@ -87,6 +88,8 @@ const PARTS: Part[] = [
         items: [
           { name: "BiRefNet HR", licence: "MIT", does: "Finds the subject, for backdrop smoothing and the Neck, Body and Clothes tools", url: "https://huggingface.co/ZhengPeng7/BiRefNet_HR" },
           { name: "MediaPipe Face Landmarker", licence: "Apache-2.0", does: "Finds faces, eyes and lips for the Skin, Eyes, Mouth and Dodge & Burn tools", url: "https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker" },
+          { name: "MediaPipe Hand Landmarker", licence: "Apache-2.0", does: "Finds hands and fingers for the Hands tools", url: "https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker" },
+          { name: "tinylens face, hand and person detector", licence: "Apache-2.0", does: "Finds hands partly covered or out of the photo, for the Hands tools", url: "https://huggingface.co/tinylens/face-hand-person-detector-base" },
           { name: "MediaPipe Multi-class Selfie Segmentation", licence: "Apache-2.0", does: "Tells skin from clothing, for the Neck, Body and Clothes tools", url: "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter" },
         ],
       },
@@ -95,7 +98,7 @@ const PARTS: Part[] = [
         items: [
           { name: "PyTorch", licence: "BSD-3-Clause", does: "Runs the AI models (on the CPU; a Mac's own graphics)", url: "https://pytorch.org" },
           { name: "OpenCV", licence: "Apache-2.0", does: "The retouching itself: blurs, blends, warps", url: "https://opencv.org" },
-          { name: "MediaPipe", licence: "Apache-2.0", does: "Runs the face and selfie models", url: "https://ai.google.dev/edge/mediapipe" },
+          { name: "MediaPipe", licence: "Apache-2.0", does: "Runs the face, hand and selfie models", url: "https://ai.google.dev/edge/mediapipe" },
           { name: "NumPy", licence: "BSD-3-Clause", does: "The maths on every pixel", url: "https://numpy.org" },
           { name: "LibRaw (rawpy)", licence: "LGPL-2.1 / CDDL (rawpy: MIT)", does: "Opens RAW files", url: "https://www.libraw.org" },
           { name: "kornia, timm, einops", licence: "Apache-2.0 / Apache-2.0 / MIT", does: "Parts of the subject model", url: "https://github.com/kornia/kornia" },
@@ -129,6 +132,7 @@ const PARTS: Part[] = [
         items: [
           { name: "StarNet 2 (version 2.6.2), by Mikita Misiura", licence: "Its own licence, shown in full for acceptance before it installs", does: "Separates the stars from the nebula in Stretch. Downloaded from its official site and run as its own program; not part of RapidOne", url: "https://www.starnetastro.com" },
           { name: "GraXpert (version 4.0.0), by the GraXpert Development Team", licence: "GPL-3.0; its Background Extraction and Denoising AI models CC BY-NC-SA 4.0. All three licences are shown before it installs", does: "Takes out the background gradient and the noise in Stretch. Downloaded from its official releases and run as its own program; not part of RapidOne", url: "https://github.com/Dark-Matters-Astro/GraXpert" },
+          { name: "BlurXTerminator, NoiseXTerminator and StarXTerminator, by Russell Croman (RC Astro)", licence: "Paid, under RC Astro's own licence. You buy and install them yourself; RapidOne neither includes nor downloads them", does: "Take over Deblur, Noise and star separation in Stretch when you turn on RC there with your own licence. Run as their own program; not part of RapidOne", url: "https://www.rc-astro.com" },
         ],
       },
     ],
@@ -224,7 +228,7 @@ export default function About({ onClose }: { onClose: () => void }) {
         </div>
         <div className="about-box__text">
           <h2>
-            RapidOne {version && <span className="about-box__version">v{version}</span>}
+            {APP_NAME} {version && <span className="about-box__version">v{version}</span>}
           </h2>
           <p>
             A RAW editor for photographers, with culling and retouching built in, made by Chris Cork, a wedding and

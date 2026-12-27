@@ -30,6 +30,7 @@ pub mod colournoise;
 pub mod defringe;
 pub mod denoise;
 pub mod depth;
+pub mod depthhold;
 pub mod edges;
 pub mod fusion;
 pub mod hq;
@@ -112,6 +113,15 @@ pub fn run() {
             {
                 crate::applog::line("app", "Note: the log isn't in Tauri's log folder (identifier changed?).");
             }
+            // RapidOne Legacy on a processor that doesn't need it (a newer PC since): say how to switch.
+            #[cfg(all(feature = "legacy", target_arch = "x86_64"))]
+            if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2") {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message("This PC can run the standard version of RapidOne, which has faster AI tools.\n\nTo switch, download RapidOne and run its installer again. Your photos, edits and settings stay as they are.")
+                    .title("RapidOne Legacy")
+                    .show(|_| {});
+            }
             // Linux: the page's own process ending (the window then goes blank) is said in the log.
             crate::applog::watch_web_process(app);
             // Freed memory back to the system every half minute (memtrim.rs, Linux).
@@ -120,10 +130,19 @@ pub fn run() {
             crate::memguard::start(app.handle().clone());
             // Touchpad pinch zooms the photo, not the whole interface (pinch.rs, Linux).
             crate::pinch::start(app);
-            // Renders on the GPU when there's a usable one (the Render setting, gpu.rs; the page
-            // sets the user's choice as it starts), its shader built in the background now.
-            crate::gpu::set_mode(crate::gpu::RenderMode::Auto);
-            crate::gpu::warm_up();
+            // Renders on the GPU when there's a usable one (the Render setting, gpu.rs), its shader built
+            // in the background now. Windows and Linux: after a helper has tried the graphics driver, and
+            // not at all if the setting is CPU (gpu/check.rs); not known yet (the first launch of a
+            // version that keeps it), the page says it as it loads. A Mac starts at once, as it always
+            // has, and the page sets the user's choice.
+            let mode = if cfg!(target_os = "macos") { Some(crate::gpu::RenderMode::Auto) } else { crate::gpu::check::begin() };
+            crate::gpu::set_mode(mode.unwrap_or(crate::gpu::RenderMode::Auto));
+            if let Some(mode) = mode {
+                crate::gpu::check::set_launched(mode);
+                if mode != crate::gpu::RenderMode::Cpu {
+                    crate::gpu::warm_up();
+                }
+            }
             // The title bar's GPU button hears when renders move between the GPU and the CPU.
             let handle = app.handle().clone();
             crate::gpu::on_change(move |status| {
@@ -185,6 +204,10 @@ pub fn run() {
             stretch::graxpert_accept,
             stretch::graxpert_decline,
             stretch::astro_deblur_report,
+            stretch::rcastro::rcastro_status,
+            stretch::rcastro::rcastro_check,
+            stretch::rcastro::rcastro_connect,
+            stretch::rcastro::rcastro_pick,
             commands::cancel_scan,
             commands::get_full_preview,
             commands::add_photo,
@@ -256,6 +279,7 @@ pub fn run() {
             commands::find_objects,
             commands::prepare_find,
             commands::removal_hold,
+            commands::creative_hold,
             commands::removal_modes,
             commands::free_remove_gpu,
             commands::gpu_remove_try_anyway,

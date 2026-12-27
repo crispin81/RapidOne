@@ -46,6 +46,7 @@ const rawThumb = (photo?: PhotoInfo) => photo?.thumbBase64.replace(/^data:image\
  */
 export function useExport({
   photoOf,
+  timeOf,
   ensureEdit,
   settingsFor,
   layersFor,
@@ -53,6 +54,8 @@ export function useExport({
   startFolder,
 }: {
   photoOf: (path: string) => PhotoInfo | undefined;
+  /** When the photo was taken, for the export order (a retouched TIFF: when its original was). */
+  timeOf: (path: string) => number;
   /** Makes sure the photo's saved edit is loaded (resolves when it is). */
   ensureEdit: (path: string) => Promise<void>;
   /** The engine settings for the photo's loaded edit. */
@@ -111,7 +114,7 @@ export function useExport({
   useEffect(() => {
     if (!paths || started) return;
     let stale = false;
-    const sources = paths.map((path) => ({ path, timestampMs: photoOf(path)?.timestampMs ?? 0 }));
+    const sources = paths.map((path) => ({ path, timestampMs: timeOf(path) }));
     exportPlan(sources, naming, folder, format)
       .then((p) => {
         if (stale) return;
@@ -124,7 +127,7 @@ export function useExport({
     return () => {
       stale = true;
     };
-  }, [paths, started, naming, folder, format, photoOf, onFinished]);
+  }, [paths, started, naming, folder, format, photoOf, timeOf, onFinished]);
 
   const openFor = useCallback((photos: { selected: string[]; all: string[] }) => {
     if (photos.selected.length === 0 && photos.all.length === 0) return;

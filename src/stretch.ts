@@ -112,6 +112,19 @@ export const STRETCH_GROUPS: SliderGroup[] = [
         min: -100, max: 100, lowest: 0, neutral: 0, step: 1, coarseStep: 10,
         tooltip: "Tightens the stars: each one is measured and squeezed towards a small round star (drawn-out stars come out round too), its light kept. Works on the separated stars, after Noise and Stars, so it needs StarNet. 0: off (star deconvolution: Moffat PSF fitted per star, effective PSF)",
       }),
+      // BlurXTerminator's (RC on, Chris 25 Dec), in place of ours. Its own values, so going back finds ours as left.
+      d("rcBlurStars", "Stars", "KeyS", {
+        min: -100, max: 100, lowest: 0, neutral: 0, step: 1, coarseStep: 10,
+        tooltip: "BlurXTerminator: how much the stars are sharpened. 0: not at all (Sharpen Stars, 0 to 0.7)",
+      }),
+      d("rcBlurHalos", "Halos", "KeyH", {
+        min: -100, max: 100, neutral: 0, step: 1, coarseStep: 10,
+        tooltip: "BlurXTerminator: the glow round the stars. 0 as it is; up bigger, down smaller (Adjust Star Halos, -0.5 to 0.5)",
+      }),
+      d("rcBlurNebula", "Nebula", "KeyN", {
+        min: -100, max: 100, lowest: 0, neutral: 0, step: 1, coarseStep: 10,
+        tooltip: "BlurXTerminator: how much everything but the stars is sharpened (nebula, galaxies). 0: not at all (Sharpen Nonstellar, 0 to 1)",
+      }),
     ],
   },
   {
@@ -124,6 +137,10 @@ export const STRETCH_GROUPS: SliderGroup[] = [
       d("noiseStrength", "Strength", "KeyS", {
         min: -100, max: 100, lowest: 0, neutral: 0, step: 1, coarseStep: 10,
         tooltip: "GraXpert's AI denoising: how strongly the noise is taken out (0: off) (AI denoising, GraXpert)",
+      }),
+      d("rcNoiseStrength", "Strength", "KeyS", {
+        min: -100, max: 100, lowest: 0, neutral: 0, step: 1, coarseStep: 10,
+        tooltip: "NoiseXTerminator: how strongly the noise is taken out. 0: off (Denoise, 0 to 1)",
       }),
     ],
   },
@@ -327,6 +344,10 @@ export interface StretchChoices {
    * (`colourTypeOf`). A single colour file as SHO is one already mapped (SII red, Ha green, OIII blue).
    */
   colourType?: ColourType;
+  /** RC Astro's tool in place of ours, per group (Chris, 25 Dec); off to start, off again goes back to ours. */
+  rcNoise?: boolean;
+  rcStars?: boolean;
+  rcDeblur?: boolean;
   /** Quarter turns clockwise, 0..3 (the top bar's rotate buttons, Chris 22 Dec), as Edit's crop `quarter`; unset: 0. */
   quarter?: number;
 }
@@ -420,6 +441,29 @@ export const STRETCH_CHOICES: StretchChoices = {
   // on StarNet while the early steps are set; the type (Broadband | HO | SHO) and look are kept for when it's on.
   colourOff: true,
 };
+
+const RC_KEPT = "rapidone.rcTools";
+type RcTools = Pick<StretchChoices, "rcNoise" | "rcStars" | "rcDeblur">;
+
+/** The RC buttons as last pressed on this computer: how a stack without settings of its own starts (Chris, 26 Dec: "new stacks
+ *  remember the button status"). None pressed yet: all off. */
+export function lastRcTools(): RcTools {
+  try {
+    const k = JSON.parse(localStorage.getItem(RC_KEPT) ?? "{}") ?? {};
+    return { rcNoise: k.rcNoise === true, rcStars: k.rcStars === true, rcDeblur: k.rcDeblur === true };
+  } catch {
+    return { rcNoise: false, rcStars: false, rcDeblur: false };
+  }
+}
+
+/** Remembers one RC button just pressed (the others as they were last pressed, whatever an older stack open now has). */
+export function keepRcTool(tool: keyof RcTools, on: boolean): void {
+  try {
+    localStorage.setItem(RC_KEPT, JSON.stringify({ ...lastRcTools(), [tool]: on }));
+  } catch {
+    // Nowhere to keep it: only this stack has it.
+  }
+}
 
 /** Everything the Rust side's Stretch takes (`stretch.rs`, `StretchParams`). */
 /**
@@ -592,7 +636,14 @@ export function stretchParams(
     // GraXpert's denoise runs only with some strength (0: off); the Rust side uses GraXpert only when installed.
     noiseAi: c.noiseAi !== false && v("noiseStrength") > 0,
     noiseStrength: v("noiseStrength"),
-    deblurStars: v("deblurStars"),
+    deblurStars: c.rcDeblur ? 0 : v("deblurStars"),
+    rcNoise: Boolean(c.rcNoise),
+    rcNoiseStrength: v("rcNoiseStrength"),
+    rcStars: Boolean(c.rcStars),
+    rcDeblur: Boolean(c.rcDeblur),
+    rcBlurStars: v("rcBlurStars"),
+    rcBlurHalos: v("rcBlurHalos"),
+    rcBlurNebula: v("rcBlurNebula"),
     // Only when the stars are separated (Chris, 9 Dec): hidden stars (Preview off) with Separate stars off
     // ran StarNet before that step.
     // With colour on, HO and SHO always separate them (Chris, 10 Dec): their colour needs StarNet's starless copy

@@ -60,6 +60,9 @@ fn apply_linux_webkit_workarounds() {
 }
 
 fn main() {
+    // Started by RapidOne itself to try the graphics card: it does that and ends here (gpu/check.rs).
+    rapidone_lib::gpu::check::helper_main();
+
     #[cfg(target_os = "linux")]
     apply_linux_webkit_workarounds();
 

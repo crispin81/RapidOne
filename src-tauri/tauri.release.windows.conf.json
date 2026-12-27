@@ -10,6 +10,7 @@
     },
     "windows": {
       "nsis": {
+        "installerHooks": "installer/legacy.nsh",
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/installer/nsis-header.bmp",
         "sidebarImage": "icons/installer/nsis-sidebar.bmp"

@@ -1708,6 +1708,89 @@ button.grade__range:not(:disabled):hover {
   color: #05080c;
 }
 
+/* Black and white (Chris, 24 Dec): split corner to corner, a black B on the white half and a white W on
+   the black half, in the group's top right corner. On: an accent ring. The row keeps the height the other
+   groups' small buttons give theirs, so the sliders line up with them. */
+.panel__title-row--bw {
+  min-height: 18px;
+}
+.panel__title-row--bw .panel__title {
+  margin: 0;
+}
+.mini-btn.bw-btn,
+.mini-btn.bw-btn:hover {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: linear-gradient(to bottom right, #fff 50%, #000 50%) padding-box;
+}
+.bw-btn span {
+  position: absolute;
+  top: 1px;
+  left: 2px;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 8px;
+  color: #000;
+}
+/* Its key in the group: underlined, as the groups' own letters are. */
+.bw-btn .bw-btn__key {
+  top: 0;
+  box-shadow: 0 1px 0 #000;
+}
+.bw-btn span + span {
+  inset: auto 1px 1px auto;
+  color: #fff;
+}
+.mini-btn.bw-btn--on,
+.mini-btn.bw-btn--on:not(:disabled):hover {
+  border-color: rgb(var(--c-accent)) !important; /* over the app-wide orange hover, so On still shows under the pointer */
+  box-shadow: 0 0 0 1px rgb(var(--c-accent)), 0 0 8px 2px rgba(var(--c-accent), 0.7);
+}
+.mini-btn.bw-btn--on:not(:disabled):hover {
+  box-shadow: 0 0 0 1px rgb(var(--c-accent)), 0 0 9px 3px rgba(var(--c-hot), 0.8);
+}
+
+/* RC Astro's tool in place of ours (Chris, 25 Dec): the BW button's size and place, in the group's top right corner.
+   Noise and Deblur are narrow: their titles leave room for it. */
+.stretch-panel [data-group="Noise"] .panel__title,
+.stretch-panel [data-group="Deblur"] .panel__title {
+  margin-right: 18px;
+}
+.mini-btn.rc-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 9px;
+}
+/* Dull while the group is on RapidOne's own tool (still pressable), lit while it's on RC Astro's (Chris, 25 Dec). */
+.mini-btn.rc-btn:not(.mini-btn--on, :hover, :focus-visible) {
+  color: #7d8188;
+  border-color: #3a3d43;
+}
+/* Gold with the theme's teal glowing round it (Chris). */
+.mini-btn.rc-btn.mini-btn--on {
+  box-shadow: 0 0 2px 1px rgba(var(--c-hot), 0.75), 0 0 7px 2px rgba(var(--c-hot), 0.5);
+}
+.mini-btn.rc-btn.mini-btn--on:hover {
+  color: #05080c !important; /* over the app-wide pale hover text, unreadable on gold */
+}
+
+.rc-connect__said {
+  opacity: 0.75;
+}
+
 /* Keep the measuring button visible (not faded like the other disabled one). */
 .mini-btn--busy:disabled {
   opacity: 1;
@@ -3393,6 +3476,28 @@ button:not(:disabled):hover {
   animation: handback-sweep 1.2s linear infinite;
 }
 
+/* No measurable progress at all (the graphics card's test): the filled part travels along the bar, and
+   the label is never cut short. */
+.titlebar__scan--testing .handback-progress__bar {
+  overflow: hidden;
+}
+.titlebar__scan--testing .handback-progress__fill {
+  animation: titlebar-travel 1.6s linear infinite;
+}
+.titlebar__scan--testing .titlebar__scan-label {
+  flex: none;
+  max-width: none;
+}
+
+@keyframes titlebar-travel {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(286%);
+  }
+}
+
 @keyframes handback-sweep {
   from {
     background-position: -40% 0;
@@ -4491,6 +4596,12 @@ button:not(:disabled):hover {
   .titlebar__scan .titlebar__scan-label,
   .titlebar__scan .handback-progress__bar {
     display: none;
+  }
+  /* The graphics card's test has no count to keep: its label and bar stay, and there's room for both at the
+     smallest window (only seen on Windows and Linux). */
+  .titlebar__scan.titlebar__scan--testing .titlebar__scan-label,
+  .titlebar__scan.titlebar__scan--testing .handback-progress__bar {
+    display: block;
   }
 }
 

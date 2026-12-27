@@ -44,7 +44,7 @@
 use crate::edges::EdgeMaps;
 use crate::gradient::Grid;
 use crate::pipeline::SceneImage;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// MoGe-2 ViT-S: the CPU model, 1800 tokens (its suggested range is 1200..2500).
 const VITS: &str = "moge-2-vits-normal.onnx";
@@ -55,8 +55,8 @@ const TOKENS_VITB: i64 = 2500;
 /// The models' patch size: both sides of the picture are multiples of it.
 const PATCH: usize = 14;
 
-/// Which model ran, on what, for notes and `scene_info`.
-static EP: OnceLock<String> = OnceLock::new();
+/// The scene model, let go of when it isn't needed (`depthhold`).
+static CHOICE: crate::depthhold::Held<SceneModel> = crate::depthhold::Held::new();
 
 /// The Depth quality setting (the app's, persisted in its own settings): Standard is MoGe-2 alone;
 /// High adds Depth Anything 3 Mono-Large's detail, fitted to MoGe's metric distance, when that
@@ -135,48 +135,53 @@ impl SceneModel {
     }
 }
 
-/// The session, built once: ViT-B on a graphics card, else ViT-S on the CPU (or without MoGe at
+/// The session, built when needed: ViT-B on a graphics card, else ViT-S on the CPU (or without MoGe at
 /// all: `None`, and the depth map falls back to Depth Anything).
-fn choice() -> Option<&'static SceneModel> {
-    static CHOICE: OnceLock<Option<SceneModel>> = OnceLock::new();
-    CHOICE
-        .get_or_init(|| {
-            let env = crate::mask::ort_env()?;
-            // RAPIDONE_SCENE_CPU=1 (or the depth map's own switch): as a machine without a
-            // graphics card would (testing).
-            let cpu_only = std::env::var("RAPIDONE_SCENE_CPU").is_ok() || std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
-            #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
-            if !cpu_only {
-                if let Some(path) = crate::mask::find_model(VITB) {
-                    // Probed at the shape a 3:2 photo gets, which is what most runs are.
-                    let (w, h) = model_size(3, 2, TOKENS_VITB as usize);
-                    let probe = || run_args(w, h, TOKENS_VITB);
-                    // A generous warm-up limit: ViT-B is a big model, and this is only here to
-                    // drop a card that is hopeless rather than merely slow (the CPU fallback is
-                    // the small model, which a slow card would beat anyway).
-                    if let Some((session, device)) = crate::ortgpu::fastest_with(env, &path, 2.0, |s| run_with(s, &probe()).is_some()) {
-                        let ep = crate::ortgpu::ep_name(device);
-                        let _ = EP.set(ep.clone());
-                        return Some(SceneModel { session: Mutex::new(session), tokens: TOKENS_VITB, model: "MoGe-2 ViT-B", ep });
-                    }
+fn choice() -> Option<Arc<SceneModel>> {
+    crate::depthhold::used();
+    CHOICE.get(|| {
+        let env = crate::mask::ort_env()?;
+        // RAPIDONE_SCENE_CPU=1 (or the depth map's own switch): as a machine without a
+        // graphics card would (testing).
+        let cpu_only = std::env::var("RAPIDONE_SCENE_CPU").is_ok() || std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
+        #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+        if !cpu_only {
+            if let Some(path) = crate::mask::find_model(VITB) {
+                // Probed at the shape a 3:2 photo gets, which is what most runs are.
+                let (w, h) = model_size(3, 2, TOKENS_VITB as usize);
+                let probe = || run_args(w, h, TOKENS_VITB);
+                // A generous warm-up limit: ViT-B is a big model, and this is only here to
+                // drop a card that is hopeless rather than merely slow (the CPU fallback is
+                // the small model, which a slow card would beat anyway).
+                // Off the card if it's idle there: both may not fit (24 Dec, 14:11: out of memory).
+                crate::gpumax::unload();
+                if let Some((session, device)) = crate::ortgpu::fastest_with(env, &path, 2.0, |s| run_with(s, &probe()).is_some()) {
+                    let ep = crate::ortgpu::ep_name(device);
+                    return Some((SceneModel { session: Mutex::new(session), tokens: TOKENS_VITB, model: "MoGe-2 ViT-B", ep: ep.clone() }, ep));
                 }
             }
-            let path = crate::mask::find_model(VITS)?;
-            let _ = EP.set("CPU".to_string());
-            Some(SceneModel { session: Mutex::new(crate::ortgpu::build(env, &path, None)?), tokens: TOKENS_VITS, model: "MoGe-2 ViT-S", ep: "CPU".to_string() })
-        })
-        .as_ref()
+        }
+        let path = crate::mask::find_model(VITS)?;
+        Some((SceneModel { session: Mutex::new(crate::ortgpu::build(env, &path, None)?), tokens: TOKENS_VITS, model: "MoGe-2 ViT-S", ep: "CPU".to_string() }, "CPU".to_string()))
+    })
 }
 
-/// Whether either MoGe model is installed (and runs: the session is built and kept).
+/// Lets go of the model if it's on the graphics card (`depthhold`).
+pub fn release() -> bool {
+    CHOICE.release()
+}
+
+/// Whether either MoGe model is installed (and runs: the session is built the first time).
 pub fn available() -> bool {
-    choice().is_some()
+    CHOICE.ep().is_some() || choice().is_some()
 }
 
 /// What the scene model runs on ("CPU", or the graphics card's provider), once set up.
 pub fn execution_provider() -> &'static str {
-    let _ = choice();
-    EP.get().map_or("CPU", |s| s.as_str())
+    if CHOICE.ep().is_none() {
+        let _ = choice();
+    }
+    CHOICE.ep().unwrap_or("CPU")
 }
 
 /// The model that ran ("MoGe-2 ViT-S", or "MoGe-2 ViT-B").

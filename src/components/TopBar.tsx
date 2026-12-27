@@ -48,6 +48,8 @@ interface Props {
   onCrop: () => void;
   /** The Remove tool is open. */
   removing: boolean;
+  /** The panels are on Creative: Remove is greyed out. */
+  removeOff: boolean;
   onRemove: () => void;
   /** Patch (Heal / Clone) open. */
   patching: boolean;
@@ -100,6 +102,7 @@ export default function TopBar({
   cropping,
   onCrop,
   removing,
+  removeOff,
   onRemove,
   patching,
   onPatch,
@@ -302,8 +305,8 @@ export default function TopBar({
           type="button"
           className={removing ? "is-on" : undefined}
           onClick={onRemove}
-          disabled={!homeEnabled && !removing}
-          title={keyLabel("Erase (E): drag a box round an object, say what it is (optional), Enter; B: brush instead. Ctrl+E: remove by words. E or Esc: done")}
+          disabled={removeOff || (!homeEnabled && !removing)}
+          title={removeOff ? "Remove is off in Creative: switch to RAW to use it" : keyLabel("Erase (E): drag a box round an object, say what it is (optional), Enter; B: brush instead. Ctrl+E: remove by words. E or Esc: done")}
           aria-label="Remove"
         >
           <Eraser size={14} /> <span className="topbar__label">Remove</span>

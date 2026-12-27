@@ -83,6 +83,12 @@ if [[ "$target" == *windows-msvc ]]; then
   [ -n "$dml" ] || { echo "DirectML.dll not found in ort's cache ($ort_cache): run a cargo build first" >&2; exit 1; }
   cp "$dml" src-tauri/windows-lib/
   echo "DirectML from $dml"
+  # RapidOne Legacy and the processor check, which setup.exe carries (src-tauri/installer/legacy.nsh). Built before
+  # the standard app, from the same code: both go through dist/, and the standard build must be the last to write it.
+  [ -n "${RAPIDONE_LEGACY_ORT:-}" ] || { echo "Set RAPIDONE_LEGACY_ORT to the folder with RapidOne Legacy's onnxruntime.lib (scripts/build-legacy.sh says how it's made)" >&2; exit 1; }
+  rm -rf src-tauri/windows-legacy
+  scripts/build-cpucheck.sh
+  scripts/build-legacy.sh "$RAPIDONE_LEGACY_ORT"
 fi
 
 # Apple Silicon: ONNX Runtime's WebGPU library (libwebgpu_dawn.dylib; depth, Creative and GPU (Smarter) run

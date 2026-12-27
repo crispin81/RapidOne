@@ -431,18 +431,19 @@ fn contrast_at(c0: vec3f, amount: f32, key: f32) -> vec3f {
 
 // pipeline::contrast_and_tone
 fn contrast_and_tone(lit: vec3f, s: Tone, offset: f32, key: f32, span: f32) -> vec3f {
+    // The sliders before Contrast and after it (all at 0: `tone_bands_span` changes nothing).
+    var before = Tone(s.contrast, 0.0, 0.0, 0.0, 0.0);
+    var after = s;
     if P(T_CONTRAST_AFTER_TONE) > 1.5 {
-        var wb = s;
-        wb.highlights = 0.0;
-        wb.shadows = 0.0;
-        var hs = s;
-        hs.whites = 0.0;
-        hs.blacks = 0.0;
-        return tone_bands_span(contrast_at(tone_bands_span(lit, wb, offset, key, span), s.contrast, key), hs, offset, key, span);
+        before.whites = s.whites;
+        before.blacks = s.blacks;
+        after.whites = 0.0;
+        after.blacks = 0.0;
     } else if P(T_CONTRAST_AFTER_TONE) > 0.5 {
-        return contrast_at(tone_bands_span(lit, s, offset, key, span), s.contrast, key);
+        after = before;
+        before = s;
     }
-    return tone_bands_span(contrast_at(lit, s.contrast, key), s, offset, key, span);
+    return tone_bands_span(contrast_at(tone_bands_span(lit, before, offset, key, span), s.contrast, key), after, offset, key, span);
 }
 
 // pipeline::look_hsv

@@ -1,0 +1,21 @@
+WebKitGTK: draws RapidOne's window in the Linux AppImage
+========================================================
+
+Only the AppImage carries it. The .deb, Windows and Mac versions use the web
+engine of the system they run on.
+
+  Project:   WebKitGTK, https://webkitgtk.org
+  Licence:   GNU LGPL version 2 / 2.1 or later, and BSD (LICENSE-*.txt here)
+  Version:   2.54.5
+  Changes:   none. Compiled from the project's own release,
+             https://webkitgtk.org/releases/webkitgtk-2.54.5.tar.xz
+             with RapidOne's scripts/build-webkitgtk.sh (all its settings are
+             there). The same source file is attached to each RapidOne release.
+
+It's a set of separate shared libraries (usr/lib/libwebkit2gtk-4.1.so.0 and
+libjavascriptcoregtk-4.1.so.0 inside the AppImage), which can be replaced:
+unpack the AppImage with --appimage-extract, put your own build in their place
+and start AppRun.
+
+WebKitGTK contains Skia, ANGLE and PDF.js, under the licences beside this file.
+Every other copyright notice is in the source file above.

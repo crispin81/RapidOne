@@ -1,6 +1,6 @@
 [package]
 name = "rapidone"
-version = "1.4.0"
+version = "1.4.1"
 description = "RapidOne RAW editor"
 authors = ["Chris Cork Photography"]
 edition = "2021"
@@ -8,6 +8,10 @@ edition = "2021"
 [lib]
 name = "rapidone_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# RapidOne Legacy, for processors without AVX2 (scripts/build-legacy.sh): never on in the standard build.
+legacy = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -78,8 +82,8 @@ tauri-plugin-rapidretouch = { git = "https://github.com/crispin81/RapidRetouch-m
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["directml", "half"] }
 # The log (applog.rs): prints into the log (SetStdHandle), a hard crash's code (SetUnhandledExceptionFilter,
-# WriteFile). MIT OR Apache-2.0, already in the tree via Tauri.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+# WriteFile), the graphics driver's version (gpu/check.rs, Registry). MIT OR Apache-2.0, already in the tree via Tauri.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 # Linux: ONNX Runtime's WebGPU build (Vulkan underneath), so AI noise reduction runs on NVIDIA,
 # AMD or Intel graphics with no CUDA install (it falls back to the CPU without one).

@@ -7,7 +7,10 @@
 # Needs podman (rootless) or docker. Output: release/linux/.
 # First run downloads the image, Rust and the build tools (~15-20 min); later
 # runs reuse them (cached in release/.cache).
+# RAPIDONE_WEBKIT=<webkitgtk-….tar.gz from scripts/build-webkitgtk.sh> puts that WebKit in the AppImage in
+# place of Ubuntu's older one. Unset: Ubuntu's own, as before. The .deb uses the system's either way.
 set -euo pipefail
+webkit="${RAPIDONE_WEBKIT:+$(realpath "$RAPIDONE_WEBKIT")}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 command -v podman >/dev/null || { echo "Needs podman (sudo pacman -S podman); rootless, no daemon." >&2; exit 1; }
@@ -25,6 +28,8 @@ git -C "$seiza_src" checkout --quiet "$rev"
 (cd "$seiza_src" && cargo fetch)
 [ -d node_modules/rapidretouch ] || npm install --no-audit --no-fund
 mkdir -p release/.cache/rustup release/.cache/cargo-bin release/.cache/tauri release/.cache/ort release/linux
+rm -f release/.cache/webkit.tar.gz
+[ -z "$webkit" ] || cp "$webkit" release/.cache/webkit.tar.gz
 
 image=rapidone-build:24.04
 ctx="$(mktemp -d)"
@@ -72,9 +77,12 @@ podman run --rm \
     npx tauri build --verbose --no-bundle --config src-tauri/tauri.release.conf.json
     mkdir -p src-tauri/linux-lib
     cp -L release/.cache/target/release/libwebgpu_dawn.so src-tauri/linux-lib/
+    # Our own WebKit, only now: the program is built against Ubuntu'"'"'s, so the .deb still runs on it.
+    [ ! -f release/.cache/webkit.tar.gz ] || scripts/swap-webkit.sh in release/.cache/webkit.tar.gz
     LD_LIBRARY_PATH=/src/release/.cache/target/release npx tauri bundle --verbose --bundles appimage,deb --config src-tauri/tauri.release.conf.json
     # Native Wayland, dark dialogs, safe drawing, in the AppImage'"'"'s launch hook (fails if it can'"'"'t).
     scripts/patch-appimage-hook.sh
+    [ ! -f release/.cache/webkit.tar.gz ] || scripts/swap-webkit.sh check release/.cache/target/release/bundle/appimage/*.AppImage
     cp release/.cache/target/release/bundle/appimage/*.AppImage release/.cache/target/release/bundle/deb/*.deb release/linux/
   '
 ls -lh release/linux

@@ -1,0 +1,19 @@
+diff --git a/src/build.ts b/src/build.ts
+index 158819a..4f71efa 100644
+--- a/src/build.ts
++++ b/src/build.ts
+@@ -396,14 +396,10 @@ await new Command()
+ 		args.push('-Donnxruntime_CLIENT_PACKAGE_BUILD=ON');
+ 
+ 		if (options.arch === 'x86_64') {
+-			args.push('-Donnxruntime_USE_AVX2=ON');
+ 			switch (platform) {
+ 				case 'linux':
+ 					compilerFlags.push('-march=x86-64-v3');
+ 					break;
+-				case 'win32':
+-					compilerFlags.push('/arch:AVX2');
+-					break;
+ 			}
+ 		}
+ 

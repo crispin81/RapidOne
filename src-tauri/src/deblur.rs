@@ -1358,21 +1358,8 @@ fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
 
     static ENGINE: Mutex<Option<Result<std::sync::Arc<Engine>, String>>> = Mutex::new(None);
 
-    fn start() -> Result<Engine, String> {
-        let mut found = Err("no usable GPU".to_string());
-        let order: Vec<wgpu::Backends> = if cfg!(windows) { vec![wgpu::Backends::VULKAN, wgpu::Backends::DX12] } else { vec![wgpu::Backends::PRIMARY] };
-        for backends in order {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) {
-                Ok(a) if a.get_info().device_type == wgpu::DeviceType::Cpu => found = Err(format!("no usable GPU (only {}, a software one)", a.get_info().name)),
-                Ok(a) => {
-                    found = Ok(a);
-                    break;
-                }
-                Err(e) => found = Err(format!("no usable GPU ({e})")),
-            }
-        }
-        let adapter = found?;
+    fn start(apis: &[crate::gpu::check::Api]) -> Result<Engine, String> {
+        let adapter = crate::gpu::adapter(apis)?;
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("RapidOne deblur"), required_limits: wgpu::Limits::default(), ..Default::default() }))
             .map_err(|e| format!("the GPU wouldn't start ({e})"))?;
@@ -1407,7 +1394,11 @@ fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
     fn engine() -> Result<std::sync::Arc<Engine>, String> {
         let mut g = ENGINE.lock().map_err(|e| e.to_string())?;
         if g.is_none() {
-            *g = Some(start().map(std::sync::Arc::new));
+            // The same graphics APIs as the render engine: one that crashed isn't tried here either. Not
+            // kept as this engine's own failure: the check may only not be done yet.
+            let apis = crate::gpu::check::order()?;
+            *g = Some(start(&apis).map(std::sync::Arc::new));
+            crate::gpu::check::unmark();
         }
         g.as_ref().unwrap().clone()
     }
@@ -1543,7 +1534,7 @@ fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-pub use gpu::name as gpu_name;
+pub use gpu::{name as gpu_name, reset as gpu_reset};
 
 // ---------------------------------------------------------------------------------------------
 // The stars, one by one

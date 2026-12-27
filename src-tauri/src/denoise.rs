@@ -59,11 +59,11 @@ fn session() -> Option<Arc<Mutex<ort::session::Session>>> {
         }) {
             return Some(s);
         }
-        if let Some(s) = student.as_ref().and_then(|p| crate::ortgpu::build(env, p, None)) {
+        if let Some(s) = student.as_ref().and_then(|p| crate::ortgpu::build_tiled_cpu(env, p)) {
             return Some(s);
         }
         let path = crate::mask::find_model(MODEL_FILE)?;
-        crate::ortgpu::build(env, &path, None)
+        crate::ortgpu::build_tiled_cpu(env, &path)
     })();
     match built {
         Some(s) => {

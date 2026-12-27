@@ -3468,9 +3468,22 @@ pub fn render_status() -> crate::gpu::Status {
     crate::gpu::status()
 }
 
-/// Sets the Render setting; it applies from the next render.
+/// Sets the Render setting; it applies from the next render. `starting`: the page's saved setting, sent
+/// as it loads, not a choice made just now. Choosing GPU also tries a graphics API again that was left
+/// alone for crashing (gpu/check.rs).
 #[tauri::command]
-pub fn set_render_mode(mode: crate::gpu::RenderMode) -> crate::gpu::Status {
+pub fn set_render_mode(mode: crate::gpu::RenderMode, starting: Option<bool>) -> crate::gpu::Status {
+    let starting = starting == Some(true);
+    crate::gpu::check::keep_mode(mode);
+    if starting && crate::gpu::check::launched_as(mode) {
+        return crate::gpu::status();
+    }
+    if !starting && mode == crate::gpu::RenderMode::Gpu && crate::gpu::check::retry() {
+        // Started afresh with whatever works now.
+        crate::gpu::release(true);
+        crate::deblur::gpu_reset();
+        crate::gpu::note_retry();
+    }
     crate::gpu::set_mode(mode);
     if mode != crate::gpu::RenderMode::Cpu {
         crate::gpu::warm_up();
@@ -3567,6 +3580,13 @@ pub fn removal_hold(open: bool) {
     if crate::removal::rorem_enabled() {
         crate::rorem::hold(open, crate::removal::mode() == crate::removal::Mode::Medium);
     }
+}
+
+/// The Creative panels opened (true) or closed (false): the depth models leave the graphics card 20 s
+/// after they close (`depthhold`).
+#[tauri::command]
+pub fn creative_hold(open: bool) {
+    crate::depthhold::hold(open);
 }
 
 /// GPU (Smarter)'s model download progress, in bytes; `checking` while a finished file's

@@ -4,7 +4,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildStacks } from "../src/photoStacks.ts";
+import { buildStacks, stackTime } from "../src/photoStacks.ts";
 
 const photo = (path: string) => ({ path, fileName: path.split("/").pop()!, timestampMs: 0, thumbBase64: "", rating: 0, pick: false });
 
@@ -33,4 +33,18 @@ test("retouched stacks are as before, and lone made names stay on their own", ()
   assert.equal(s.has("/f/z_retouched.dng"), false);
   // "_upscaled-3x" isn't Upscale's.
   assert.equal(buildStacks(["/f/q.NEF", "/f/q_upscaled-3x.dng"].map(photo)).size, 0);
+});
+
+test("a retouched TIFF without a capture time counts as taken when its original was", () => {
+  const at = (path: string, timestampMs: number) => ({ ...photo(path), timestampMs });
+  // As in a 422-photo export (24 Dec): the TIFFs (time 0) went first, before every RAW.
+  const list = [at("/f/P1368605_retouched.tif", 0), at("/f/P1368569.RW2", 100), at("/f/P1368605.RW2", 200), at("/f/P1368606.RW2", 200), at("/f/P1368610.RW2", 300)];
+  const byPath = Object.fromEntries(list.map((p) => [p.path, p]));
+  const stacks = buildStacks(list);
+  const time = (p: string) => stackTime(byPath[p], stacks, byPath);
+  assert.equal(time("/f/P1368605_retouched.tif"), 200);
+  assert.equal(time("/f/P1368605.RW2"), 200);
+  // Without its original in the folder, it keeps its own.
+  const alone = at("/f/q_retouched.tif", 7);
+  assert.equal(stackTime(alone, buildStacks([alone]), { [alone.path]: alone }), 7);
 });

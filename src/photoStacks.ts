@@ -71,3 +71,9 @@ export function buildStacks(photos: PhotoInfo[]): Map<string, Stack> {
   return stacks;
 }
 
+/** When a photo was taken, for putting photos in order. A file made from another (a retouched TIFF has no
+ *  capture time of its own) counts as taken when its original was, so it stays in that photo's place. */
+export function stackTime(photo: PhotoInfo, stacks: ReadonlyMap<string, Stack>, photosByPath: Record<string, PhotoInfo>): number {
+  const parent = stacks.get(photo.path)?.parent;
+  return (parent ? photosByPath[parent]?.timestampMs : undefined) ?? photo.timestampMs;
+}

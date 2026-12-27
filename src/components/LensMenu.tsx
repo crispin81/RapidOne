@@ -55,9 +55,18 @@ export default function LensMenu({ path, auto, on, rev, onAuto, onPhoto, onChoos
     if (!path) return;
     let stale = false;
     setInfo(null);
-    lensInfo(path)
-      .then(([i]) => !stale && setInfo(i))
-      .catch(() => !stale && setInfo(null));
+    // Given up because the engine hadn't heard yet that this photo is open (commands.rs MOVED_ON;
+    // this runs before App's set_open_photo, seen 56 ms early after a long run of fast presses):
+    // asked again while this photo is still the one shown.
+    const ask = (tries: number) =>
+      lensInfo(path)
+        .then(([i]) => !stale && setInfo(i))
+        .catch((e) => {
+          if (stale) return;
+          if (tries > 0 && String(e).includes("moved on to another photo")) window.setTimeout(() => !stale && ask(tries - 1), 150);
+          else setInfo(null);
+        });
+    void ask(3);
     return () => {
       stale = true;
     };

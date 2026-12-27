@@ -1,7 +1,7 @@
 {
   "name": "rapidone",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.4.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "test:creative": "node --test scripts/creative-selftest.test.ts",
     "test:stacks": "node --test scripts/photostacks-selftest.test.ts",
     "test:presets": "node --test scripts/presets-selftest.test.ts",
+    "test:same-edit": "node --test scripts/same-edit-selftest.test.ts",
     "test:timelapse": "node --test scripts/timelapse-selftest.test.ts",
     "link-modules": "node scripts/link-modules.mjs link",
     "unlink-modules": "node scripts/link-modules.mjs unlink",

@@ -18,7 +18,7 @@
 
 use crate::pipeline::SceneImage;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// Everything a different depth model would change: its file, the picture size it wants (long
 /// side and the multiple its patches need), how its input is normalised, and whether its output
@@ -86,41 +86,46 @@ pub fn model_size(w: usize, h: usize, model: &DepthModel) -> (usize, usize) {
     (side(w), side(h))
 }
 
-/// What the model ran on, for the report and the note (set when its session is built).
-static EP: OnceLock<String> = OnceLock::new();
+/// The model's session, let go of when it isn't needed (`depthhold`).
+static SESSION: crate::depthhold::Held<Mutex<ort::session::Session>> = crate::depthhold::Held::new();
 
-fn session() -> Option<&'static Mutex<ort::session::Session>> {
-    static SESSION: OnceLock<Option<Mutex<ort::session::Session>>> = OnceLock::new();
-    SESSION
-        .get_or_init(|| {
-            let env = crate::mask::ort_env()?;
-            let path = crate::mask::find_model(MODEL.file)?;
-            // RAPIDONE_DEPTH_CPU=1: as a machine without a graphics card would (testing).
-            let cpu_only = std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
-            #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
-            if !cpu_only {
-                let (w, h) = model_size(MODEL.long_side, MODEL.long_side, &MODEL);
-                let probe = vec![0.5f32; 3 * w * h];
-                if let Some((s, device)) = crate::ortgpu::fastest_with(env, &path, 0.25, |s| run(s, probe.clone(), w, h).is_some()) {
-                    let _ = EP.set(crate::ortgpu::ep_name(device));
-                    return Some(Mutex::new(s));
-                }
+fn session() -> Option<Arc<Mutex<ort::session::Session>>> {
+    crate::depthhold::used();
+    SESSION.get(|| {
+        let env = crate::mask::ort_env()?;
+        let path = crate::mask::find_model(MODEL.file)?;
+        // RAPIDONE_DEPTH_CPU=1: as a machine without a graphics card would (testing).
+        let cpu_only = std::env::var("RAPIDONE_DEPTH_CPU").is_ok();
+        #[cfg(any(windows, target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+        if !cpu_only {
+            let (w, h) = model_size(MODEL.long_side, MODEL.long_side, &MODEL);
+            let probe = vec![0.5f32; 3 * w * h];
+            // Off the card if it's idle there: both may not fit (24 Dec, 14:11: out of memory).
+            crate::gpumax::unload();
+            if let Some((s, device)) = crate::ortgpu::fastest_with(env, &path, 0.25, |s| run(s, probe.clone(), w, h).is_some()) {
+                return Some((Mutex::new(s), crate::ortgpu::ep_name(device)));
             }
-            let _ = EP.set("CPU".to_string());
-            Some(Mutex::new(crate::ortgpu::build(env, &path, None)?))
-        })
-        .as_ref()
+        }
+        Some((Mutex::new(crate::ortgpu::build(env, &path, None)?), "CPU".to_string()))
+    })
+}
+
+/// Lets go of the model if it's on the graphics card (`depthhold`).
+pub fn release() -> bool {
+    SESSION.release()
 }
 
 /// Whether the depth model is installed.
 pub fn available() -> bool {
-    session().is_some()
+    SESSION.ep().is_some() || session().is_some()
 }
 
 /// What the model runs on ("CPU", or the graphics card's provider), once it has run or been set up.
 pub fn execution_provider() -> &'static str {
-    let _ = session();
-    EP.get().map_or("CPU", |s| s.as_str())
+    if SESSION.ep().is_none() {
+        let _ = session();
+    }
+    SESSION.ep().unwrap_or("CPU")
 }
 
 /// Where the model file is (developer tools).
@@ -170,7 +175,7 @@ pub fn depth(scene: &SceneImage) -> Option<DepthMap> {
         }
     }
 
-    let (ow, oh, raw) = run(session, input, w, h)?;
+    let (ow, oh, raw) = run(&session, input, w, h)?;
     Some(DepthMap { w: ow, h: oh, data: normalised(&raw, MODEL.inverse) })
 }
 
@@ -195,7 +200,7 @@ pub fn relative_rect(image: &SceneImage, rect: (usize, usize, usize, usize), w: 
             }
         }
     }
-    let (ow, oh, raw) = run(session, input, mw, mh)?;
+    let (ow, oh, raw) = run(&session, input, mw, mh)?;
     let grid = crate::gradient::Grid {
         w: ow,
         h: oh,

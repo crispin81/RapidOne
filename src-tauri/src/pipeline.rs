@@ -291,6 +291,20 @@ impl Measured {
 }
 
 impl RenderSettings {
+    /// The settings a black and white render works from (`ToolSettings::bw`): the photo's full colours reach the
+    /// Mixer's Luminance (Saturation at -100 leaves it none to tell apart), so Vibrance and Saturation are left out;
+    /// the Mixer's Hue and Saturation too, as there's no colour to turn or strengthen.
+    fn black_and_white(&self) -> RenderSettings {
+        let mut s = self.clone();
+        s.vibrance = 0.0;
+        s.saturation = 0.0;
+        for band in &mut s.tools.mixer {
+            band[0] = 0.0;
+            band[1] = 0.0;
+        }
+        s
+    }
+
     /// A profile picked for a finished picture (`profile_on_finished`).
     pub fn on_finished(&self) -> bool {
         self.profile_on_finished > 0.5
@@ -2731,6 +2745,13 @@ fn render_core_q<T: Copy + Send + 'static>(
     } else {
         settings
     };
+    let as_bw;
+    let settings = if settings.tools.bw > 0.5 {
+        as_bw = settings.black_and_white();
+        &as_bw
+    } else {
+        settings
+    };
     let gain = 2f32.powf(settings.exposure + baseline);
     // White balance and exposure are both linear, so they fold into one
     // matrix (with Adobe's profile its own render does the white balance).
@@ -3600,6 +3621,50 @@ mod tests {
         let mut no_depth = off.clone();
         no_depth.creative.bokeh.enabled = true;
         assert_eq!(plain.as_raw(), render(&scene, &no_depth, 0.0, None).as_raw());
+    }
+
+    /// Black and white: grey, the Mixer's Luminance still moving each original colour on its own, whatever
+    /// Vibrance, Saturation and the Mixer's Hue and Saturation hold.
+    #[test]
+    fn black_and_white_keeps_the_mixer_luminance() {
+        // Red, yellow, green, blue, and a grey.
+        let px = vec![[0.3, 0.06, 0.04], [0.35, 0.28, 0.04], [0.08, 0.25, 0.06], [0.04, 0.08, 0.35], [0.18, 0.18, 0.18]];
+        let scene = SceneImage { width: 5, height: 1, px, source_long: 5 };
+        let show = |s: &RenderSettings| render(&scene, s, 0.0, None).pixels().map(|p| p.0.map(|v| v as i32)).collect::<Vec<_>>();
+        for profile in [Profile::ShinobiColour, Profile::ShinobiStandard, Profile::AsIs] {
+            let mut bw = RenderSettings { profile, ..Default::default() };
+            bw.tools.bw = 1.0;
+            let plain = show(&bw);
+            assert!(plain.iter().all(|p| p.iter().max().unwrap() - p.iter().min().unwrap() <= 1), "not grey: {plain:?}");
+            // The same greys as Saturation -100 gives.
+            let flat = show(&RenderSettings { profile, saturation: -100.0, ..Default::default() });
+            assert!(plain.iter().zip(&flat).all(|(a, b)| (a[1] - b[1]).abs() <= 2), "{plain:?} / {flat:?}");
+            // Blue Luminance (band 5), each way: the blue moves, the red, yellow and grey don't.
+            for (amount, sign) in [(80.0, 1), (-80.0, -1)] {
+                let mut s = bw.clone();
+                s.tools.mixer[5][2] = amount;
+                let moved = show(&s);
+                assert!((moved[3][1] - plain[3][1]) * sign > 10, "blue {:?} -> {:?}", plain[3], moved[3]);
+                assert!([0, 1, 4].iter().all(|&i| (moved[i][1] - plain[i][1]).abs() <= 1), "{plain:?} -> {moved:?}");
+                // None of the colour sliders count.
+                let mut held = s.clone();
+                held.saturation = -100.0;
+                held.vibrance = 60.0;
+                held.tools.mixer.iter_mut().for_each(|b| { b[0] = 40.0; b[1] = -70.0; });
+                assert_eq!(show(&held), moved);
+            }
+            // Near-white with a trace of blue or orange, side by side in a white: no dark specks.
+            let whites = SceneImage { width: 3, height: 1, px: vec![[0.95, 0.96, 0.99], [0.97, 0.97, 0.97], [0.99, 0.96, 0.94]], source_long: 3 };
+            let mut s = bw.clone();
+            s.tools.mixer.iter_mut().for_each(|b| b[2] = -80.0);
+            let (a, b) = (render(&whites, &bw, 0.0, None), render(&whites, &s, 0.0, None));
+            assert!(a.pixels().zip(b.pixels()).all(|(a, b)| a.0[1].abs_diff(b.0[1]) <= 6), "{a:?} -> {b:?}");
+            // Grade can still tone it.
+            let mut toned = bw.clone();
+            toned.tools.grade.global.hue = 40.0;
+            toned.tools.grade.global.sat = 40.0;
+            assert!(show(&toned)[4][0] > show(&toned)[4][2] + 5);
+        }
     }
 
     #[test]

@@ -1,14 +1,20 @@
 import type { Mode } from "./ModeSwitch";
 import { getVersion } from "@tauri-apps/api/app";
+import { APP_NAME } from "../appName";
+import LegacyWelcome from "./LegacyWelcome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Coffee, Minus, Square, X } from "lucide-react";
 import About, { COFFEE_URL } from "./About";
 import BugReport, { BugIcon } from "./BugReport";
 import RenderMenu from "./RenderMenu";
+import GraphicsSkipped from "./GraphicsSkipped";
 import { openExternal } from "../openExternal";
 import { IS_MAC } from "../macKeys";
 import { lastSessionCrashed } from "../appLog";
+import { listen } from "@tauri-apps/api/event";
+import { renderStatus, type RenderStatus } from "../api";
+import { isStreaming } from "../streamHost";
 
 /** Asked once per run (a development copy's page reload doesn't ask again). */
 const CRASH_ASKED_KEY = "rapidone.crashAsked";
@@ -54,15 +60,19 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
   // RapidOne didn't close normally last time (applog.rs): offer the bug form, with that session's log in it
   // (Chris, 16 Dec). A moment after starting, so it never holds up the start.
   const [crashAsk, setCrashAsk] = useState(false);
+  // That question has been looked into: anything else with something to say waits for it.
+  const [crashLooked, setCrashLooked] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => {
       try {
-        if (sessionStorage.getItem(CRASH_ASKED_KEY)) return;
+        if (sessionStorage.getItem(CRASH_ASKED_KEY)) return setCrashLooked(true);
         sessionStorage.setItem(CRASH_ASKED_KEY, "1");
       } catch {
         // No storage: ask anyway (once per page).
       }
-      lastSessionCrashed().then((crashed) => crashed && setCrashAsk(true), () => undefined);
+      lastSessionCrashed()
+        .then((crashed) => crashed && setCrashAsk(true), () => undefined)
+        .finally(() => setCrashLooked(true));
     }, 1500);
     return () => window.clearTimeout(t);
   }, []);
@@ -91,7 +101,17 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
     window.addEventListener("rapidone:loading", on);
     return () => window.removeEventListener("rapidone:loading", on);
   }, []);
-  const loading: Loading | null = handBack
+  // The first launch, or a new graphics driver: the card is tested in the background (gpu/check.rs). It can't
+  // tell how far it is, so the bar only moves.
+  const [testingCard, setTestingCard] = useState(false);
+  useEffect(() => {
+    if (isStreaming) return;
+    const take = (s: RenderStatus) => setTestingCard(s.testing);
+    const off = listen<RenderStatus>("render-status", (e) => take(e.payload));
+    void off.then(() => renderStatus().then(take, () => undefined));
+    return () => void off.then((f) => f());
+  }, []);
+  const working: Loading | null = handBack
     ? handBack
     : progress && progress.done < progress.total
       ? { label: "Reading folder", done: progress.done, total: progress.total }
@@ -100,6 +120,8 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
         : mode === "retouch"
           ? (modules.retouch ?? null)
           : null;
+  const testing = !working && testingCard;
+  const loading: Loading | null = testing ? { label: "Testing graphics card" } : working;
   const readingFolder = !handBack && Boolean(progress && progress.done < progress.total);
   const fraction =
     loading?.fraction ?? (loading?.total ? (loading.done ?? 0) / loading.total : null);
@@ -130,7 +152,7 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
         {loading && (
           // The orange-to-cyan loading bar (with its sweep), after Render in the same row, so it never runs
           // over or under the buttons; up here nothing covers it, on every tab.
-          <span className="titlebar__scan" role="status" title={loading.label + (loading.total ? `: ${loading.done} of ${loading.total}` : "")}>
+          <span className={"titlebar__scan" + (testing ? " titlebar__scan--testing" : "")} role="status" title={loading.label + (loading.total ? `: ${loading.done} of ${loading.total}` : "")}>
             <span className="titlebar__scan-label">{loading.label}</span>
             <span className="handback-progress__bar">
               <span className="handback-progress__fill" style={{ display: "block", width: `${Math.max(3, (fraction ?? 0.35) * 100)}%` }} />
@@ -150,8 +172,10 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
           </span>
         )}
       </div>
+      <LegacyWelcome />
       {about && <About onClose={() => setAbout(false)} />}
       {report && <BugReport mode={mode} onClose={() => setReport(false)} />}
+      <GraphicsSkipped hold={!crashLooked || crashAsk || report} />
       {crashAsk && !report && (
         <div className="about-modal" onClick={() => setCrashAsk(false)}>
           <div className="bug-box bug-box--ask" role="dialog" aria-label="RapidOne closed unexpectedly" onClick={(e) => e.stopPropagation()}>
@@ -183,7 +207,7 @@ export default function TitleBar({ progress, onCancelRead, statusSlot, handBack,
       )}
       {statusSlot && <div className="titlebar__status" ref={statusSlot} />}
       <span className="titlebar__title" data-tauri-drag-region>
-        RapidOne{version && ` // V${version}`}
+        {APP_NAME}{version && ` // V${version}`}
       </span>
       {/* A Mac has its own three buttons, top left (tauri.macos.conf.json). */}
       {!IS_MAC && (

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import "./moduleTweaks.css";
-import { ALL_SLIDERS, ASTRO_SLIDERS, defaultsFor, formatValue, isFinishedPicture, nudge, panelForKey, SLIDER_GROUPS, SUBJECT_SLIDERS, type Adjustments, type SliderDef } from "./adjustments";
+import { ALL_SLIDERS, ASTRO_SLIDERS, BW_OFF, defaultsFor, formatValue, isFinishedPicture, nudge, panelForKey, SLIDER_GROUPS, SUBJECT_SLIDERS, type Adjustments, type SliderDef } from "./adjustments";
 import { DEFAULT_PICKS, MIXER_HOLD, holdTarget, tapPick, type PanelPicks } from "./panelKeys";
 import {
   adobeColorAvailable,
@@ -93,6 +93,7 @@ import {
   prepareFind,
   addPhoto,
   removalHold,
+  creativeGpuHold,
   removePainted,
   warmDenoise,
   warmLite,
@@ -139,6 +140,7 @@ import {
   type UpscaleFactor,
   type UpscalerStatus,
 } from "./api";
+import { sameEdit } from "./sameEdit";
 import { applyLightroom, describeApplied, parsePreset, presetWarnings, presetFromLightroom, presetFromPhoto, presetFromState, presetText, type RapidPreset } from "./preset";
 import PresetMenu, { type PresetScope } from "./components/PresetMenu";
 import ContextMenu, { type ContextMenuItem } from "./components/ContextMenu";
@@ -177,8 +179,9 @@ import TopBar from "./components/TopBar";
 import { ASTRO_MODES, MODES, type Mode } from "./components/ModeSwitch";
 import { HOME_MODES, HomeModeContext, hiddenIn, shownOnlyInAstro, type AstroTab, type EditPart, type HomeMode, type HomeModeState } from "./astroMode";
 import StretchPanel from "./components/AstroTab";
+import { isRcProblem } from "./components/RcAstro";
 import MergeDialog, { mergeProblem, mergeResultOf, type MergeResult, type MergeRow } from "./components/MergeDialog";
-import { isTiffPath, migrateStretchSettings, outsideTiffPaused, STRETCH_CHOICES, STRETCH_FILE_EXTENSIONS, STRETCH_FILE_FILTER, STRETCH_TAKES_OUTSIDE_TIFFS, STRETCH_NEUTRALS, STRETCH_PRESETS, stretchParams, turnImage, turnOf, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "./stretch";
+import { isTiffPath, lastRcTools, migrateStretchSettings, outsideTiffPaused, STRETCH_CHOICES, STRETCH_FILE_EXTENSIONS, STRETCH_FILE_FILTER, STRETCH_TAKES_OUTSIDE_TIFFS, STRETCH_NEUTRALS, STRETCH_PRESETS, stretchParams, turnImage, turnOf, type ColourType, type NarrowbandSet, type StretchChoices, type StretchPreset, type StretchSettings } from "./stretch";
 import StackTab from "./components/StackTab";
 import { NEW_STACK, type StackResult, type StackSession } from "./stack";
 import { RapidCulling } from "rapidculling/ui";
@@ -203,7 +206,7 @@ import { editFromSnapshot, editHasContent, parseSidecar, PROFILE_ON_FINISHED, si
 import { IS_MAC, keyLabel } from "./macKeys";
 import { newHistory, recordChange, redo, undo, withEntry, type History, type Snapshot } from "./history";
 import type { FullPreview, PhotoInfo, ScanProgress, ViewerImage } from "./types";
-import { buildStacks } from "./photoStacks";
+import { buildStacks, stackTime } from "./photoStacks";
 import { useTimelapse } from "./useTimelapse";
 import { RAMP_GROUP, RAMP_KEY, RAMP_SLIDERS } from "./timelapse";
 import { timelapseAccess, timelapseAccessTry, timelapseRenderCancel, timelapseRenderFinish, timelapseRenderFrame, timelapseRenderStart, timelapseShortFrames } from "./timelapseApi";
@@ -793,8 +796,8 @@ export default function App() {
   const sortedPhotos = useMemo(() => {
     // A handed-back TIFF has no capture time of its own: it sits where its photo does.
     const all = Object.values(photosByPath).map((p) => {
-      const st = stackByMember.get(p.path);
-      return st && st.parent !== p.path ? { ...p, timestampMs: photosByPath[st.parent]?.timestampMs ?? p.timestampMs } : p;
+      const timestampMs = stackTime(p, stackByMember, photosByPath);
+      return timestampMs === p.timestampMs ? p : { ...p, timestampMs };
     });
     return all.sort(byCaptureTime);
   }, [photosByPath, stackByMember]);
@@ -1060,7 +1063,7 @@ export default function App() {
             // Back from Edit: a fresh start, as Reset all adjustments; the colour mode (Broadband or dual-band) kept.
             stretchFresh.current = null;
             setStretch({ ...STRETCH_NEUTRALS });
-            setStretchChoices((c) => ({ ...STRETCH_CHOICES, palette: c.palette === "natural" ? "natural" : "hubble", colourOff: c.colourOff }));
+            setStretchChoices((c) => ({ ...STRETCH_CHOICES, ...lastRcTools(), palette: c.palette === "natural" ? "natural" : "hubble", colourOff: c.colourOff }));
             setStretchPreset("linked");
           } else if (f && f.format === "rapidone-stretch") {
             if (f.settings) setStretch({ ...STRETCH_NEUTRALS, ...migrateStretchSettings(f.settings) });
@@ -1069,8 +1072,13 @@ export default function App() {
             // Unlinked and Keep colours are gone (Chris, 9 Dec): a stack saved on either opens on Normal.
             else if (f.preset === "unlinked" || f.preset === "colours") setStretchPreset("linked");
           }
-          // Never opened in Stretch before: the way up it was shot, not the last stack's turn.
-          if (!f) setStretchChoices((c) => (c.quarter ? { ...c, quarter: 0 } : c));
+          // Never opened in Stretch before: the way up it was shot, not the last stack's turn, and the RC buttons as last pressed.
+          // (Nothing to change: the same choices, so opening a stack doesn't write it a settings file.)
+          if (!f) {
+            const rc = lastRcTools();
+            const same = (c: StretchChoices) => !c.quarter && !c.rcNoise === !rc.rcNoise && !c.rcStars === !rc.rcStars && !c.rcDeblur === !rc.rcDeblur;
+            setStretchChoices((c) => (same(c) ? c : { ...c, ...rc, quarter: 0 }));
+          }
         } catch {
           // An unreadable file: Stretch starts as it is.
         }
@@ -1112,6 +1120,7 @@ export default function App() {
       const quickFirst = false;
       const show = (p: { histogram: number[]; url: string; width: number; height: number }) => {
         if (!live) return;
+        setError((was) => (was && isRcProblem(was) ? null : was)); // it works again, or RC is off
         setStretchHistogram(p.histogram);
         setStretchView({ path: currentPath ?? stretchPath, url: p.url, width: p.width, height: p.height, quarter: params.quarter });
       };
@@ -1121,7 +1130,8 @@ export default function App() {
           show(p);
         });
       (quickFirst ? astroStretchPreview(stretchPath, { ...params, hooQuick: true }).then(show).then(() => (live ? full() : undefined)) : full())
-        .catch((e) => live && setNotice(`Stretch preview: ${e}`))
+        // One of RC Astro's tools can't run: said until it's closed or put right (26 Dec), as the photo on screen isn't its work.
+        .catch((e) => live && (isRcProblem(String(e)) ? setError(String(e)) : setNotice(`Stretch preview: ${e}`)))
         .finally(() => live && setStretchBusy(false));
     }, 40);
     return () => {
@@ -1247,6 +1257,9 @@ export default function App() {
   // The Creative panels are on screen: only then do they (and the Depth Scope) ask for the photo's
   // depth, so a photo opened in RAW doesn't run MoGe-2 for them.
   const creativeShown = panelMode === "creative" && !hidden("creative") && mode === "edit" && panelVisible && !libraryView && !gradientTool;
+  // Remove is off while the panels are on Creative (Chris, 24 Dec): its depth models and GPU (Smarter)
+  // don't both fit on the graphics card.
+  const removeOff = panelMode === "creative" && !hidden("creative");
   // For callbacks that need the current tab without re-creating themselves.
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -1662,7 +1675,7 @@ export default function App() {
   // picture), as memory keeps only the last 40: without it an up-to-date photo was rendered again.
   const alreadyRendered = async (path: string): Promise<boolean> => {
     const shot0 = asShotRef.current[path];
-    if (previewCache.current.get(path)?.key === JSON.stringify(viewSettingsFor(path, shot0))) {
+    if (sameEdit(previewCache.current.get(path)?.key, JSON.stringify(viewSettingsFor(path, shot0)))) {
       markReady([path], true);
       return true;
     }
@@ -1670,7 +1683,7 @@ export default function App() {
     if (!disk) return false;
     const [key, kelvin, tint] = disk;
     const shot = shot0 ?? (kelvin != null && tint != null ? { temperature: Math.round(kelvin), tint: Math.round(tint) } : undefined);
-    if (key !== JSON.stringify(viewSettingsFor(path, shot))) return false;
+    if (!sameEdit(key, JSON.stringify(viewSettingsFor(path, shot)))) return false;
     markReady([path], true);
     return true;
   };
@@ -2119,7 +2132,7 @@ export default function App() {
       }
       if (cached) {
         shown = true;
-        setPreview({ ...cached.image, pending: cached.key !== engineKeyRef.current });
+        setPreview({ ...cached.image, pending: !sameEdit(cached.key, engineKeyRef.current) });
       }
       // Decode the neighbours either side in the background, so stepping to them skips the RAW decode.
       const prefetchNeighbours = async () => {
@@ -2156,10 +2169,25 @@ export default function App() {
         if (cancelled) return;
         const shot0 = asShotRef.current[path];
         const kept = previewCache.current.get(path);
-        if (kept?.key === JSON.stringify(viewSettingsFor(path, shot0))) {
+        if (kept && sameEdit(kept.key, JSON.stringify(viewSettingsFor(path, shot0)))) {
           // Its film strip / library thumbnail from the same picture (only an edited photo's changes).
           thumbFromRenderRef.current(path, kept.image.imageBase64);
           return markReady([path], true);
+        }
+        // Not in memory (it's empty after a reopen): the folder's kept picture, if it's this edit's, is
+        // taken rather than rendered again (Chris, 24 Dec).
+        const disk = kept ? null : await cachedPreview(path).catch(() => null);
+        if (cancelled) return;
+        if (disk) {
+          const d = disk.preview;
+          const diskShot = shot0 ?? (d.asShotTemperature != null && d.asShotTint != null ? { temperature: Math.round(d.asShotTemperature), tint: Math.round(d.asShotTint) } : undefined);
+          const diskKey = JSON.stringify(viewSettingsFor(path, diskShot));
+          if (sameEdit(disk.key, diskKey)) {
+            if (!shot0 && diskShot) setAsShot((prev) => (prev[path] ? prev : { ...prev, [path]: diskShot }));
+            rememberPreview(path, diskKey, { ...d, source: "engine", pending: false });
+            thumbFromRenderRef.current(path, d.imageBase64);
+            return markReady([path], true);
+          }
         }
         // At background priority: the photo on screen comes first.
         const used = JSON.stringify(viewSettingsFor(path, renderShot(path)));
@@ -2524,6 +2552,11 @@ export default function App() {
   // shortly after it closes).
   useEffect(() => {
     void removalHold(removing).catch(() => undefined);
+    // Creative may have taken GPU (Smarter) off the graphics card meanwhile: the bar's "GPU OFF" follows.
+    if (removing)
+      void removalModes()
+        .then(setRemoveModes)
+        .catch(() => undefined);
   }, [removing]);
   // Remove open: SAM 3 analyses the photo in the background, so a box drawn
   // on it is outlined almost at once.
@@ -2586,7 +2619,7 @@ export default function App() {
       setRemoving(false);
       return;
     }
-    if (hiddenIn(homeMode, "remove")) return;
+    if (removeOff || hiddenIn(homeMode, "remove")) return;
     if (!(await removalAvailable().catch(() => false))) {
       setError("Object removal isn't set up on this computer yet (it needs the Lite models, LaMa and MobileSAM, or FLUX.2 Klein in the models folder).");
       return;
@@ -2596,9 +2629,9 @@ export default function App() {
     setCropping(false);
     setGradientTool(false);
     setRemoving(true);
-  }, [removing, homeMode]);
+  }, [removing, homeMode, removeOff]);
   const removeByWords = useCallback(async () => {
-    if (hiddenIn(homeMode, "remove")) return;
+    if (removeOff || hiddenIn(homeMode, "remove")) return;
     if (!(await removalAvailable().catch(() => false))) {
       setError("Object removal isn't set up on this computer yet (it needs the Lite models, LaMa and MobileSAM, or FLUX.2 Klein in the models folder).");
       return;
@@ -2607,11 +2640,12 @@ export default function App() {
     setGradientTool(false);
     setRemoveWhole((n) => n + 1);
     setRemoving(true);
-  }, [homeMode]);
-  // Astro hides Remove (ASTRO_HIDES): one left open when switching to astro closes.
+  }, [homeMode, removeOff]);
+  // Astro hides Remove (ASTRO_HIDES), Creative greys it out: one left open when switching there closes.
+  // A removal already running finishes and lands on its photo, as when Remove is closed by hand.
   useEffect(() => {
-    if (hiddenIn(homeMode, "remove")) setRemoving(false);
-  }, [homeMode]);
+    if (removing && (removeOff || hiddenIn(homeMode, "remove"))) setRemoving(false);
+  }, [homeMode, removing, removeOff]);
   // A slider being moved (held key or pointer on the panel): renders are
   // real but from a half-size copy (fast), and not kept; the full preview
   // renders when it stops. No quick approximations are shown in between.
@@ -2655,6 +2689,10 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [creativeShown, currentPath]);
+  // Creative's depth models leave the graphics card 20 s after its panels close (Chris, 24 Dec; depthhold.rs).
+  useEffect(() => {
+    void creativeGpuHold(creativeShown).catch(() => undefined);
+  }, [creativeShown]);
   // Zoomed in on full-resolution detail: the preview is hidden under it, so
   // while a slider moves only the detail renders (it would compete for the CPU).
   const detailActive = useRef(false);
@@ -2678,7 +2716,10 @@ export default function App() {
     // Shown as that picture, not just un-muted: an older render (the photo before its saved edit
     // loaded) may be up instead.
     const cachedHere = previewCache.current.get(currentPath);
-    if (cachedHere?.key === engineKey) {
+    // Compared by its values once settled (sameEdit reads both edits); while a slider moves, by its text.
+    if (cachedHere && (cachedHere.key === engineKey || (!interacting && sameEdit(cachedHere.key, engineKey)))) {
+      // From here on under the edit's text as it's now written, so the checks above and below are quick.
+      cachedHere.key = engineKey;
       setPreview((prev) =>
         prev && prev.path === currentPath && (prev.pending || prev.imageBase64 !== cachedHere.image.imageBase64)
           ? { ...cachedHere.image, pending: false }
@@ -2981,7 +3022,7 @@ export default function App() {
     setStretchView(null);
     stretchLoaded.current = null;
     setStretch({ ...STRETCH_NEUTRALS });
-    setStretchChoices({ ...STRETCH_CHOICES });
+    setStretchChoices({ ...STRETCH_CHOICES, ...lastRcTools() });
     setStretchPreset("linked");
     // The picked file (Chris, 10 Dec: a file picker, no folder) opens once Stretch is on screen.
     askStretchFile.current = picked;
@@ -3402,6 +3443,15 @@ export default function App() {
     },
     [currentPath, record],
   );
+  /** The BW button: black and white on or off. Off leaves nothing in the edit, so the colour comes back as it was. */
+  const toggleBw = useCallback(() => {
+    if (!currentPath || maskModeRef.current) return;
+    record(currentPath, null);
+    setEdits((prev) => {
+      const { bw, ...rest } = (prev[currentPath] ?? {}) as Record<string, number>;
+      return withEntry(prev, currentPath, bw ? (Object.keys(rest).length ? (rest as Adjustments) : undefined) : ({ ...rest, bw: 1 } as Adjustments));
+    });
+  }, [currentPath, record]);
   // What the bottom panel (and the slider keys) show and move: the photo's values, or with a
   // mask tool open the picked mask's for the sliders masks have.
   const subjectIndex = mainSubjectIndex(gradients);
@@ -5089,7 +5139,7 @@ export default function App() {
             onConfirm: () => {
               setStretch({ ...STRETCH_NEUTRALS });
               // The type back to the stack's own (Broadband | HO | SHO), HO's look Hubble HOO.
-              setStretchChoices({ ...STRETCH_CHOICES, palette: dual ? "hubble" : "natural" });
+              setStretchChoices({ ...STRETCH_CHOICES, ...lastRcTools(), palette: dual ? "hubble" : "natural" });
               setStretchPreset("linked");
             },
           },
@@ -5125,6 +5175,8 @@ export default function App() {
             ? [...ids("Effects"), ...ids("Legacy vignette")]
             : name === "Sharpen"
               ? [...ids("Sharpen"), ...ids("Legacy noise")]
+            : name === "Definition"
+              ? [...ids("Definition"), ...ids("Black and white")]
             : name === "Keystone"
               ? [...ids("Keystone"), "autoTransform"]
               : ids(name);
@@ -5222,8 +5274,8 @@ export default function App() {
   // Latest state for the keyboard handlers, which are registered once.
   // Export's dialog is open, in front: the shortcuts are off (set once `exporter` is made, below).
   const exportOpenRef = useRef(false);
-  const live = useRef({ photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe });
-  live.current = { photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe };
+  const live = useRef({ photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe, toggleBw });
+  live.current = { photos, currentIndex, currentPhoto, values: panelValues, neutrals: panelNeutrals, held, setSlider, updateFlags, updateLabel, stepHistory, home, selectedPanel, picks, adjustHeld, cropping, mode, copySettings, pasteSettings, removeByWords, defOf, noCopyPaste: hidden("copyPaste"), maskMode, toggleRemoving, hasSubjectMask: subjectIndex >= 0 && !hidden("peopleMask"), creativeShown, creativePanel, bokeh: creative.bokeh, relight: creative.relight, selectedLight, tifLayersOn: Boolean(tifLayers), astroMode: astro, timelapseOn: timelapse, homeForeign, toggleKeyframe: tl.toggleKeyframe, toggleBw };
 
   // The next / previous photo (←/→, and a swipe on a touch screen: Viewer's onSwipe).
   const goToPhoto = useCallback((delta: number) => {
@@ -5385,12 +5437,26 @@ export default function App() {
             setHeld({ sliderId: def.id, code: e.code });
             return;
           }
+        } else if (!creativeOn && selected === "Definition" && e.code === "KeyB" && !live.current.maskMode && !held) {
+          // Definition: B is the BW button (Chris, 24 Dec). Not while typing in a box. Erase, while open, takes B
+          // first (its own key); a mask tool open has no black and white.
+          const t = e.target as HTMLElement | null;
+          const typing =
+            t &&
+            ((t.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "color"].includes((t as HTMLInputElement).type)) ||
+              t.tagName === "TEXTAREA" ||
+              t.isContentEditable);
+          if (typing) return;
+          e.preventDefault();
+          live.current.toggleBw();
+          return;
         } else if (selected) {
           const heldAny = creativeOn ? creativeHold(selected, e.code, live.current.bokeh, live.current.relight, live.current.selectedLight) : holdTarget(selected, e.code, live.current.picks);
           // Astro-only sliders (Cast) take no key outside astro mode.
           const held0 = heldAny && ASTRO_SLIDERS.has(heldAny) && !live.current.astroMode ? undefined : heldAny;
           // A mask tool open: only the sliders masks have can be held.
-          const target = held0 && (!live.current.maskMode || isMaskSlider(held0)) ? held0 : undefined;
+          // Black and white: nothing for the photo's own colour sliders to do (greyed out).
+          const target = held0 && (live.current.maskMode ? isMaskSlider(held0) : !(live.current.values.bw && BW_OFF.has(held0))) ? held0 : undefined;
           if (target) {
             // Held = adjust it; a quick tap with no adjusting = the pick with
             // this letter in the panel, if it has one (see onKeyUp).
@@ -5763,8 +5829,14 @@ export default function App() {
   const layersForExportRef = useRef(layersForExport);
   layersForExportRef.current = layersForExport;
   const layersForExportStable = useCallback((path: string) => layersForExportRef.current(path), []);
+  // Export's order is the filmstrip's: a retouched TIFF goes where its photo does, not first.
+  const exportTimeOf = useCallback(
+    (path: string) => (photosByPath[path] ? stackTime(photosByPath[path], stackByMember, photosByPath) : 0),
+    [photosByPath, stackByMember],
+  );
   const exporter = useExport({
     photoOf,
+    timeOf: exportTimeOf,
     ensureEdit: exportLoad,
     settingsFor: settingsForExport,
     layersFor: layersForExportStable,
@@ -6169,6 +6241,7 @@ export default function App() {
           setCropping((c) => !c);
         }}
         removing={removing}
+        removeOff={removeOff}
         onRemove={() => currentPhoto && !home && void toggleRemoving()}
         patching={patchTool}
         onPatch={() => {
@@ -7021,6 +7094,7 @@ export default function App() {
               onGradeChange={setGrade}
               mixer={mixer}
               onMixerChange={setMixer}
+              onToggleBw={toggleBw}
               autoBusy={autoBusy}
               autoActive={autoActive}
               onAutoLevel={() => void runAutoTransform("level")}

@@ -370,6 +370,16 @@ mod tests {
     }
 
     #[test]
+    fn a_retouched_tiff_keeps_its_photos_place_and_number() {
+        // The page gives the TIFF its original's capture time; in a burst within one second the name decides.
+        let sources = [src("D:/s/P5_retouched.tif", 200), src("D:/s/P6.RW2", 200), src("D:/s/P5.RW2", 200), src("D:/s/P1.RW2", 100)];
+        let p = plan(&sources, &sequence("Wedding", 1, 3), Some("E:/o"), Format::Jpeg);
+        let order: Vec<&str> = p.iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(order, vec!["D:/s/P1.RW2", "D:/s/P5.RW2", "D:/s/P5_retouched.tif", "D:/s/P6.RW2"]);
+        assert_eq!(p[2].out, "E:/o/Wedding_003.jpg");
+    }
+
+    #[test]
     fn a_burst_with_one_timestamp_is_ordered_by_file_name() {
         let sources = [src("D:/s/P2.RAF", 100), src("D:/s/P1.RAF", 100)];
         let p = plan(&sources, &sequence("Shot", 10, 2), Some("E:/o"), Format::Jpeg);
