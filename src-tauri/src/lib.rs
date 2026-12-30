@@ -322,8 +322,6 @@ pub fn run() {
             timelapse::timelapse_write,
             timelapse::timelapse_backup,
             timelapse::timelapse_brightness,
-            timelapse::timelapse_access,
-            timelapse::timelapse_access_try,
             timelapse_render::timelapse_render_start,
             timelapse_render::timelapse_render_frame,
             timelapse_render::timelapse_render_finish,

@@ -83,6 +83,17 @@ if [[ "$target" == *windows-msvc ]]; then
   [ -n "$dml" ] || { echo "DirectML.dll not found in ort's cache ($ort_cache): run a cargo build first" >&2; exit 1; }
   cp "$dml" src-tauri/windows-lib/
   echo "DirectML from $dml"
+  # Microsoft's newer shader compiler (DXC) beside RapidOne.exe, in both installers: wgpu loads dxcompiler.dll from
+  # there by itself when RapidOne renders with DirectX 12. Without it wgpu uses Windows' old FXC, which refuses the
+  # tone shader, so DirectX 12 never rendered (up to 1.4.1). From the Windows SDK's Redist folder, whose files
+  # Microsoft lets apps ship unmodified (src-tauri/installer/dxc-licence/NOTICE.txt).
+  # wgpu 30 needs DXC 1.8.2502 or newer; a newer SDK's copy is only ever newer.
+  dxc="/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64/dxcompiler.dll"
+  [ -f "$dxc" ] || { echo "$dxc not found: install the Windows 11 SDK (10.0.26100 or newer)" >&2; exit 1; }
+  dxc_version="$(powershell.exe -NoProfile -Command "(Get-Item '$(cygpath -w "$dxc")').VersionInfo.FileVersion" | tr -d '\r')"
+  [ "$(printf '%s\n' 1.8.2502 "$dxc_version" | sort -V | head -1)" = 1.8.2502 ] || { echo "dxcompiler.dll is $dxc_version: RapidOne needs 1.8.2502 or newer (update the Windows SDK)" >&2; exit 1; }
+  cp "$dxc" src-tauri/windows-lib/
+  echo "DXC $dxc_version from $dxc"
   # RapidOne Legacy and the processor check, which setup.exe carries (src-tauri/installer/legacy.nsh). Built before
   # the standard app, from the same code: both go through dist/, and the standard build must be the last to write it.
   [ -n "${RAPIDONE_LEGACY_ORT:-}" ] || { echo "Set RAPIDONE_LEGACY_ORT to the folder with RapidOne Legacy's onnxruntime.lib (scripts/build-legacy.sh says how it's made)" >&2; exit 1; }

@@ -141,7 +141,8 @@ fn frac(i: u32) -> vec2f {
 }
 
 // render_core_q's `tone_with` with the render's tone sliders (`bands`), `offset` from the tone map.
-fn tone_base(p: vec3f, offset: f32) -> vec3f {
+// `mask`: the masks' astro Shadows there.
+fn tone_base(p: vec3f, offset: f32, mask: f32) -> vec3f {
     let s = settings_tone();
     let key = P(R_KEY);
     let span = P(R_SPAN);
@@ -153,18 +154,21 @@ fn tone_base(p: vec3f, offset: f32) -> vec3f {
     }
     lit = shadow_tint(lit, st);
     if on(R_MIX_SCENE) { lit = mixed_scene(lit); }
-    return profile_finish(contrast_and_tone(lit, s, offset, key, span));
+    return profile_finish(contrast_and_tone(mask_astro_shadows(lit, mask, offset), s, offset, key, span));
 }
 
 // render_core_q's `tone`: everything up to the rendered colour (the measured tone table is the
 // CPU's alone: `gpu::supported`).
 fn tone(i: u32, p0: vec3f, offset: f32) -> vec3f {
     var p = p0;
+    var mask = 0.0;
     if on(R_GRADS) {
         let fr = frac(i);
-        p = local_scene(local_at(fr.x, fr.y, grads_lab(p0), grads_keyed()), p0);
+        let l = local_at(fr.x, fr.y, grads_lab(p0), grads_keyed());
+        p = local_scene(l, p0);
+        mask = l.astro_shadows;
     }
-    let shown = tone_base(p, offset);
+    let shown = tone_base(p, offset, mask);
     return colour_adjust(shown, !on(R_ADOBE) && on(R_ADJ_HAS_LOOK));
 }
 

@@ -181,6 +181,8 @@ pub struct Local {
     whites: f32,
     blacks: f32,
     saturation: f32,
+    /// Shadows (-100..100 scale) in astro mode, for `pipeline::mask_astro_shadows`; `shadows` is then 0.
+    pub astro_shadows: f32,
     /// Texture, Clarity, Dehaze (-100..100 scale).
     pub definition: [f32; 3],
 }
@@ -643,6 +645,9 @@ pub struct Prepared<'a> {
     pub(crate) gain: f32,
     /// Whether any mask reads the pixel's colour (a luminosity or colour shape).
     pub(crate) keyed: bool,
+    /// Astro (`RenderSettings::astro_shadows`): Shadows goes on the scene light (`Local::astro_shadows`), not the
+    /// rendered colour.
+    pub(crate) astro: bool,
     ok: crate::pipeline::Oklab,
 }
 
@@ -661,7 +666,7 @@ impl<'a> Prepared<'a> {
         list.iter().any(used).then(|| {
             let masks: Vec<MaskShape> = list.iter().map(|g| MaskShape::new(g, aspect, subject, depth)).collect();
             let keyed = masks.iter().any(MaskShape::keyed);
-            Prepared { list, masks, gain, keyed, ok: crate::pipeline::Oklab::new() }
+            Prepared { list, masks, gain, keyed, astro: false, ok: crate::pipeline::Oklab::new() }
         })
     }
 
@@ -697,7 +702,11 @@ impl<'a> Prepared<'a> {
             l.tint += k * g.tint / 100.0;
             l.contrast += k * g.contrast / 100.0;
             l.highlights += k * g.highlights / 100.0;
-            l.shadows += k * g.shadows / 100.0;
+            if self.astro {
+                l.astro_shadows += k * g.shadows;
+            } else {
+                l.shadows += k * g.shadows / 100.0;
+            }
             l.whites += k * g.whites / 100.0;
             l.blacks += k * g.blacks / 100.0;
             l.saturation += k * g.saturation / 100.0;

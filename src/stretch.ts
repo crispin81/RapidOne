@@ -158,7 +158,7 @@ export const STRETCH_GROUPS: SliderGroup[] = [
       }),
       d("whites", "Whites", "KeyW", {
         min: -100, max: 100, neutral: 0, step: 1, coarseStep: 10, decimals: 0,
-        tooltip: "Whites: the brightest parts. 0 the preset's standard; up brightens them (more turns white), down darker (white point, highlight clipping)",
+        tooltip: "Whites: the brightest parts. 0 the preset's standard; up brightens them (easing into white, so bright cores keep their detail), down darker (white point, highlight clipping)",
       }),
     ],
   },

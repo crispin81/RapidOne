@@ -527,11 +527,16 @@ export function engineSettingsFrom(
   removals: Spot[] = [],
   gradients: Gradient[] = [],
   creative: Creative = DEFAULT_CREATIVE,
+  /** Astro mode: its own Shadows (below). */
+  astro = false,
 ): RenderSettings {
   const settings = {
     ...Object.fromEntries(ENGINE_SLIDERS.map((k) => [k, values[k] ?? 0])),
     // Astro's Cast (8 Dec): sent only when set, so every other photo's settings stay exactly as they were.
     ...(values.cast ? { cast: values.cast } : {}),
+    // Astro's own Shadows (Chris, 27 Dec): the same slider lifts the nebula and leaves the sky, where photography's
+    // finds nothing to lift in a mostly black picture. In the masks too. Sent only in astro mode with Shadows moved.
+    ...(astro && (values.shadows || gradients.some((g) => g.shadows)) ? { astroShadows: 1 } : {}),
     // Black and white (the BW button): as Cast, sent only when on.
     ...(values.bw ? { bw: 1 } : {}),
     // A user's own profile: by name, falling back to Shinobi Colour where it
@@ -1492,6 +1497,12 @@ export function releaseUpscaler(): Promise<void> {
 // Astro Edit's 3D Fly-through (flythrough.rs, Chris 13 Dec): the layered TIFF as a parallax video.
 // ---------------------------------------------------------------------------------------------
 
+export interface CubeLook {
+  tilt: number;
+  zoom: number;
+  outline: boolean;
+}
+
 export interface FlyThroughOptions {
   landscape: boolean;
   portrait: boolean;
@@ -1505,8 +1516,14 @@ export interface FlyThroughOptions {
   push: number;
   /** Fractions of the picture's width and height, or null. */
   focus: [number, number] | null;
+  /** The fly-through zooms back out after the zoom in, still panning. */
+  zoomOut: boolean;
   reveal: boolean;
   quality: "standard" | "high";
+  /** The Cube effect's settings (flythrough/cube.rs), or null for the fly-through itself. */
+  cube: CubeLook | null;
+  /** All 3 in one video: the Cube effect that follows this fly-through, before the reveal, or null. */
+  thenCube: { duration: number; depth: number; look: CubeLook } | null;
 }
 
 export interface FlyThroughPrepared {

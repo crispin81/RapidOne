@@ -3906,7 +3906,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "rapidone"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "ash",
  "base64 0.23.1",

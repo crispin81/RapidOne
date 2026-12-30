@@ -1371,6 +1371,16 @@ mod tests {
         let scene = grid();
         let mut cases = vec![RenderSettings::default()];
         cases.push(RenderSettings { exposure: 0.6, contrast: 30.0, highlights: -50.0, shadows: 40.0, whites: 15.0, blacks: -20.0, vibrance: 25.0, saturation: 15.0, ..Default::default() });
+        // Astro's own Shadows, each way.
+        cases.push(RenderSettings { shadows: 80.0, astro_shadows: 1.0, ..Default::default() });
+        cases.push(RenderSettings { shadows: -80.0, astro_shadows: 1.0, highlights: -40.0, ..Default::default() });
+        // And in masks: one read from its place, one from the colour, with the slider too.
+        let astro_masks = vec![
+            crate::gradient::Gradient { kind: crate::gradient::Kind::Linear, full: [0.1, 0.5], zero: [0.6, 0.5], shadows: 90.0, exposure: 0.4, ..Default::default() },
+            crate::gradient::Gradient { kind: crate::gradient::Kind::Luminosity, near: 0.4, far: 0.0, fade: 0.1, shadows: -70.0, contrast: 20.0, ..Default::default() },
+        ];
+        cases.push(RenderSettings { gradients: astro_masks.clone(), astro_shadows: 1.0, ..Default::default() });
+        cases.push(RenderSettings { gradients: astro_masks, astro_shadows: 1.0, shadows: 40.0, blacks: -30.0, ..Default::default() });
         let mut tools = RenderSettings { profile: Profile::ShinobiStandard, ..Default::default() };
         tools.tools.mixer[3] = [-20.0, -30.0, 10.0];
         tools.tools.curve_rgb = vec![[0.0, 0.0], [128.0, 140.0], [255.0, 255.0]];

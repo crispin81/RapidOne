@@ -131,45 +131,6 @@ pub fn mean_log_luminance(rgb: &[u8]) -> Option<f32> {
     Some(mean.log2() as f32)
 }
 
-/// Timelapse's testing access (Chris, 16 Dec): only a scrambled fingerprint of the code is in the
-/// source. Entered once, the fingerprint is saved in the app's own data folder (`timelapse-access`, beside `models`),
-/// so every run on this computer remembers it. Delete that file to be asked again.
-const TIMELAPSE_ACCESS_HASH: &str = "4bbdb5d2f430a5b93c307f0147b75075d0c083eca22b73d404d299319f5c84c0";
-
-fn timelapse_access_file() -> Option<PathBuf> {
-    crate::mask::app_models_dir().and_then(|m| m.parent().map(|p| p.join("timelapse-access")))
-}
-
-/// The fingerprint of a typed code (any case, spaces round it ignored).
-fn timelapse_access_hash(code: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(format!("rapidone-timelapse|{}", code.trim().to_uppercase()));
-    format!("{:x}", h.finalize())
-}
-
-/// Whether timelapse's testing code has been entered on this computer.
-#[tauri::command]
-pub fn timelapse_access() -> bool {
-    timelapse_access_file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .is_some_and(|t| t.trim() == TIMELAPSE_ACCESS_HASH)
-}
-
-/// The typed code checked; when it's right, remembered on this computer. Returns whether it was right.
-#[tauri::command]
-pub fn timelapse_access_try(code: String) -> Result<bool, String> {
-    if timelapse_access_hash(&code) != TIMELAPSE_ACCESS_HASH {
-        return Ok(false);
-    }
-    let f = timelapse_access_file().ok_or("no app data folder")?;
-    if let Some(dir) = f.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&f, format!("{TIMELAPSE_ACCESS_HASH}\n")).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

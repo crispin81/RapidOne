@@ -29,16 +29,6 @@ export function measureBrightness(paths: string[]): Promise<FrameBrightness[]> {
   return invoke("timelapse_brightness", { paths });
 }
 
-/** Timelapse's testing access, saved in the app's data folder (every run on this computer shares it). */
-export function timelapseAccess(): Promise<boolean> {
-  return invoke("timelapse_access");
-}
-
-/** Checks a typed code (only its fingerprint is in the app); when right, it's remembered on this computer. */
-export function timelapseAccessTry(code: string): Promise<boolean> {
-  return invoke("timelapse_access_try", { code });
-}
-
 /** Starts a video of `total` frames in the frames' folder (1080p, or 4K with `uhd`). Returns its file name. */
 export function timelapseRenderStart(folder: string, total: number, uhd: boolean, fps: number, colour: string, portrait = false, saveTo: string | null = null, quality: "standard" | "high" = "standard"): Promise<string> {
   return invoke("timelapse_render_start", { folder, total, uhd, fps, colour, portrait, saveTo, quality });

@@ -8337,7 +8337,7 @@ button.btn-redock:hover,
   align-self: center;
 }
 
-/* The testing access code box (timelapse; Chris, 16 Dec). */
+/* RC Astro's activation code box. */
 .testing-access__input {
   width: 160px;
   margin: 4px 0 6px;
@@ -8729,6 +8729,19 @@ button.btn-redock:hover,
 }
 .flythrough__preview img {
   cursor: crosshair;
+}
+.flythrough__preview img.flythrough__plain {
+  cursor: default;
+}
+/* Fly-through or Cube effect, at the top of the window (Chris, 28 Dec). */
+.flythrough__style {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  margin: 2px 0 8px;
+}
+.flythrough__style .flythrough__switch {
+  grid-template-columns: repeat(2, 104px);
 }
 .flythrough__preview {
   position: relative;

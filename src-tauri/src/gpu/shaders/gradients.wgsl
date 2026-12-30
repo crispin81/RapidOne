@@ -118,6 +118,8 @@ struct Local {
     whites: f32,
     blacks: f32,
     saturation: f32,
+    // Shadows in astro mode (-100..100), for mask_astro_shadows; `shadows` is then 0.
+    astro_shadows: f32,
 }
 
 // gradient::MaskShape::at for the mask record at `o` (x, y: fractions of the whole photo).
@@ -145,7 +147,7 @@ fn grads_keyed() -> bool { return P(R_GRADS_KEY + 1u) > 0.5; }
 // gradient::Prepared::at_px (x, y: fractions of the whole photo; `lab`: grads_lab of the pixel's
 // scene light, if `has_lab`)
 fn local_at(x: f32, y: f32, lab: vec3f, has_lab: bool) -> Local {
-    var l = Local(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var l = Local(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let count = u32(P(R_GRADS + 1u));
     let aspect = P(R_GRADS + 3u);
     var o = u32(P(R_GRADS + 2u));
@@ -160,7 +162,7 @@ fn local_at(x: f32, y: f32, lab: vec3f, has_lab: bool) -> Local {
         l.tint += w * lut[sl + 2u] / 100.0;
         l.contrast += w * lut[sl + 3u] / 100.0;
         l.highlights += w * lut[sl + 4u] / 100.0;
-        l.shadows += w * lut[sl + 5u] / 100.0;
+        if on(T_ASTRO_SHADOWS) { l.astro_shadows += w * lut[sl + 5u]; } else { l.shadows += w * lut[sl + 5u] / 100.0; }
         l.whites += w * lut[sl + 6u] / 100.0;
         l.blacks += w * lut[sl + 7u] / 100.0;
         l.saturation += w * lut[sl + 8u] / 100.0;

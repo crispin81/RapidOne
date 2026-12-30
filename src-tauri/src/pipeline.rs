@@ -342,6 +342,11 @@ pub struct RenderSettings {
     /// crop. Only astro mode sends it.
     #[serde(default)]
     pub cast: f32,
+    /// Astro's Shadows (Chris, 27 Dec), 1 on: Shadows lifts the nebula over the sky (`astro_shadows`) instead of
+    /// photography's photo-adaptive curve, in the masks too (`mask_astro_shadows`). Only astro mode sends it, and only
+    /// with Shadows moved, on the picture or in a mask.
+    #[serde(default)]
+    pub astro_shadows: f32,
     /// Objects removed (`removal`), blended into the scene before everything else.
     #[serde(default)]
     pub removals: Vec<crate::removal::Spot>,
@@ -760,6 +765,24 @@ fn shadows_linked(e: f32, shadows: f32, highlights: f32, offset: f32, t: &Tuning
     own + (link - 1.0) * hs_curve(e + t.shadows_highlights_plus_local * offset, shadows, m, &t.photo_stats, false) + mid
 }
 
+/// Astro's Shadows (`RenderSettings::astro_shadows`): stops to add at `e`, `offset` being the area's brightness
+/// relative to the pixel and `sky` the picture's sky, all in stops over grey. Photography's curve is placed from the
+/// whole picture's brightness, so on a small nebula in a black sky it works far below the sky and nothing moves (M42:
+/// its peak at -11.6 stops, the sky at -5.2, the nebula at -4 to -1).
+/// Up: the dark parts of the nebula lift (most at 1.2 stops over the sky, then less and less towards its bright
+/// parts; Chris: "target the dark shadows more without lifting all the black"); the sky stays. Read mostly from the area, so the nebula keeps its detail, but a pixel as dark as the sky stays dark (dust lanes).
+/// Down: the sky and the faint nebula go darker, the bright nebula stays.
+fn astro_shadows(e: f32, shadows: f32, offset: f32, sky: f32) -> f32 {
+    let a = shadows / 100.0;
+    let area = e + 0.6 * offset;
+    if a > 0.0 {
+        let nebula = ramp(area, sky + 0.15, sky + 1.3) * (1.0 - ramp(area, sky + 1.2, sky + 5.4));
+        1.7 * a * nebula.min(ramp(e, sky + 0.15, sky + 0.9))
+    } else {
+        1.5 * a * (1.0 - ramp(area, sky, sky + 4.0))
+    }
+}
+
 /// Stops taken off + Highlights' `lift` for a tone it takes to `lifted` (stops over grey): more
 /// towards white (`Tuning::highlights_plus_ease`), so light cloth keeps its folds.
 fn highlights_plus_ease(lift: f32, lifted: f32, highlights: f32, t: &Tuning) -> f32 {
@@ -1109,6 +1132,10 @@ pub struct Tuning {
     /// mean, p50, p90, p99.5 of each pixel's light before the tone sliders), set
     /// per photo at render time.
     pub photo_stats: [f32; 4],
+    /// 1 = Shadows on astro's own curve (`astro_shadows`), set per render from the settings; 0 for every photo.
+    pub astro_shadows: f32,
+    /// The picture's sky for `astro_shadows` (`ToneMap::sky`), set per render as `photo_stats` is.
+    pub astro_sky: f32,
     /// Shadows' lift x (1 - this x max(0, -Highlights) / 100): in Lightroom a
     /// negative Highlights weakens Shadows (slider-mix kit: Highlights -85 cut
     /// Shadows +44's lift in the darks about 40%; food ladder about 55%).
@@ -1362,6 +1389,8 @@ impl Default for Tuning {
             shadows_plus_model: [0.0; 11],
             shadows_minus_model: [0.0; 11],
             photo_stats: [-1.4, -1.4, 0.0, 1.5],
+            astro_shadows: 0.0,
+            astro_sky: -5.0,
             shadows_highlights_link: 0.0,
             highlights_tail: 0.0,
             highlights_tail_width: 3.0,
@@ -1749,7 +1778,9 @@ pub fn tone_bands_span(c: [f32; 3], s: &RenderSettings, t: &Tuning, offset: f32,
         } else {
         let lift = strength(s.highlights, t.highlights_plus, t.highlights_minus) * (highlights_weight(pos(e + at_hi), s.highlights > 0.0, t) + t.highlights_global * ramp(key, t.highlights_global_from, t.highlights_global_from + t.highlights_global_width.max(0.1)));
         e += lift - highlights_plus_ease(lift, e + lift, s.highlights, t);
-        if t.shadows_adaptive > 0.5 {
+        if t.astro_shadows > 0.5 {
+            e += astro_shadows(e, s.shadows, offset, t.astro_sky);
+        } else if t.shadows_adaptive > 0.5 {
             e += shadows_linked(e, s.shadows, s.highlights, offset, t);
         } else {
         let sh = if s.shadows > 0.0 && t.shadows_pow != 1.0 { 100.0 * (s.shadows / 100.0).powf(t.shadows_pow) } else { s.shadows };
@@ -1804,6 +1835,18 @@ pub fn tone_bands_span(c: [f32; 3], s: &RenderSettings, t: &Tuning, offset: f32,
     recover_colour(c.map(|v| (l * scale + (v - l) * keep).max(0.0)), s.highlights, t, offset)
 }
 
+/// A mask's Shadows in astro mode (-100..100; overlapping masks add up): `astro_shadows` on the scene light, so it
+/// does inside the mask what the slider does to the whole picture. (Photography's, `gradient::Local::display`, lifts
+/// black the most, so it greyed the sky.) Held to 150, under where the curve would turn tones over.
+fn mask_astro_shadows(c: [f32; 3], amount: f32, offset: f32, sky: f32) -> [f32; 3] {
+    let l = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+    if amount == 0.0 || l <= 1e-7 {
+        return c;
+    }
+    let k = astro_shadows((l / 0.18).log2(), amount.clamp(-150.0, 150.0), offset, sky).exp2();
+    c.map(|v| v * k)
+}
+
 /// Each pixel's area brightness relative to its own (stops), and the photo's
 /// mean log brightness, for the local tone sliders (`tone_bands_at`). The area
 /// brightness is an edge-aware smoothing of log brightness - a guided filter,
@@ -1819,6 +1862,9 @@ pub struct ToneMap {
     pub span: f32,
     /// Mean, p50, p90 and p99.5 of each pixel's light (stops over mid-grey).
     pub stats: [f32; 4],
+    /// The sky of an astro picture (stops over mid-grey), for `astro_shadows`: the brightness a quarter of the
+    /// picture is under. Black (a stack's empty edges, a star layer's background) isn't counted.
+    pub sky: f32,
 }
 
 /// The tone map's small copy (`ToneMap::build`): mean log brightness per
@@ -1895,7 +1941,7 @@ impl ToneMap {
                 g.offset_at(ev(lit[i]), fx * g.w as f32 / g.scale, fy * g.h as f32 / g.scale, t)
             })
             .collect();
-        ToneMap { offset, grid: ToneGrid::default(), key: self.key, span: self.span, stats: self.stats }
+        ToneMap { offset, grid: ToneGrid::default(), key: self.key, span: self.span, stats: self.stats, sky: self.sky }
     }
 
     /// Whether these settings need one.
@@ -1903,6 +1949,7 @@ impl ToneMap {
         ((s.highlights != 0.0 || s.shadows != 0.0 || s.whites != 0.0 || s.blacks != 0.0)
             && (t.tone_local != 0.0 || t.tone_local_wb != 0.0 || t.tone_key != 0.0 || t.tone_span != 0.0 || t.hs_adaptive > 0.5 || t.shadows_adaptive > 0.5))
             || (s.contrast != 0.0 && t.contrast_key != 0.0)
+            || (s.astro_shadows > 0.5 && s.gradients.iter().any(|g| !g.hidden && g.shadows != 0.0))
     }
 
     /// From each pixel's scene light (luminance after exposure and white balance).
@@ -1987,7 +2034,9 @@ impl ToneMap {
         lv.par_sort_unstable_by(|a, b| a.total_cmp(b));
         let q = |f: f32| lv[((lv.len() - 1) as f32 * f) as usize];
         let stats = [lv.iter().sum::<f32>() / lv.len() as f32, q(0.5), q(0.9), q(0.995)];
-        ToneMap { offset, grid, key, span, stats }
+        let shown = &lv[lv.partition_point(|&v| v < -12.0)..];
+        let sky = shown.get(shown.len() / 4).map_or(-5.0, |v| v.clamp(-6.5, -2.0));
+        ToneMap { offset, grid, key, span, stats, sky }
     }
 }
 
@@ -2834,10 +2883,13 @@ fn render_core_q<T: Copy + Send + 'static>(
     // `ToolTuning::mix_before_tone`); Luminance stays on the shown colour.
     let mix_scene = tuning.tools.mix_before_tone > 0.5;
     let (w, h) = (scene.width, scene.height);
-    let grads = match &frame {
+    let mut grads = match &frame {
         Some(f) => crate::gradient::Prepared::new(&settings.gradients, f.full_w.round() as usize, f.full_h.round() as usize, settings.subject_mask.as_deref(), settings.depth_map.as_deref(), gain),
         None => crate::gradient::Prepared::new(&settings.gradients, w, h, settings.subject_mask.as_deref(), settings.depth_map.as_deref(), gain),
     };
+    if let Some(g) = &mut grads {
+        g.astro = settings.astro_shadows > 0.5;
+    }
     // Pixel i as fractions of the whole photo.
     let frac = |i: usize| match &frame {
         Some(f) => f.frac(i, w),
@@ -2879,7 +2931,7 @@ fn render_core_q<T: Copy + Send + 'static>(
     // The photo's brightness statistics, for photo-adaptive Highlights / Shadows.
     let with_stats;
     let tuning = match &tone_map {
-        Some(m) if tuning.hs_adaptive > 0.5 || tuning.shadows_adaptive > 0.5 => { with_stats = Tuning { photo_stats: m.stats, ..*tuning }; &with_stats }
+        Some(m) if tuning.hs_adaptive > 0.5 || tuning.shadows_adaptive > 0.5 || settings.astro_shadows > 0.5 => { with_stats = Tuning { photo_stats: m.stats, astro_shadows: settings.astro_shadows, astro_sky: m.sky, ..*tuning }; &with_stats }
         _ => tuning,
     };
     // The measured tone table: the four tone sliders come off the scene-light
@@ -2920,7 +2972,8 @@ fn render_core_q<T: Copy + Send + 'static>(
         };
         if scale == 1.0 { mixed } else { mixed.map(|v| v / scale) }
     };
-    let tone_with = |settings: &RenderSettings, i: usize, p: [f32; 3]| -> [f32; 3] {
+    // `mask`: the masks' astro Shadows there.
+    let tone_with = |settings: &RenderSettings, i: usize, p: [f32; 3], mask: f32| -> [f32; 3] {
         let (offset, key, span) = at(i);
         if let Some(pr) = adobe {
             // Fine tuning (in `light`, with exposure), then the profile's
@@ -2930,13 +2983,13 @@ fn render_core_q<T: Copy + Send + 'static>(
             let lit = apply3(&from_pp, pr.working(pre).map(|v| v * gain));
             let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain, wb_blue);
             let lit = if mix_scene { mixed_scene(lit, mix_solve_scale(apply3(&to_pp, lit)), &|x| adjust_plain.apply(adobe_fix(apply3(&from_pp, pr.finish(apply3(&to_pp, x))), tuning), &oklab)) } else { lit };
-            let shaped = contrast_and_tone(lit, settings, tuning, offset, key, span);
+            let shaped = contrast_and_tone(mask_astro_shadows(lit, mask, offset, tuning.astro_sky), settings, tuning, offset, key, span);
             return adobe_fix(apply3(&from_pp, pr.finish(apply3(&to_pp, shaped))), tuning);
         }
         let lit = apply3(&light, p).map(|v| v.max(0.0));
         let lit = crate::tools::shadow_tint(lit, settings.tools.cal_shadow_tint * settings.shadow_tint_scale.unwrap_or(1.0), &tuning.tools, camera.as_ref(), wb_gain, wb_blue);
         let lit = if mix_scene { mixed_scene(lit, 1.0, &|x| adjust.apply(base_curve(x), &oklab)) } else { lit };
-        let shaped = contrast_and_tone(lit, settings, tuning, offset, key, span);
+        let shaped = contrast_and_tone(mask_astro_shadows(lit, mask, offset, tuning.astro_sky), settings, tuning, offset, key, span);
         base_curve(shaped)
     };
     // The photo's lightness without the tone sliders, from every 7th pixel.
@@ -2950,7 +3003,7 @@ fn render_core_q<T: Copy + Send + 'static>(
         // Measured without Exposure (it scaled the measures out of the kit's
         // range on edits with big Exposure moves).
         let k = if table.is_some() || tuning.tone_adapt_no_exposure > 0.5 { 2f32.powf(-settings.exposure) } else { 1.0 };
-        let l: Vec<f32> = (0..scene.px.len()).into_par_iter().step_by(7).map(|i| lightness(tone_with(&zeroed, i, scene.px[i].map(|v| v * k)))).collect();
+        let l: Vec<f32> = (0..scene.px.len()).into_par_iter().step_by(7).map(|i| lightness(tone_with(&zeroed, i, scene.px[i].map(|v| v * k), 0.0))).collect();
         crate::tonetable::PhotoStats::of(l)
     });
     if let Some(slot) = &settings.measure_into {
@@ -2972,12 +3025,12 @@ fn render_core_q<T: Copy + Send + 'static>(
         }
         _ => settings.clone(),
     };
-    let tone_base = |i: usize, p: [f32; 3]| tone_with(&bands, i, p);
+    let tone_base = |i: usize, p: [f32; 3], mask: f32| tone_with(&bands, i, p, mask);
     // Everything up to the rendered colour, for one pixel.
     let tone = |i: usize, p: [f32; 3]| {
         // Gradients' Exposure and white balance, on the scene light.
-        let p = match &grads { Some(g) => { let (fx, fy) = frac(i); g.at_px(fx, fy, p).scene(p) } None => p };
-        let mut shown = tone_base(i, p);
+        let (p, mask) = match &grads { Some(g) => { let (fx, fy) = frac(i); let l = g.at_px(fx, fy, p); (l.scene(p), l.astro_shadows) } None => (p, 0.0) };
+        let mut shown = tone_base(i, p, mask);
         if let (Some(t), Some(st)) = (table, &stats) {
             // New lightness from the table, colour scaled with it; then the
             // colour strength set to the table's change from the original.
@@ -3582,6 +3635,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Astro's Shadows: tones stay in order; up lifts the nebula, not the sky or the bright core; down darkens the
+    /// sky; and photography's Shadows is untouched by it (`astro_shadows` 0).
+    #[test]
+    fn astro_shadows_lifts_the_nebula_not_the_sky() {
+        for sky in [-6.5f32, -5.2, -3.5, -2.0] {
+            // (150: as far as overlapping masks go.)
+            for sh in [-150.0f32, -100.0, -50.0, 50.0, 100.0, 150.0] {
+                for off in [-2.0f32, 0.0, 2.0] {
+                    let mut prev = f32::MIN;
+                    for i in 0..1200 {
+                        let e = -9.0 + i as f32 * 0.01;
+                        let out = e + astro_shadows(e, sh, off, sky);
+                        assert!(out > prev, "inversion at {e}, sky {sky}, Shadows {sh}, area {off}");
+                        prev = out;
+                    }
+                }
+            }
+        }
+        assert_eq!(astro_shadows(-5.2, 100.0, 0.0, -5.2), 0.0);
+        assert!(astro_shadows(-4.0, 100.0, 0.0, -5.2) > 1.5);
+        // Aimed at the dark parts: a brighter one (level ~90) gets under a quarter of their lift.
+        assert!(astro_shadows(-1.0, 100.0, 0.0, -5.2) < 0.25 * astro_shadows(-4.0, 100.0, 0.0, -5.2));
+        assert_eq!(astro_shadows(1.5, 100.0, 0.0, -5.2), 0.0);
+        assert!(astro_shadows(-5.2, -100.0, 0.0, -5.2) < -1.4);
+
+        // A small nebula (level about 40) in a black sky (about 15): the whole render.
+        let px = (0..1024).map(|i| if i % 32 > 27 && i / 32 > 27 { [0.021; 3] } else { [0.0047; 3] }).collect();
+        let scene = SceneImage { width: 32, height: 32, px, source_long: 32 };
+        let show = |shadows: f32, astro_shadows: f32| {
+            let out = render(&scene, &RenderSettings { profile: Profile::AsIs, shadows, astro_shadows, ..Default::default() }, 0.0, None);
+            (out.get_pixel(3, 3)[1] as i32, out.get_pixel(30, 30)[1] as i32)
+        };
+        let (sky, nebula) = show(0.0, 0.0);
+        let (sky_up, nebula_up) = show(100.0, 1.0);
+        assert!((sky_up - sky).abs() <= 1 && nebula_up > nebula + 20, "sky {sky} -> {sky_up}, nebula {nebula} -> {nebula_up}");
+        assert_eq!(show(0.0, 1.0), (sky, nebula));
+
+        // A mask's Shadows over the whole picture is the slider's own, up and down, and nothing outside the mask.
+        use crate::gradient::{Gradient, Kind};
+        let render_one = |shadows: f32, gradients: Vec<Gradient>| {
+            render(&scene, &RenderSettings { profile: Profile::AsIs, shadows, gradients, astro_shadows: 1.0, ..Default::default() }, 0.0, None)
+        };
+        let all = Gradient { kind: Kind::Linear, full: [2.0, 0.5], zero: [3.0, 0.5], ..Default::default() };
+        for sh in [100.0, -60.0] {
+            let (slider, mask) = (render_one(sh, vec![]), render_one(0.0, vec![Gradient { shadows: sh, ..all.clone() }]));
+            assert!(slider.as_raw().iter().zip(mask.as_raw()).all(|(a, b)| a.abs_diff(*b) <= 1), "Shadows {sh}: a mask differs from the slider");
+        }
+        let plain = render_one(0.0, vec![]);
+        let outside = render_one(0.0, vec![Gradient { shadows: 100.0, full: [-3.0, 0.5], zero: [-2.0, 0.5], ..all }]);
+        assert!(plain.as_raw() == outside.as_raw());
     }
 
     #[test]

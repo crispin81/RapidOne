@@ -27,6 +27,10 @@ import {
  * Its sliders follow Edit's (CLAUDE.md, Chris 1 Dec / 9 Dec): one group, Motion (Shift+M selects it), each
  * slider's letter held with ↑/↓ to change it (Ctrl for the big step, Backspace resets). Depth and Push
  * in are 0 as designed (×1), up for more, down for less; Length is the clip's seconds.
+ *
+ * Its second style, Cube effect (Chris, 28 Dec; flythrough/cube.rs), picked at the top of the window: the
+ * same picture as a glowing cloud in a thin box, turned once all the way round. Everything else works the
+ * same; its sliders are Depth, Tilt, Zoom and Length, each style keeping its own.
  */
 
 /** A camera with motion lines (the handover's icon), in the top bar's 14 px look. */
@@ -40,8 +44,11 @@ export function FlyThroughIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+type Style = "fly" | "cube";
+type SliderId = "depth" | "push" | "tilt" | "zoom" | "length";
+
 interface SliderDef {
-  id: "depth" | "push" | "length";
+  id: SliderId;
   key: string;
   label: string;
   min: number;
@@ -54,7 +61,9 @@ interface SliderDef {
   show: (v: number) => string;
 }
 
-const SLIDERS: SliderDef[] = [
+const signed = (v: number) => (v > 0 ? `+${v}` : `${v}`);
+
+const FLY_SLIDERS: SliderDef[] = [
   {
     id: "depth",
     key: "D",
@@ -66,7 +75,7 @@ const SLIDERS: SliderDef[] = [
     reset: 0,
     neutral: 0,
     title: "Depth (parallax): how much nearer gas and stars slide past the faint background. Up for more, down for less; all the way down is a flat pan",
-    show: (v) => (v > 0 ? `+${v}` : `${v}`),
+    show: signed,
   },
   {
     id: "push",
@@ -79,7 +88,7 @@ const SLIDERS: SliderDef[] = [
     reset: 0,
     neutral: 0,
     title: "Push in (dolly): how far the camera moves closer over the clip. Up for more, down for less; all the way down keeps the same distance",
-    show: (v) => (v > 0 ? `+${v}` : `${v}`),
+    show: signed,
   },
   {
     id: "length",
@@ -96,13 +105,22 @@ const SLIDERS: SliderDef[] = [
   },
 ];
 
+const share = { min: -100, max: 100, step: 1, big: 10, reset: 0, neutral: 0, show: signed };
+const CUBE_SLIDERS: SliderDef[] = [
+  { ...share, id: "depth", key: "D", label: "Depth", title: "Depth: how deep the cloud is, front to back. Up for deeper, down for flatter" },
+  { ...share, id: "tilt", key: "T", label: "Tilt", title: "Tilt: how far the camera rises to look down on the cloud as it turns. Up for more, down for less; all the way down stays level" },
+  { ...share, id: "zoom", key: "Z", label: "Zoom", title: "Zoom: how big the cloud is in the video. Up for bigger (the box runs off the sides), down for smaller" },
+  { ...FLY_SLIDERS[2], title: "Length: the seconds one full turn takes (8 to 60), before the Original reveal" },
+];
+const SLIDERS: Record<Style, SliderDef[]> = { fly: FLY_SLIDERS, cube: CUBE_SLIDERS };
+
 // The same sliders as the app's panels draw them (vertical, Edit's look; Chris, 16 Dec), with their
 // full names (only three of them).
-const PANEL_DEFS: Record<SliderDef["id"], PanelSliderDef> = Object.fromEntries(
-  SLIDERS.map((d) => [
+const panelDefs = (style: Style): Partial<Record<SliderId, PanelSliderDef>> => Object.fromEntries(
+  SLIDERS[style].map((d) => [
     d.id,
     {
-      id: `flythrough-${d.id}`,
+      id: `${style === "cube" ? "cube" : "flythrough"}-${d.id}`,
       label: d.label,
       code: `Key${d.key}`,
       modifier: "none",
@@ -117,7 +135,8 @@ const PANEL_DEFS: Record<SliderDef["id"], PanelSliderDef> = Object.fromEntries(
       format: d.show,
     } satisfies PanelSliderDef,
   ]),
-) as Record<SliderDef["id"], PanelSliderDef>;
+);
+const PANEL_DEFS = { fly: panelDefs("fly"), cube: panelDefs("cube") };
 
 /** "O R I G I N A L" in the app's font, white on clear, for the reveal's band (flythrough.rs scales it). */
 async function labelPng(): Promise<string | null> {
@@ -178,9 +197,19 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
   const landscape = videos === "landscape";
   const portrait = videos === "portrait";
   const [uhd, setUhd] = useState(false);
-  const [values, setValues] = useState({ depth: 0, push: 0, length: 20 });
+  const [style, setStyle] = useState<Style>("fly");
+  const cube = style === "cube";
+  const start0 = { depth: 0, push: 0, tilt: 0, zoom: 0, length: 20 };
+  const [kept, setKept] = useState<Record<Style, Record<SliderId, number>>>({ fly: start0, cube: start0 });
+  const values = kept[style];
+  const sliders = SLIDERS[style];
+  const [outline, setOutline] = useState(true);
   const [focus, setFocus] = useState<[number, number] | null>(null);
+  // The fly-through zooms back out after the zoom in, still panning (Chris, 28 Dec).
+  const [zoomOut, setZoomOut] = useState(false);
   const [reveal, setReveal] = useState(false);
+  // Fly-through, then the cube, then the reveal, as one video (Chris, 28 Dec); each with its own sliders.
+  const [all, setAll] = useState(false);
   const [quality, setQuality] = useState<"standard" | "high">("standard");
   const [t, setT] = useState(0);
   const [frames, setFrames] = useState<Partial<Record<Shape, FlyThroughFrame>>>({});
@@ -243,6 +272,7 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
     el.addEventListener("pointercancel", up);
   };
 
+  const cubeLook = { tilt: 1 + kept.cube.tilt / 100, zoom: 1 + kept.cube.zoom / 200, outline };
   const options: FlyThroughOptions = {
     landscape,
     portrait,
@@ -251,9 +281,24 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
     depth: 1 + values.depth / 100,
     push: 1 + values.push / 100,
     focus,
+    zoomOut,
     reveal,
     quality,
+    cube: cube ? cubeLook : null,
+    thenCube: null,
   };
+  // What Render makes: the style shown, or all three.
+  const renderOptions: FlyThroughOptions = !all
+    ? options
+    : {
+        ...options,
+        duration: kept.fly.length,
+        depth: 1 + kept.fly.depth / 100,
+        push: 1 + kept.fly.push / 100,
+        reveal: true,
+        cube: null,
+        thenCube: { duration: kept.cube.length, depth: 1 + kept.cube.depth / 100, look: cubeLook },
+      };
   const optionsKey = JSON.stringify(options);
 
   // The picture at full size, once (the engine keeps it while the dialog is open).
@@ -276,28 +321,51 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
   }, []);
 
   // The preview frames (one per video made) follow the options and the scrubber (the newest asked wins).
+  // The Cube effect's take longer: one at a time, then the newest.
   const asked = useRef(0);
-  const outName = `${baseName(path).replace(/\.[^.]+$/, "")}_flythrough_${portrait ? "portrait" : "landscape"}.mp4`;
+  const cubeBusy = useRef(false);
+  const cubeNext = useRef<(() => void) | null>(null);
+  const outName = `${baseName(path).replace(/\.[^.]+$/, "")}_${all ? "all3" : cube ? "cube" : "flythrough"}_${portrait ? "portrait" : "landscape"}.mp4`;
   const shapes: Shape[] = [...(landscape ? (["landscape"] as const) : []), ...(portrait ? (["portrait"] as const) : [])];
   useEffect(() => {
     if (!prepared) return;
     const n = ++asked.current;
-    const timer = window.setTimeout(() => {
+    const show = () =>
       Promise.all(shapes.map((v) => flythroughPreview(prepared.key, v, options, t).then((f) => [v, f] as const)))
         .then((got) => n === asked.current && setFrames(Object.fromEntries(got)))
         .catch((e) => n === asked.current && setFailed(String(e)));
-    }, 60);
+    const showCube = () => {
+      if (n !== asked.current) return;
+      if (cubeBusy.current) {
+        cubeNext.current = showCube;
+        return;
+      }
+      cubeBusy.current = true;
+      void show().finally(() => {
+        cubeBusy.current = false;
+        const next = cubeNext.current;
+        cubeNext.current = null;
+        next?.();
+      });
+    };
+    const timer = window.setTimeout(cube ? showCube : show, 60);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prepared, t, optionsKey]);
   const soft = shapes.map((v) => frames[v]).find((f) => f?.soft);
 
-  const set = (id: SliderDef["id"], v: number) => {
-    const d = SLIDERS.find((s) => s.id === id)!;
-    setValues((vs) => ({
-      ...vs,
-      [id]: Math.min(d.max, Math.max(d.min, Math.round(v))),
-    }));
+  const set = (id: SliderId, v: number) => {
+    const d = sliders.find((s) => s.id === id)!;
+    setKept((k) => ({ ...k, [style]: { ...k[style], [id]: Math.min(d.max, Math.max(d.min, Math.round(v))) } }));
+  };
+  const pickStyle = (to: Style) => {
+    if (to === style || rendering) return;
+    // The other style's picture goes at once; its own takes a moment the first time.
+    setFrames({});
+    setDone(null);
+    setStyle(to);
+    // The cube starts square on, just the picture: show it turned.
+    setT(to === "cube" ? 0.2 : 0);
   };
 
   const start = async () => {
@@ -306,7 +374,7 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
     const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
     const dir = path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
     const saveTo = await save({
-      title: "Save the fly-through video",
+      title: all ? "Save the video" : cube ? "Save the Cube effect video" : "Save the fly-through video",
       defaultPath: `${dir}${sep}${outName}`,
       filters: [{ name: "MP4 video", extensions: ["mp4"] }],
     }).catch(() => null);
@@ -315,8 +383,8 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
     setRendering({ fraction: 0, message: "Starting…" });
     const unlisten = await onFlythroughProgress((p) => setRendering(p)).catch(() => null);
     try {
-      const label = reveal ? await labelPng() : null;
-      const written = await flythroughRender(prepared.key, path, options, label, saveTo);
+      const label = renderOptions.reveal ? await labelPng() : null;
+      const written = await flythroughRender(prepared.key, path, renderOptions, label, saveTo);
       // Said in the pop-up, which stays open for another render (Chris, 16 Dec).
       setRendering(null);
       setDone(`Complete: saved ${written.map(baseName).join(", ")}`);
@@ -349,13 +417,13 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
       return;
     }
     if (!groupOn) return;
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && SLIDERS.some((s) => s.key === k)) {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && sliders.some((s) => s.key === k)) {
       held.current = k;
       setHeldKey(k);
       e.preventDefault();
       return;
     }
-    const d = SLIDERS.find((s) => s.key === held.current);
+    const d = sliders.find((s) => s.key === held.current);
     if (!d) return;
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       const step = e.ctrlKey || e.metaKey ? d.big : d.step;
@@ -377,7 +445,7 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
   // A click on a preview: the spot of the picture under it (through the part that frame shows)
   // becomes the focus point.
   const pickFocus = (e: React.MouseEvent<HTMLImageElement>, f: FlyThroughFrame) => {
-    if (rendering) return;
+    if (rendering || cube) return;
     const r = e.currentTarget.getBoundingClientRect();
     const u = (e.clientX - r.left) / r.width;
     const v = (e.clientY - r.top) / r.height;
@@ -387,7 +455,7 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
   };
   // Where the focus point is in a preview frame (null when that frame doesn't show it).
   const focusAt = (f: FlyThroughFrame): [number, number] | null => {
-    if (!focus) return null;
+    if (!focus || cube) return null;
     const [x0, y0, x1, y1] = f.view;
     const u = (focus[0] - x0) / (x1 - x0);
     const v = (focus[1] - y0) / (y1 - y0);
@@ -398,7 +466,7 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
     <div className="starnet-dialog" role="dialog" aria-modal="true" aria-label="3D Fly-through">
       <div className="starnet-dialog__box terminal flythrough" ref={boxRef} tabIndex={-1} onKeyDown={onKeyDown} onKeyUp={onKeyUp} style={{ width: `${size.w * 100}vw`, height: `${size.h * 100}vh` }}>
         <div className="flythrough__resize" onPointerDown={startResize} title="Drag to resize (kept for next time)" aria-hidden="true" />
-        <div className="terminal__line terminal__line--title">3D FLY-THROUGH // the edited picture as a parallax video</div>
+        <div className="terminal__line terminal__line--title">3D FLY-THROUGH // {cube ? "the edited picture as a cloud turning in a box" : "the edited picture as a parallax video"}</div>
         <button
           type="button"
           className="flythrough__close"
@@ -412,6 +480,32 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
         {!ffmpeg && <p className="merge-dialog__problem">The video encoder (ffmpeg) wasn't found, so the video can't be made.</p>}
         {/* The whole window from the start, at its final size, the preview filling in when it's ready:
             no small "preparing" box first (Chris, 16 Dec). */}
+        {!failed && (
+          <div className="flythrough__style" style={{ zoom }}>
+            <div className="modeswitch flythrough__switch" role="tablist" aria-label="Style">
+              <span className="modeswitch__slider" style={{ transform: `translateX(${cube ? 100 : 0}%)` }} aria-hidden="true" />
+              {(
+                [
+                  ["fly", "Fly-through", "The camera pans across the picture and moves in, nearer gas and stars sliding past faster"],
+                  ["cube", "Cube effect", "The nebula as a glowing cloud with its stars in a thin box, turned once all the way round"],
+                ] as const
+              ).map(([v, label, title]) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="tab"
+                  aria-selected={style === v}
+                  className={`modeswitch__option${style === v ? " modeswitch__option--on" : ""}`}
+                  title={title}
+                  onClick={() => pickStyle(v)}
+                  disabled={Boolean(rendering)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {!failed && (
           <div className="flythrough__body">
             <div className="flythrough__pictures" style={portrait && laid.ph ? { flex: `0 1 ${Math.max(Math.round(560 * zoom), Math.round((laid.ph * 9) / 16))}px` } : undefined}>
@@ -469,7 +563,9 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
                           ))}
                         </div>
                         <div className="flythrough__hint" style={{ zoom }}>
-                          {focus ? (
+                          {cube ? (
+                            "One picture holds no real depth, so the cloud's shape is an artistic guess."
+                          ) : focus ? (
                             <>
                               Focus point set.{" "}
                               <button type="button" className="terminal__alt" onClick={() => setFocus(null)} disabled={Boolean(rendering)}>
@@ -485,12 +581,13 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
                         <img
                           src={f.image}
                           alt={`Preview of the ${v} video`}
-                          title="Click to choose a focus point: the camera slows down and moves in closer as it passes it"
+                          className={cube ? "flythrough__plain" : undefined}
+                          title={cube ? undefined : "Click to choose a focus point: the camera slows down and moves in closer as it passes it"}
                           onClick={(e) => pickFocus(e, f)}
                           draggable={false}
                         />
                       ) : (
-                        <span className="flythrough__loading">{prepared ? "Rendering the preview…" : "Rendering the picture and finding its stars…"}</span>
+                        <span className="flythrough__loading">{prepared ? (cube ? "Building the cloud…" : "Rendering the preview…") : "Rendering the picture and finding its stars…"}</span>
                       )}
                       {at && (
                         <span
@@ -523,10 +620,10 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
                   <span className="panel__key">M</span>otion
                 </h3>
                 <div className="panel__sliders">
-                  {SLIDERS.map((d) => (
+                  {sliders.map((d) => (
                     <VSlider
-                      key={d.id}
-                      def={PANEL_DEFS[d.id]}
+                      key={`${style}-${d.id}`}
+                      def={PANEL_DEFS[style][d.id]!}
                       value={values[d.id]}
                       neutral={d.reset}
                       active={groupOn && heldKey === d.key}
@@ -537,9 +634,34 @@ export default function FlyThroughDialog({ path, layers, onClose }: { path: stri
                   ))}
                 </div>
               </section>
+              {!cube && (
+                <div className="flythrough__row">
+                  <label
+                    className="flythrough__check"
+                    title="The camera moves in as usual, then back out to where it began while it carries on across the picture. It's closest half way through, over the focus point if there is one"
+                  >
+                    <input type="checkbox" checked={zoomOut} onChange={(e) => setZoomOut(e.target.checked)} disabled={Boolean(rendering)} /> Zoom back out
+                  </label>
+                </div>
+              )}
+              {cube && (
+                <div className="flythrough__row">
+                  <label className="flythrough__check" title="The thin lines round the cloud. They fade out where the video starts and ends, square on">
+                    <input type="checkbox" checked={outline} onChange={(e) => setOutline(e.target.checked)} disabled={Boolean(rendering)} /> Show the box
+                  </label>
+                </div>
+              )}
               <div className="flythrough__row">
                 <label className="flythrough__check" title="5 seconds at the end: a crossfade to the edited picture, still, with ORIGINAL underneath">
-                  <input type="checkbox" checked={reveal} onChange={(e) => setReveal(e.target.checked)} disabled={Boolean(rendering)} /> Add "Original" reveal at the end
+                  <input type="checkbox" checked={reveal || all} onChange={(e) => setReveal(e.target.checked)} disabled={Boolean(rendering) || all} /> Add "Original" reveal at the end
+                </label>
+              </div>
+              <div className="flythrough__row">
+                <label
+                  className="flythrough__check"
+                  title={`One video: the fly-through (${kept.fly.length} s), then the Cube effect (${kept.cube.length} s), then the Original reveal (5 s), fading from one to the next. Each uses its own sliders; the switch at the top shows them`}
+                >
+                  <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} disabled={Boolean(rendering)} /> All 3 in one video ({kept.fly.length + kept.cube.length + 5} s)
                 </label>
               </div>
               <div className="flythrough__centred flythrough__quality">

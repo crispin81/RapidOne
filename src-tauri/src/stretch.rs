@@ -667,17 +667,27 @@ fn apply_mix(m: &Mix, rgb: &mut [f32]) {
     // A lift (k above 1) only goes on what's above the line's sky (Chris, 9 Dec: "lifts its signal above its
     // own sky"); below it the line keeps its recorded depth. Lifting the dark side too sank a lifted line under
     // the others wherever the nebula is darker than the sky's middle (10 Dec: Ha up turned the dark gulf pink).
-    let lift = |d: f32, k: f32| if d > 0.0 || !m.above_only { d * k } else { d * k.min(1.0) };
+    // On the stretched channels (`above_only`) a lift eases into white (`ease_white`).
+    let lift = |d: f32, c: usize| {
+        let k = m.k[c];
+        if !m.above_only {
+            d * k
+        } else if d > 0.0 && k > 1.0 {
+            ease_white(m.base + d * k, m.base + k * (1.0 - m.med[c])) - m.base
+        } else {
+            d * k.min(1.0)
+        }
+    };
     if m.blend {
         for q in rgb.chunks_exact_mut(3) {
-            let [h, o, s]: [f32; 3] = std::array::from_fn(|c| (m.base + lift(q[c] - m.med[c], m.k[c])).clamp(0.0, 1.0));
+            let [h, o, s]: [f32; 3] = std::array::from_fn(|c| (m.base + lift(q[c] - m.med[c], c)).clamp(0.0, 1.0));
             let out = blend_px(h, o, s, m.sho);
             q.copy_from_slice(&out);
         }
         return;
     }
     for q in rgb.chunks_exact_mut(3) {
-        let s: [f32; 3] = std::array::from_fn(|c| lift(q[c] - m.med[c], m.k[c]));
+        let s: [f32; 3] = std::array::from_fn(|c| lift(q[c] - m.med[c], c));
         let (r, g, b) = if m.sho { (s[2], s[0], s[1]) } else { (s[0], s[1], s[1]) };
         q[0] = (m.base + r).max(0.0);
         q[1] = (m.base + g).max(0.0);
@@ -735,7 +745,11 @@ fn apply_mix_scaled(m: &Mix, rgb: &mut [f32], w: usize, h: usize, scale: f32, zo
                 Some(b) if z > 0.0 => s * (1.0 - z) + b[i].min(*s) * z,
                 _ => *s,
             };
-            px[c] += (k - 1.0) * base * wgt;
+            let extra = (k - 1.0) * base * wgt;
+            let d = px[c] - m.med[c];
+            // Eased into white by this pixel's own lift: one left as recorded (a star) stays as it is.
+            let own = if d > 0.0 { (1.0 + extra / d).min(k) } else { k };
+            px[c] = ease_white(px[c] + extra, m.med[c] + own * (1.0 - m.med[c]));
         }
     }
     let flat = Mix { k: std::array::from_fn(|c| m.k[c].min(1.0)), ..*m };
@@ -1586,6 +1600,33 @@ fn mtf(m: f32, x: f32) -> f32 {
 }
 
 
+/// Where a lifted brightness starts to ease into white; below it a lift is exactly as set.
+const EASE_FROM: f32 = 0.5;
+
+/**
+ * Highlight protection (Chris, 27 Dec: Ha and OIII up cut M 42's core off at flat white, gone from the 32-bit
+ * TIFF too): a value `y` brightened by a slider, eased into white instead of cut off there. `top` is what the
+ * same lift makes of white itself (above 1: the lift would clip). Up to `EASE_FROM` nothing changes; from there
+ * a smooth curve (the same slope where it starts) reaches 1 only at `top`, so what was apart stays apart.
+ */
+fn ease_white(y: f32, top: f32) -> f32 {
+    if top <= 1.0 || y <= EASE_FROM {
+        return y;
+    }
+    let s = (top - EASE_FROM) / (1.0 - EASE_FROM);
+    let u = ((y - EASE_FROM) / (top - EASE_FROM)).min(1.0);
+    EASE_FROM + (1.0 - EASE_FROM) * s * u / (1.0 + (s - 1.0) * u)
+}
+
+/// `x` lifted `k` times above `sky` only, eased into white.
+fn lift_above(x: f32, sky: f32, k: f32) -> f32 {
+    if x > sky {
+        ease_white(sky + k * (x - sky), sky + k * (1.0 - sky)).min(1.0)
+    } else {
+        x
+    }
+}
+
 /**
  * The six presets, all the standard STF (Chris, 7 Dec: "as close to standard as possible"): Normal is
  * STF linked (each channel's median and noise averaged into one black point and midtones for all three,
@@ -1674,7 +1715,7 @@ fn slider_target(target: f32, v: f32) -> f32 {
 }
 
 /// Whites act on the stretched picture (Chris, 7 Dec: on the linear data they did nothing, as only star
-/// cores are that bright there): the output divided by 1.4 (0) .. 1 (50) .. 0.6 (100), clipped at white.
+/// cores are that bright there): the output divided by 1.4 (0) .. 1 (50) .. 0.6 (100), eased into white (`ease_white`).
 fn slider_white_gain(v: f32) -> f32 {
     let v = v.clamp(0.0, 100.0);
     let t = if v >= 50.0 { 1.0 - 0.4 * (v - 50.0) / 50.0 } else { 1.0 + 0.4 * (50.0 - v) / 50.0 };
@@ -1692,7 +1733,7 @@ fn stretch_with_levels(s: &Stretch, rgb: &[f32], blacks: f32, mids: f32, whites:
     let mut out = stretch_core(s, rgb, blacks, mids);
     if gain != 1.0 {
         for x in out.iter_mut() {
-            *x = (*x * gain).min(1.0);
+            *x = ease_white(*x * gain, gain).min(1.0);
         }
     }
     out
@@ -1761,7 +1802,7 @@ fn done_levels(v: &[f32], sky: f32, black: f32, mids: f32, whites: f32) -> Vec<f
     let want = slider_target(sky_now, mids);
     let m = mtf(want, sky_now);
     let gain = slider_white_gain(whites);
-    v.iter().map(|&x| (mtf(m, ((x - lo) / span).clamp(0.0, 1.0)) * gain).min(1.0)).collect()
+    v.iter().map(|&x| ease_white(mtf(m, ((x - lo) / span).clamp(0.0, 1.0)) * gain, gain).min(1.0)).collect()
 }
 
 fn apply_stretch(s: &Stretch, rgb: &[f32]) -> Vec<f32> {
@@ -6331,8 +6372,9 @@ pub(crate) mod hoo {
         let lift = [lifts[0].clamp(0.5, 2.0), lifts[1].clamp(0.5, 2.0)];
         let pre_id = match before_denoise { Some(b) if b != input => Some(input_id(b)?), _ => None };
         let sat = saturation_from(vivid, base_for(boost));
+        // 14: the lifts ease into white (`ease_white`).
         // 13: Vivid joined the key, and results made while a moved Seestar stack read upside down are not reused.
-        let key = format!("hoo 13|{id}|{separator}|{target:.4}|{hubble}|{:.3}|{:.3}|{sat:.3}|{pre_id:?}", lift[0], lift[1]);
+        let key = format!("hoo 14|{id}|{separator}|{target:.4}|{hubble}|{:.3}|{:.3}|{sat:.3}|{pre_id:?}", lift[0], lift[1]);
         let out = cache_path(&key)?;
         let neb = cache_path(&format!("{key}|nebula"))?;
         let _g = RUN.lock().map_err(|e| e.to_string())?;
@@ -6612,9 +6654,8 @@ pub(crate) mod hoo {
         out.par_chunks_mut(3).zip(nebula.par_chunks_mut(3)).enumerate().for_each(|(i, (out, nebula))| {
             let (ha_i, o3_i) = (curve(l.ha[i], used.ha), curve(l.o3[i], used.o3));
             // Each line lifted above the sky only (Ha: Chris 9 Dec, as OIII's): 1.0 leaves it as recorded.
-            let up = |x: f32, k: f32| if x > target { (target + k * (x - target)).min(1.0) } else { x };
-            let hs = up(ha_i, lift[0]);
-            let os = up(o3_i, lift[1]);
+            let hs = lift_above(ha_i, target, lift[0]);
+            let os = lift_above(o3_i, target, lift[1]);
             let g = if hubble { (hs + os) * 0.5 } else { os };
             let mut c = [hs, g, os];
             // Saturation, faded in from the sky up (a smoothstep over target..target + 0.15).
@@ -7651,6 +7692,50 @@ mod tests {
         }
         save("crop100", &encode(&c, cw, ch, 400).unwrap().0);
         println!("crop vs full render, worst difference (away from the crop's edge): {worst}");
+    }
+
+    /// Highlight protection: a lift changes nothing up to `EASE_FROM`, never reaches white below the top, keeps the
+    /// order of brightnesses, has no step where the easing starts, and no lift means no change.
+    #[test]
+    fn lifts_ease_into_white() {
+        let xs: Vec<f32> = (0..=1000).map(|i| i as f32 / 1000.0).collect();
+        for k in [1.0f32, 1.2, 1.5, 1.74, 2.0] {
+            for sky in [0.072f32, 0.12, 0.168] {
+                let mut last = -1.0;
+                for &x in &xs {
+                    let y = lift_above(x, sky, k);
+                    let straight = if x > sky { sky + k * (x - sky) } else { x };
+                    if straight <= EASE_FROM || k == 1.0 {
+                        assert!((y - straight).abs() < 1e-6, "k {k} x {x}: {y}, not {straight}");
+                    }
+                    assert!(y > last && (x == 0.0 || y - last < 0.0021), "k {k} x {x}: {last} then {y}");
+                    assert!(x >= 1.0 || y < 1.0, "k {k} x {x} is white");
+                    last = y;
+                }
+                assert!((last - 1.0).abs() < 1e-6);
+            }
+        }
+        // Whites, on a plain stretch and on a finished HOO: up keeps every step apart; 0 and down are as before.
+        let grey: Vec<f32> = xs.iter().flat_map(|&x| [x; 3]).collect();
+        for w in [0.0f32, 25.0, 50.0, 75.0, 100.0] {
+            for v in [stretch_with_levels(&Stretch::None, &grey, 50.0, 50.0, w), done_levels(&grey, 0.12, 50.0, 50.0, w)] {
+                let g = slider_white_gain(w);
+                for (i, q) in v.chunks_exact(3).enumerate() {
+                    assert!(i == 0 || q[0] > v[i * 3 - 3], "Whites {w}: step {i} lost");
+                    if g <= 1.0 || xs[i] * g < EASE_FROM {
+                        assert!((q[0] - xs[i] * g).abs() < 1e-4, "Whites {w}: {} at {}", q[0], xs[i]);
+                    }
+                }
+            }
+        }
+        // The mono lines' mix: the lift eases, a line at x1 is left as recorded.
+        let m = Mix { med: [0.25; 3], k: [1.5, 1.0, 1.0], base: 0.25, sho: true, blend: false, above_only: true };
+        let mut v = grey.clone();
+        apply_mix(&m, &mut v);
+        for (i, q) in v.chunks_exact(3).enumerate().skip(1) {
+            assert!(q[1] > v[i * 3 - 2] && q[1] <= 1.0 + 1e-6, "Ha step {i} lost");
+            assert!((q[2] - xs[i]).abs() < 1e-6, "OIII changed at {}", xs[i]);
+        }
     }
 
     /// HOO / Hubble (`hoo::make`): nothing clipped in a bright Ha cloud, the sky neutral, Hubble's Ha gold.

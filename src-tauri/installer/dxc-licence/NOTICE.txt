@@ -1,0 +1,17 @@
+DirectX Shader Compiler (dxcompiler.dll): prepares RapidOne's rendering code for DirectX 12
+===========================================================================================
+
+RapidOne for Windows loads this library when it renders with DirectX 12.
+
+  Project:   DirectX Shader Compiler, https://github.com/microsoft/DirectXShaderCompiler
+  Copyright: Microsoft Corporation, and the LLVM contributors
+  Licence:   the source is under the University of Illinois Open Source License
+             (LLVM Release License). Its text, and the notices for the code it
+             contains, are in THIRD-PARTY-NOTICES.txt.
+  Changes:   none. This is Microsoft's own signed file from the Windows SDK's
+             Redist\D3D\x64 folder. Microsoft's list of files that may be
+             distributed unmodified with a Windows desktop program names it:
+             https://learn.microsoft.com/en-us/legal/windows-sdk/redist
+
+THIRD-PARTY-NOTICES.txt is the DirectX Shader Compiler part of the Windows SDK's
+own third-party notices, copied as text.

@@ -6,7 +6,9 @@
       "windows-lib/msvcp140_1.dll": "msvcp140_1.dll",
       "windows-lib/vcruntime140.dll": "vcruntime140.dll",
       "windows-lib/vcruntime140_1.dll": "vcruntime140_1.dll",
-      "windows-lib/DirectML.dll": "DirectML.dll"
+      "windows-lib/DirectML.dll": "DirectML.dll",
+      "windows-lib/dxcompiler.dll": "dxcompiler.dll",
+      "installer/dxc-licence/": "licences/dxc/"
     },
     "windows": {
       "nsis": {

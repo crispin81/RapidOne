@@ -1,6 +1,6 @@
 [package]
 name = "rapidone"
-version = "1.4.1"
+version = "1.5.0"
 description = "RapidOne RAW editor"
 authors = ["Chris Cork Photography"]
 edition = "2021"

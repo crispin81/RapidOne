@@ -15,14 +15,20 @@
 //! - Per frame: the gas by inverse mapping (cubic), the stars placed forward, far to near, then the
 //!   Stars layer's blend (`render_frame`). Piped to ffmpeg as raw frames.
 //! Export only: the TIFF and the stack are never written.
+//!
+//! Its second style, "Cube effect" (Chris, 28 Dec), turns the same picture into a cloud in a box: cube.rs.
+//! It shares the picture, the reveal, the encoder and the commands here; the fly-through's own frames don't
+//! change with it.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+mod cube;
 
 const FPS: u32 = 30;
 /// The lateral parallax at Depth 1: the offset per source pixel of pan, for the nearest gas.
@@ -56,15 +62,41 @@ pub struct Options {
     /// The focus point, as fractions of the picture's width and height (0..1), or none.
     #[serde(default)]
     pub focus: Option<[f64; 2]>,
+    /// Zoom back out after the zoom in, while the pan carries on (Chris, 28 Dec); off, it only moves in.
+    #[serde(default)]
+    pub zoom_out: bool,
     /// The 5 s "Original" reveal at the end.
     #[serde(default)]
     pub reveal: bool,
     /// "high" (CRF 16) or "standard" (CRF 18).
     #[serde(default)]
     pub quality: String,
+    /// The Cube effect's settings, or none for the fly-through itself. `depth`, `duration`, `reveal`, `uhd`
+    /// and `quality` are for both; `push` and `focus` only for the fly-through.
+    #[serde(default)]
+    pub cube: Option<cube::Look>,
+    /// All 3 in one video (Chris, 28 Dec): a fly-through with this Cube effect after it, before the reveal.
+    #[serde(default)]
+    pub then_cube: Option<ThenCube>,
+}
+
+/// The Cube effect's own settings when it follows the fly-through in the same video.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThenCube {
+    pub duration: f64,
+    pub depth: f64,
+    pub look: cube::Look,
 }
 
 impl Options {
+    /// What the video shows before the reveal, in order: the fly-through, the Cube effect, or both.
+    fn parts(&self) -> Vec<Options> {
+        let first = Options { then_cube: None, ..self.clone() };
+        let then = self.then_cube.as_ref().filter(|_| self.cube.is_none());
+        let after = then.map(|c| Options { duration: c.duration, depth: c.depth, cube: Some(c.look.clone()), ..first.clone() });
+        std::iter::once(first).chain(after).collect()
+    }
     fn duration(&self) -> f64 {
         self.duration.clamp(8.0, 60.0)
     }
@@ -134,6 +166,9 @@ pub struct Source {
     /// The star picture's faint rest that belongs to no star (it moves with the gas, so nothing is lost).
     residual: Vec<f32>,
     sprites: Vec<Sprite>,
+    /// The Cube effect's maps and its preview's cloud, made when first shown; they go with the picture.
+    cube_maps: OnceLock<cube::Maps>,
+    cube_preview: OnceLock<Option<cube::Cloud>>,
     /// The depth of the gas, small (`depth_w` × `depth_h`), 0 far .. 1 near.
     depth: Vec<f32>,
     depth_w: usize,
@@ -180,7 +215,11 @@ impl Source {
         let stars = stars.unwrap_or_else(|| still.par_iter().zip(nebula.par_iter()).map(|(&f, &b)| unblend_one(f, b, &blend)).collect());
         let (depth, depth_w, depth_h) = depth_map(&nebula, width, height);
         let (sprites, residual) = find_stars(&stars, width, height);
-        Source { width, height, nebula, residual, sprites, depth, depth_w, depth_h, blend, still }
+        Source { width, height, nebula, residual, sprites, cube_maps: OnceLock::new(), cube_preview: OnceLock::new(), depth, depth_w, depth_h, blend, still }
+    }
+
+    fn cube_maps(&self) -> &cube::Maps {
+        self.cube_maps.get_or_init(|| cube::Maps::new(self))
     }
 
     pub fn star_count(&self) -> usize {
@@ -506,6 +545,7 @@ pub struct Plan {
     k: f64,
     depth: f64,
     push: f64,
+    zoom_out: bool,
     /// Along which axis the camera pans (0 = left to right, 1 = top to bottom).
     axis: usize,
     mid: [f64; 2],
@@ -528,6 +568,9 @@ const FOCUS_T: [f64; 7] = [0.0, 0.2, 0.34, 0.5, 0.68, 0.82, 1.0];
 /// The zoom at those keyframes, at Push in 1: up to 1.85 over the target, then on in slowly to 2,
 /// never back out (Chris, 16 Dec: the camera only ever moves in; the handover's 1.6 → 1.15 → 1 dropped).
 const FOCUS_Z: [f64; 7] = [1.0, 1.1, 1.55, 1.85, 1.9, 1.95, 2.0];
+/// With "Zoom back out" the zoom over the target, at Push in 1: one slow, even swell over the whole clip,
+/// less far in than without it (Chris, 28 Dec: the first one, to 1.85 along those keyframes, was too aggressive).
+const OUT_ZOOM: f64 = 1.6;
 
 fn ease(t: f64) -> f64 {
     0.5 - 0.5 * (std::f64::consts::PI * t.clamp(0.0, 1.0)).cos()
@@ -560,7 +603,7 @@ impl Plan {
         // (a tall stack in a landscape video) pans top to bottom instead.
         let axis = if room(zbase, 0) >= 0.25 * room(zbase, 1) { 0 } else { 1 };
         let half_pan = room(zbase, axis);
-        let mut plan = Plan { w, h, sw: swf, sh: shf, s0, zbase, k, depth, push, axis, mid, half_pan, margin, focus: None, landscape: out == Output::Landscape };
+        let mut plan = Plan { w, h, sw: swf, sh: shf, s0, zbase, k, depth, push, zoom_out: opts.zoom_out, axis, mid, half_pan, margin, focus: None, landscape: out == Output::Landscape };
         if let Some([fx, fy]) = opts.focus {
             plan.focus = Some(plan.focus_keys([fx.clamp(0.0, 1.0) * swf, fy.clamp(0.0, 1.0) * shf]));
         }
@@ -578,11 +621,19 @@ impl Plan {
         let end = self.mid[a] + self.half_pan;
         // On the pan axis: start → approach → the target → past it → the end. Kept between start and
         // end so the camera never turns back.
-        let t = target[a].clamp(start, end);
+        // Zooming back out, some of the pan (30%) is always kept for after the target, and before it: a
+        // point near the edge is passed a little off centre instead of the camera stopping there.
+        let keep = if self.zoom_out { 0.3 * (end - start) } else { 0.0 };
+        let t = target[a].clamp(start + keep, end - keep);
         let along = [start, start + 0.55 * (t - start), start + 0.85 * (t - start), t, t + 0.16 * (end - t), t + 0.56 * (end - t), end];
         // Across: eases towards the target and back; a landscape video panning left to right stays
         // centred top to bottom (Chris, 16 Dec), the zoom passing over the target's column.
-        let weights = if self.landscape && a == 0 { [0.0; 7] } else { [0.0, 0.1, 0.55, 1.0, 0.85, 0.25, 0.0] };
+        let weights = match (self.landscape && a == 0, self.zoom_out) {
+            (true, _) => [0.0; 7],
+            (_, false) => [0.0, 0.1, 0.55, 1.0, 0.85, 0.25, 0.0],
+            // Zooming out there is less room to be off centre: back with the zoom.
+            (_, true) => [0.0, 0.1, 0.55, 1.0, 0.5, 0.1, 0.0],
+        };
         let across: Vec<f64> = weights.iter().map(|wt| self.mid[b] + wt * (target[b] - self.mid[b])).collect();
         let zooms: Vec<f64> = FOCUS_Z.iter().map(|&z| self.zoom_of(z)).collect();
         let (xs, ys) = if a == 0 { (along.to_vec(), across) } else { (across, along.to_vec()) };
@@ -592,12 +643,17 @@ impl Plan {
     /// The camera at `t` (0..1 over the fly-through).
     fn view(&self, t: f64) -> View {
         let t = t.clamp(0.0, 1.0);
+        // How far in the camera is: all the way at the end, or half way through and back.
+        let there_and_back = 0.5 - 0.5 * (std::f64::consts::TAU * t).cos();
         let (mut c, z) = match &self.focus {
-            Some(f) => ([f.px.at(t), f.py.at(t)], f.pz.at(t)),
+            Some(f) => {
+                let z = if self.zoom_out { self.zoom_of(1.0 + (OUT_ZOOM - 1.0) * there_and_back) } else { f.pz.at(t) };
+                ([f.px.at(t), f.py.at(t)], z)
+            }
             None => {
                 let mut c = self.mid;
                 c[self.axis] = self.mid[self.axis] + self.half_pan * (2.0 * ease(t) - 1.0);
-                (c, self.zoom_of(1.0 + 0.25 * ease(t)))
+                (c, self.zoom_of(1.0 + 0.25 * if self.zoom_out { there_and_back } else { ease(t) }))
             }
         };
         let s = self.s0 * z;
@@ -612,7 +668,7 @@ impl Plan {
             cx: c[0],
             cy: c[1],
             s,
-            dolly: DOLLY * t * self.push,
+            dolly: DOLLY * if self.zoom_out { there_and_back } else { t } * self.push,
             offx: PARALLAX * (c[0] - self.mid[0]),
             offy: PARALLAX * (c[1] - self.mid[1]),
             star_s: self.s0 * self.zbase * (z / self.zbase).max(1e-6).powf(0.45),
@@ -1131,14 +1187,14 @@ fn concat(bin: &Path, parts: &[PathBuf], list: &Path, out: &Path) -> Result<(), 
 /// Set by Cancel; checked between frames.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
-/// The file next to the TIFF: `<name>_flythrough_<output>.mp4`, never over an earlier one (`-2`, `-3`…).
-fn out_path(tif: &Path, out: Output) -> PathBuf {
+/// The file next to the TIFF: `<name>_<style>_<output>.mp4` (style: flythrough, cube or all3), never over an earlier one (`-2`, `-3`…).
+fn out_path(tif: &Path, out: Output, style: &str) -> PathBuf {
     let dir = tif.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = tif.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "astro".into());
-    let mut p = dir.join(format!("{stem}_flythrough_{}.mp4", out.name()));
+    let mut p = dir.join(format!("{stem}_{style}_{}.mp4", out.name()));
     let mut n = 2;
     while p.exists() {
-        p = dir.join(format!("{stem}_flythrough_{}-{n}.mp4", out.name()));
+        p = dir.join(format!("{stem}_{style}_{}-{n}.mp4", out.name()));
         n += 1;
     }
     p
@@ -1154,7 +1210,8 @@ impl Drop for Cleanup {
     }
 }
 
-/// Renders one output: the fly-through, then the reveal if asked, joined; `progress(fraction)`.
+/// Renders one output: the fly-through or the Cube effect (or one after the other), then the reveal if
+/// asked, joined; `progress(fraction, building the cloud)`.
 /// Written under temporary names in the same folder and renamed only when ffmpeg finished well.
 pub fn render_video(
     src: &Source,
@@ -1163,52 +1220,86 @@ pub fn render_video(
     label: Option<&image::RgbaImage>,
     tif: &Path,
     target: Option<&Path>,
-    progress: &dyn Fn(f64),
+    progress: &dyn Fn(f64, bool),
 ) -> Result<PathBuf, String> {
     let bin = ffmpeg_bin().ok_or("ffmpeg wasn't found, so the video can't be made.")?;
-    let plan = Plan::new(out_kind, opts, src.width, src.height);
-    let (w, h) = (plan.w, plan.h);
+    let (w, h) = out_kind.size(opts.uhd);
     // Where the save dialog said (it asked about replacing a file already there), else next to the TIFF
     // with -2, -3 ... rather than over an earlier one.
     let out = match target {
         Some(t) if t.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) => t.to_path_buf(),
         Some(t) => t.with_extension("mp4"),
-        None => out_path(tif, out_kind),
+        None => out_path(tif, out_kind, if opts.cube.is_some() { "cube" } else if opts.then_cube.is_some() { "all3" } else { "flythrough" }),
     };
     let dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let tmp = |part: &str| dir.join(format!(".{stem}.{part}.rapidone-tmp.mp4"));
-    let fly_path = tmp("fly");
+    let parts = opts.parts();
+    // One file per part: "fly" and, after it in the same video, "cube".
+    let part_paths: Vec<PathBuf> = ["fly", "cube"].iter().take(parts.len()).map(|p| tmp(p)).collect();
     let reveal_path = tmp("reveal");
     let joined = tmp("joined");
     let list = dir.join(format!(".{stem}.rapidone-tmp.txt"));
-    let _cleanup = Cleanup(vec![fly_path.clone(), reveal_path.clone(), joined.clone(), list.clone()]);
+    let _cleanup = Cleanup(part_paths.iter().cloned().chain([reveal_path.clone(), joined.clone(), list.clone()]).collect());
 
-    let frames = (opts.duration() * FPS as f64).round().max(2.0) as usize;
+    let part_frames: Vec<usize> = parts.iter().map(|p| (p.duration() * FPS as f64).round().max(2.0) as usize).collect();
+    let frames: usize = part_frames.iter().sum();
     let reveal_frames = if opts.reveal { (REVEAL_SECONDS * FPS as f64).round() as usize } else { 0 };
     let total = (frames + reveal_frames) as f64;
+    let fade = (REVEAL_FADE_SECONDS * FPS as f64).round() as usize;
+    // The crossfade into a part from the last frame of the one before it, inside the new part.
+    let fade_from = |last: &[f32], px: &mut [f32], i: usize| {
+        if i < fade && !last.is_empty() {
+            let a = (i + 1) as f32 / (fade + 1) as f32;
+            px.par_iter_mut().zip(last.par_iter()).for_each(|(p, &l)| *p = l * (1.0 - a) + *p * a);
+        }
+    };
 
-    let depth = plan.depth_for(src);
-    let mut enc = Encoder::start(&bin, w, h, opts.crf(), &fly_path)?;
     let mut last = Vec::new();
-    for i in 0..frames {
-        if CANCEL.load(Ordering::Relaxed) {
-            enc.kill();
-            return Err("cancelled".into());
+    let mut done = 0;
+    for ((part, path), &count) in parts.iter().zip(&part_paths).zip(&part_frames) {
+        // The frame at a moment (0..1) of this part: the fly-through's, or the Cube effect's.
+        let frame_at: Box<dyn Fn(f64) -> Vec<f32>> = match &part.cube {
+            None => {
+                let plan = Plan::new(out_kind, part, src.width, src.height);
+                let depth = plan.depth_for(src);
+                Box::new(move |t| render_frame(src, &depth, &plan.view(t), w, h))
+            }
+            Some(look) => {
+                progress(done as f64 / total, true);
+                let maps = src.cube_maps();
+                let shot = cube::Shot::new(out_kind, part.uhd, part.depth(), look, maps);
+                let mut sys = sysinfo::System::new();
+                sys.refresh_memory();
+                // At most a third of the memory that's free now.
+                let cloud = cube::Cloud::new(maps, shot.samples(sys.available_memory() / 3, maps), &cube::cancelled).ok_or("cancelled")?;
+                Box::new(move |t| shot.frame(&cloud, maps, t))
+            }
+        };
+        // The cube's turn ends where it began: on its own, one step short of it, so the video loops.
+        let loops = part.cube.is_some() && parts.len() == 1 && reveal_frames == 0;
+        let last_moment = if loops { count } else { count - 1 } as f64;
+        let mut enc = Encoder::start(&bin, w, h, opts.crf(), path)?;
+        for i in 0..count {
+            if CANCEL.load(Ordering::Relaxed) {
+                enc.kill();
+                return Err("cancelled".into());
+            }
+            let mut px = frame_at(i as f64 / last_moment);
+            fade_from(&last, &mut px, i);
+            enc = enc.frame(&to_rgb8(&px, (done + i) as u64))?;
+            if i == count - 1 {
+                last = px;
+            }
+            progress((done + i + 1) as f64 / total, false);
         }
-        let v = plan.view(i as f64 / (frames - 1) as f64);
-        let px = render_frame(src, &depth, &v, w, h);
-        enc = enc.frame(&to_rgb8(&px, i as u64))?;
-        if i == frames - 1 {
-            last = px;
-        }
-        progress((i + 1) as f64 / total);
+        enc.finish()?;
+        done += count;
     }
-    enc.finish()?;
 
-    let finished = if reveal_frames > 0 {
+    let mut files = part_paths.clone();
+    if reveal_frames > 0 {
         let lay = reveal_layout(w, h, src.width, src.height, out_kind == Output::Portrait);
-        let fade = (REVEAL_FADE_SECONDS * FPS as f64).round() as usize;
         let mut enc = Encoder::start(&bin, w, h, opts.crf(), &reveal_path)?;
         for i in 0..reveal_frames {
             if CANCEL.load(Ordering::Relaxed) {
@@ -1216,19 +1307,18 @@ pub fn render_video(
                 return Err("cancelled".into());
             }
             let mut px = render_reveal(src, &lay, label, w, h, i as f64 / (reveal_frames - 1) as f64);
-            // The crossfade from the fly-through's last frame, inside this segment.
-            if i < fade {
-                let a = (i + 1) as f32 / (fade + 1) as f32;
-                px.par_iter_mut().zip(last.par_iter()).for_each(|(p, &l)| *p = l * (1.0 - a) + *p * a);
-            }
+            fade_from(&last, &mut px, i);
             enc = enc.frame(&to_rgb8(&px, (frames + i) as u64))?;
-            progress((frames + i + 1) as f64 / total);
+            progress((frames + i + 1) as f64 / total, false);
         }
         enc.finish()?;
-        concat(&bin, &[fly_path.clone(), reveal_path.clone()], &list, &joined)?;
+        files.push(reveal_path);
+    }
+    let finished = if files.len() > 1 {
+        concat(&bin, &files, &list, &joined)?;
         joined
     } else {
-        fly_path
+        files.remove(0)
     };
     std::fs::rename(&finished, &out).map_err(|e| e.to_string())?;
     Ok(out)
@@ -1344,6 +1434,9 @@ pub struct PreviewFrame {
 pub async fn flythrough_preview(key: String, output: Output, options: Options, t: f64) -> Result<PreviewFrame, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let src = prepared(&key)?;
+        if let Some(look) = &options.cube {
+            return cube_preview(&src, output, &options, look, t);
+        }
         let plan = Plan::new(output, &options, src.width, src.height);
         let magnification = plan.max_magnification();
         // The same view at half the size (a 1080p one; 4K's is shown the same): every scale follows
@@ -1362,6 +1455,15 @@ pub async fn flythrough_preview(key: String, output: Output, options: Options, t
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The Cube effect's frame at `t`, at half the output's size, from a smaller cloud than the video's.
+fn cube_preview(src: &Source, output: Output, options: &Options, look: &cube::Look, t: f64) -> Result<PreviewFrame, String> {
+    let maps = src.cube_maps();
+    let cloud = src.cube_preview.get_or_init(|| cube::Cloud::new(maps, cube::PREVIEW_SAMPLES, &|| false)).as_ref().ok_or("the cloud couldn't be made")?;
+    let shot = cube::Shot::new(output, false, options.depth(), look, maps).at_size(0.5);
+    let px = shot.frame(cloud, maps, t);
+    Ok(PreviewFrame { image: jpeg_data_url(&to_rgb8(&px, 0), shot.w, shot.h)?, magnification: 1.0, soft: false, view: [0.0, 0.0, 1.0, 1.0] })
 }
 
 #[derive(Clone, Serialize)]
@@ -1394,8 +1496,9 @@ pub async fn flythrough_render(app: tauri::AppHandle, key: String, path: String,
         let mut written = Vec::new();
         for (i, &o) in outputs.iter().enumerate() {
             let message = format!("Rendering the {} video…", o.name());
-            let progress = |f: f64| {
-                let _ = app.emit("flythrough-progress", Progress { fraction: (i as f64 + f) / outputs.len() as f64, message: &message });
+            let progress = |f: f64, building: bool| {
+                let message = if building { "Building the cloud…" } else { &message };
+                let _ = app.emit("flythrough-progress", Progress { fraction: (i as f64 + f) / outputs.len() as f64, message });
             };
             // A chosen file is for the one video being made (the dialog makes one at a time).
             let target = save_to.as_deref().filter(|_| outputs.len() == 1).map(Path::new);
@@ -1455,7 +1558,17 @@ mod tests {
     }
 
     fn opts() -> Options {
-        Options { landscape: true, portrait: true, uhd: false, duration: 10.0, depth: 1.0, push: 1.0, focus: None, reveal: true, quality: "standard".into() }
+        Options { landscape: true, portrait: true, uhd: false, duration: 10.0, depth: 1.0, push: 1.0, focus: None, zoom_out: false, reveal: true, quality: "standard".into(), cube: None, then_cube: None }
+    }
+
+    #[test]
+    fn all_three_is_the_fly_through_then_the_cube() {
+        let look: cube::Look = serde_json::from_str(r#"{"tilt":0.5,"zoom":1.2,"outline":true}"#).unwrap();
+        assert_eq!(opts().parts().len(), 1);
+        let all = Options { depth: 1.4, then_cube: Some(ThenCube { duration: 12.0, depth: 0.6, look }), ..opts() }.parts();
+        assert_eq!(all.len(), 2);
+        assert!(all[0].cube.is_none() && all[0].duration == 10.0 && all[0].depth == 1.4);
+        assert!(all[1].cube.as_ref().unwrap().zoom == 1.2 && all[1].duration == 12.0 && all[1].depth == 0.6);
     }
 
     #[test]
@@ -1483,8 +1596,8 @@ mod tests {
     fn the_view_stays_inside_the_picture() {
         let (w, h) = (300, 200);
         for out in [Output::Landscape, Output::Portrait] {
-            for focus in [None, Some([0.02, 0.98]), Some([0.5, 0.5])] {
-                let o = Options { focus, depth: 2.0, push: 2.0, ..opts() };
+            for (focus, zoom_out) in [None, Some([0.02, 0.98]), Some([0.5, 0.5])].into_iter().flat_map(|f| [(f, false), (f, true)]) {
+                let o = Options { focus, zoom_out, depth: 2.0, push: 2.0, ..opts() };
                 let plan = Plan::new(out, &o, w, h);
                 for i in 0..=200 {
                     let v = plan.view(i as f64 / 200.0);
@@ -1523,6 +1636,36 @@ mod tests {
         }
         // A tall stack has almost no room across: top to bottom.
         assert_eq!(Plan::new(Output::Landscape, &opts(), 3000, 6000).axis, 1);
+    }
+
+    #[test]
+    fn zooming_back_out_ends_wide_and_keeps_panning() {
+        for out in [Output::Landscape, Output::Portrait] {
+            for focus in [None, Some([0.5, 0.5]), Some([0.3, 0.9]), Some([0.7, 0.1])] {
+                let o = Options { focus, zoom_out: true, ..opts() };
+                let (plan, plain) = (Plan::new(out, &o, 6000, 4000), Plan::new(out, &Options { zoom_out: false, ..o.clone() }, 6000, 4000));
+                let vs: Vec<View> = (0..=300).map(|i| plan.view(i as f64 / 300.0)).collect();
+                let what = format!("{out:?} {focus:?}");
+                // In as far as half way, out after it, back to where it began.
+                assert!(vs[..=150].windows(2).all(|p| p[1].s >= p[0].s - 1e-9), "{what}");
+                assert!(vs[150..].windows(2).all(|p| p[1].s <= p[0].s + 1e-9), "{what}");
+                assert!((vs[300].s - vs[0].s).abs() < 1e-6 && vs[150].s > vs[0].s * 1.2, "{what}");
+                assert!(vs[300].dolly.abs() < 1e-9);
+                // The pan goes one way all along, and moves on after the zoom in.
+                assert!(vs.windows(2).all(|p| p[1].cx >= p[0].cx - 1e-9), "{what}");
+                assert!(vs[300].cx - vs[150].cx > 100.0, "{what}");
+                // No jolt: the camera's speed never jumps.
+                let jolt = |f: fn(&View) -> f64| vs.windows(3).map(|p| (f(&p[2]) - 2.0 * f(&p[1]) + f(&p[0])).abs()).fold(0.0, f64::max);
+                let pv: Vec<View> = (0..=300).map(|i| plain.view(i as f64 / 300.0)).collect();
+                let plain_jolt = pv.windows(3).map(|p| (p[2].cy - 2.0 * p[1].cy + p[0].cy).abs()).fold(0.0, f64::max);
+                assert!(jolt(|v| v.cy) <= plain_jolt * 1.5 + 0.5, "{what}: {} {plain_jolt}", jolt(|v| v.cy));
+                // The zoom's fastest moment is gentler than the zoom in without it.
+                if focus.is_some() {
+                    let fastest = |v: &[View]| v.windows(2).map(|p| (p[1].s / p[0].s).ln().abs()).fold(0.0, f64::max);
+                    assert!(fastest(&vs) < 0.7 * fastest(&pv), "{what}: {} {}", fastest(&vs), fastest(&pv));
+                }
+            }
+        }
     }
 
     #[test]

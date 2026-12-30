@@ -209,7 +209,7 @@ import type { FullPreview, PhotoInfo, ScanProgress, ViewerImage } from "./types"
 import { buildStacks, stackTime } from "./photoStacks";
 import { useTimelapse } from "./useTimelapse";
 import { RAMP_GROUP, RAMP_KEY, RAMP_SLIDERS } from "./timelapse";
-import { timelapseAccess, timelapseAccessTry, timelapseRenderCancel, timelapseRenderFinish, timelapseRenderFrame, timelapseRenderStart, timelapseShortFrames } from "./timelapseApi";
+import { timelapseRenderCancel, timelapseRenderFinish, timelapseRenderFrame, timelapseRenderStart, timelapseShortFrames } from "./timelapseApi";
 import RenderPanel, { VideoFrameOverlay, type RenderState } from "./components/TimelapseRender";
 import TimelapseTimeline, { type TimelineLine } from "./components/TimelapseTimeline";
 import { TimelapseSwitch } from "./components/TimelapseSwitch";
@@ -272,10 +272,7 @@ const TIMELAPSE_SUFFIX = ".timelapse";
 const suffixOf = (m: HomeMode) => (m === "astro" ? ASTRO_SUFFIX : m === "timelapse" ? TIMELAPSE_SUFFIX : "");
 /** Timelapse's home picture (Chris, 16 Dec): the first frame of the last timelapse folder opened. */
 const TIMELAPSE_FIRST_FRAME_KEY = "rapidone.timelapse.firstFrame";
-/** The home screen's last mode (photography / astro), so the next launch opens in it. */
-/** Timelapse's testing access (Chris, 16 Dec): checked on the Rust side, which holds only the code's fingerprint;
- *  entered once on this computer. (Astro's was removed for its release, Chris, 22 Dec.) */
-const TIMELAPSE_ACCESS_KEY = "rapidone.timelapse.access";
+/** The home screen's last mode, so the next launch opens in it. */
 const HOME_MODE_KEY = "rapidone.homeMode";
 const STACK_SESSION_KEY = "rapidone.astro.stackSession";
 /** Stretch's "Also keep a 32-bit FITS copy" tick box: "1" ticked. */
@@ -488,8 +485,6 @@ export default function App() {
   const [homeMode, setHomeModeRaw] = useState<HomeMode>(() => {
     try {
       const saved = localStorage.getItem(HOME_MODE_KEY);
-      // Timelapse only once its testing code has been entered on this computer (Chris, 16 Dec).
-      if (saved === "timelapse" && localStorage.getItem(TIMELAPSE_ACCESS_KEY) !== "1") return "photography";
       return HOME_MODES.find((m) => m.id === saved && m.ready)?.id ?? "photography";
     } catch {
       return "photography";
@@ -1596,9 +1591,10 @@ export default function App() {
         s.removals ?? NO_REMOVALS,
         s.gradients ?? NO_GRADIENTS,
         s.creative ?? DEFAULT_CREATIVE,
+        astro,
       );
     },
-    [snapshotOf],
+    [snapshotOf, astro],
   );
   // The loupe's compare button: the photo with no edit, rendered by RapidOne (as Lightroom's Before:
   // the default look, with the photo's crop so it fills the same frame as After), made the first time
@@ -2273,6 +2269,7 @@ export default function App() {
     removals,
     gradients,
     creative,
+    astro,
   );
   // The tools that mark the photo keep its keystone too (Chris, 29 Nov: "it needs to show crop
   // rotation and everything"); their overlays follow it through Viewer's frame.
@@ -2303,6 +2300,7 @@ export default function App() {
         s.removals ?? NO_REMOVALS,
         s.gradients ?? NO_GRADIENTS,
         s.creative ?? DEFAULT_CREATIVE,
+        astro,
       );
     };
     const out: LayerRender[] = layers.map((l) => ({
@@ -2922,33 +2920,7 @@ export default function App() {
 
   // The home screen's mode row. Switching set keeps the tab chosen in step:
   // Astro has no Cull or Retouch, Photography no Stack or Stretch.
-  // Timelapse asks for its testing code first (Chris, 16 Dec); remembered on this computer once right: in the
-  // app's data folder (`timelapse-access`, shared by dev, dev:fast and installed builds), mirrored here.
-  const [timelapseGate, setTimelapseGate] = useState(false);
-  useEffect(() => {
-    void timelapseAccess()
-      .then((ok) => {
-        if (!ok) return;
-        try {
-          localStorage.setItem(TIMELAPSE_ACCESS_KEY, "1");
-        } catch {
-          // No storage: the file still answers.
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-  const timelapseUnlocked = () => {
-    try {
-      return localStorage.getItem(TIMELAPSE_ACCESS_KEY) === "1";
-    } catch {
-      return false;
-    }
-  };
   const setHomeMode = useCallback((m: HomeMode) => {
-    if (m === "timelapse" && !timelapseUnlocked()) {
-      setTimelapseGate(true);
-      return;
-    }
     setHomeModeRaw(m);
     try {
       localStorage.setItem(HOME_MODE_KEY, m);
@@ -5801,12 +5773,13 @@ export default function App() {
         s.removals ?? NO_REMOVALS,
         s.gradients ?? NO_GRADIENTS,
         s.creative ?? DEFAULT_CREATIVE,
+        astro,
       );
       if (s.edits?.temperature != null) settings.temperature = s.edits.temperature;
       if (s.edits?.tint != null) settings.tint = s.edits.tint;
       return settings;
     },
-    [snapshotOf],
+    [snapshotOf, astro],
   );
   // The same file for a photo that isn't the current one, without making it the
   // current one (Retouch hands back photos it was only pasted onto, on leaving the
@@ -7164,24 +7137,6 @@ export default function App() {
           </div>
         </div>
       )}
-      {timelapseGate && (
-        <TestingAccessDialog
-          title="TIMELAPSE // testing"
-          label="Timelapse testing access"
-          release="Official release: New Year's Eve 2026."
-          check={timelapseAccessTry}
-          onCancel={() => setTimelapseGate(false)}
-          onUnlock={() => {
-            try {
-              localStorage.setItem(TIMELAPSE_ACCESS_KEY, "1");
-            } catch {
-              // No storage: asked again next time.
-            }
-            setTimelapseGate(false);
-            setHomeMode("timelapse");
-          }}
-        />
-      )}
       {stretchReturn && (
         // Back to Stretch from a rendered picture (Chris, 1 Dec): a fresh render from the kept FITS, or,
         // with none kept, why it can't be stretched again.
@@ -7376,64 +7331,5 @@ export default function App() {
       )}
     </div>
     </HomeModeContext.Provider>
-  );
-}
-
-/** A mode's testing access: the code, and when it's released. Timelapse's only since astro's was removed (Chris, 22 Dec). */
-function TestingAccessDialog({
-  onUnlock,
-  onCancel,
-  title,
-  label,
-  release,
-  check,
-}: {
-  onUnlock: () => void;
-  onCancel: () => void;
-  title: string;
-  label: string;
-  release: string;
-  check: (code: string) => Promise<boolean>;
-}) {
-  const [code, setCode] = useState("");
-  const [wrong, setWrong] = useState(false);
-  const tryCode = () => {
-    void check(code)
-      .then((ok) => (ok ? onUnlock() : setWrong(true)))
-      .catch(() => setWrong(true));
-  };
-  return (
-    <div className="starnet-dialog" role="dialog" aria-modal="true" aria-label={label} onKeyDown={(e) => e.stopPropagation()}>
-      <div className="starnet-dialog__box terminal">
-        <div className="terminal__line terminal__line--title">{title}</div>
-        <p>{release}</p>
-        <p>Enter testing access code</p>
-        <input
-          type="text"
-          className="testing-access__input"
-          value={code}
-          autoFocus
-          spellCheck={false}
-          onChange={(e) => {
-            setCode(e.target.value);
-            setWrong(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") tryCode();
-            if (e.key === "Escape") onCancel();
-          }}
-          aria-label="Testing access code"
-        />
-        {wrong && <p className="stack-run__line--rejected">That code isn't right.</p>}
-        <div className="starnet-dialog__actions">
-          <button type="button" className="terminal__prompt" onClick={tryCode}>
-            {"> enter"}
-          </button>
-          <button type="button" className="terminal__alt" onClick={onCancel}>
-            {"> back"}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
